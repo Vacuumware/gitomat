@@ -15,6 +15,7 @@ const (
 	CodeIO              = "io_error"
 	CodeNotImplemented  = "not_implemented"
 	CodeWorkerForbidden = "worker_forbidden"
+	CodeActorRequired   = "actor_required"
 )
 
 // Error is a use-case failure with a stable code, a human message, and

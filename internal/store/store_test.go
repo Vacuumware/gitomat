@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,6 +122,31 @@ func TestWriteFileExclusive(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(p); string(data) != "a" {
 		t.Fatalf("content = %q", data)
+	}
+	assertNoTempFiles(t, filepath.Dir(p))
+}
+
+func TestWriteFileExclusivePublishesCompleteFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "f")
+	data := []byte(strings.Repeat("x", 1<<20))
+	if err := WriteFileExclusive(p, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() != int64(len(data)) || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("size = %d, mode = %v", fi.Size(), fi.Mode())
+	}
+	assertNoTempFiles(t, dir)
+}
+
+func TestWriteFileExclusiveMissingDirLeavesNothing(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "missing", "f")
+	if err := WriteFileExclusive(p, []byte("a"), 0o644); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want ErrNotExist", err)
 	}
 }
 

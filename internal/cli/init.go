@@ -8,9 +8,9 @@ import (
 )
 
 func runInit(inv *invocation) (output, error) {
-	st, err := store.Open(inv.getenv)
+	st, err := openStore(inv)
 	if err != nil {
-		return output{}, app.Errorf(app.CodeIO, "resolve state directory: %v", err)
+		return output{}, err
 	}
 	req := app.InitRequest{}
 	if len(inv.args.positional) == 1 {

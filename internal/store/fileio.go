@@ -9,44 +9,63 @@ import (
 // over path, so readers see either the old or the new content, never a mix.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	tmpName, err := writeTemp(dir, filepath.Base(path), data, perm)
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
 	if err := os.Rename(tmpName, path); err != nil {
 		return err
 	}
 	return syncDir(dir)
 }
 
-// WriteFileExclusive creates path with data and fails with an error matching
-// os.ErrExist if the file already exists.
+// WriteFileExclusive publishes data at path only if path does not exist yet,
+// failing with an error matching os.ErrExist otherwise. The data is written
+// and fsynced to a sibling temp file first and then hard-linked into place,
+// because link(2) is both atomic and exclusive: concurrent readers and crashes
+// never expose an empty or partially written file at path.
 func WriteFileExclusive(path string, data []byte, perm os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	dir := filepath.Dir(path)
+	tmpName, err := writeTemp(dir, filepath.Base(path), data, perm)
 	if err != nil {
 		return err
 	}
+	defer os.Remove(tmpName)
+
+	if err := os.Link(tmpName, path); err != nil {
+		return err
+	}
+	if err := os.Remove(tmpName); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+// writeTemp writes data to a new fsynced temp file in dir and returns its
+// name. Temp names start with "." and never end in the target's extension, so
+// directory scans skip leftovers from a crash.
+func writeTemp(dir, base string, data []byte, perm os.FileMode) (string, error) {
+	tmp, err := os.CreateTemp(dir, "."+base+".tmp-*")
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmp.Name()
+	if err := writeAndSync(tmp, data, perm); err != nil {
+		os.Remove(tmpName)
+		return "", err
+	}
+	return tmpName, nil
+}
+
+func writeAndSync(f *os.File, data []byte, perm os.FileMode) error {
 	if _, err := f.Write(data); err != nil {
 		f.Close()
-		os.Remove(path)
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		f.Close()
 		return err
 	}
 	if err := f.Sync(); err != nil {
