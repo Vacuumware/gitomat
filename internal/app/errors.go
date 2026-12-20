@@ -16,6 +16,12 @@ const (
 	CodeNotImplemented  = "not_implemented"
 	CodeWorkerForbidden = "worker_forbidden"
 	CodeActorRequired   = "actor_required"
+
+	CodeStaleBranch       = "stale_branch"
+	CodeRepoDirty         = "repo_dirty"
+	CodeLandPending       = "land_pending"
+	CodeAncestryViolation = "ancestry_violation"
+	CodeProtectedPath     = "protected_path"
 )
 
 // Error is a use-case failure with a stable code, a human message, and

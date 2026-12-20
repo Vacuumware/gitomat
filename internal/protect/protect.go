@@ -49,3 +49,19 @@ func (r Rules) Match(name string) bool {
 	}
 	return false
 }
+
+// Covers reports whether name matches a rule or is a directory containing a
+// protected path, so a symlink to it exposes protected files. The empty name
+// is the repository root.
+func (r Rules) Covers(name string) bool {
+	if name == "" || name == "." {
+		return true
+	}
+	name = path.Clean(name)
+	for _, root := range r.roots {
+		if strings.HasPrefix(root, name+"/") {
+			return true
+		}
+	}
+	return r.Match(name)
+}

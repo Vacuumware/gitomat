@@ -18,3 +18,15 @@ func TestRules(t *testing.T) {
 		}
 	}
 }
+
+func TestCovers(t *testing.T) {
+	r, err := New([]string{"docs/VISION.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{"": true, ".": true, ".gitomat": true, ".gitomat/workflows": true, "docs": true, "docs/VISION.md": true, "docs/other.md": false, "doc": false, "src": false} {
+		if r.Covers(p) != want {
+			t.Errorf("Covers(%q) != %v", p, want)
+		}
+	}
+}
