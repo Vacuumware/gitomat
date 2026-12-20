@@ -1,0 +1,196 @@
+package runstate
+
+import (
+	"fmt"
+	"time"
+)
+
+const (
+	Queued            = "queued"
+	Running           = "running"
+	WaitingGate       = "waiting_gate"
+	Landing           = "landing"
+	Merged            = "merged"
+	Failed            = "failed"
+	Cancelled         = "cancelled"
+	RunQueued         = "run_queued"
+	RunStarted        = "run_started"
+	StepStarted       = "step_started"
+	StepFinished      = "step_finished"
+	StepFailed        = "step_failed"
+	ReviewVerdict     = "review_verdict"
+	CheckPassed       = "check_passed"
+	CheckFailed       = "check_failed"
+	LoopBack          = "loop_back"
+	GateWaiting       = "gate_waiting"
+	LandRequested     = "land_requested"
+	LandBlocked       = "land_blocked"
+	UpdateConflict    = "update_conflict"
+	RunSuperseded     = "run_superseded"
+	RunStopped        = "run_stopped"
+	RunFailed         = "run_failed"
+	RunInterrupted    = "run_interrupted"
+	WorkflowInvalid   = "workflow_invalid"
+	ProtectedPath     = "protected_path"
+	RoundsExhausted   = "rounds_exhausted"
+	InvalidVerdict    = "invalid_verdict"
+	ReadonlyViolation = "readonly_violation"
+	Timeout           = "timeout"
+	RunnerError       = "runner_error"
+	AncestryViolation = "ancestry_violation"
+	Interrupted       = "interrupted"
+	Stopped           = "stopped"
+	Superseded        = "superseded"
+	StaleBranch       = "stale_branch"
+)
+
+type Event struct {
+	Seq          int            `json:"seq"`
+	TS           time.Time      `json:"ts"`
+	Event        string         `json:"event"`
+	Project      string         `json:"project"`
+	TicketID     string         `json:"ticket_id"`
+	RunID        string         `json:"run_id"`
+	ParentRunID  string         `json:"parent_run_id,omitempty"`
+	ParentKind   string         `json:"parent_kind,omitempty"`
+	Actor        string         `json:"actor,omitempty"`
+	BaseSHA      string         `json:"base_sha,omitempty"`
+	CommitSHA    string         `json:"commit_sha,omitempty"`
+	HeadSHA      string         `json:"head_sha,omitempty"`
+	Step         string         `json:"step,omitempty"`
+	StepType     string         `json:"step_type,omitempty"`
+	Round        int            `json:"round,omitempty"`
+	Runner       string         `json:"runner,omitempty"`
+	Model        string         `json:"model,omitempty"`
+	MergedSHA    string         `json:"merged_sha,omitempty"`
+	SupersededBy string         `json:"superseded_by,omitempty"`
+	Reason       string         `json:"reason,omitempty"`
+	Detail       map[string]any `json:"detail,omitempty"`
+}
+
+type State struct {
+	Status, Reason, SupersededBy              string
+	BaseSHA, HeadSHA, CandidateSHA, MergedSHA string
+	Step                                      string
+	Round, LastSeq                            int
+}
+
+func (s State) Terminal() bool {
+	return s.Status == Failed || s.Status == Cancelled || s.Status == Merged
+}
+
+func (s State) Stale(branch string) bool { return s.Status == WaitingGate && branch != s.BaseSHA }
+
+func Replay(events []Event) (State, error) {
+	var s State
+	for _, e := range events {
+		if s.Terminal() {
+			break
+		}
+		if err := s.Apply(e); err != nil {
+			return State{}, fmt.Errorf("seq %d: %w", e.Seq, err)
+		}
+	}
+	return s, nil
+}
+
+func (s *State) Apply(e Event) error {
+	if s.Terminal() {
+		return nil
+	}
+	next := transition(s.Status, e)
+	if next == "" {
+		return fmt.Errorf("invalid %s in %q (reason %q)", e.Event, s.Status, e.Reason)
+	}
+	if s.CandidateSHA != "" && (e.HeadSHA != "" && e.HeadSHA != s.CandidateSHA || e.CommitSHA != "" && e.CommitSHA != s.CandidateSHA) {
+		return fmt.Errorf("candidate changed")
+	}
+	switch e.Event {
+	case RunQueued:
+		s.BaseSHA = e.BaseSHA
+		s.HeadSHA = e.HeadSHA
+		s.Round = 1
+	case StepFinished:
+		if e.HeadSHA != "" {
+			s.HeadSHA = e.HeadSHA
+		}
+	case GateWaiting:
+		if e.CommitSHA == "" || e.CommitSHA != s.HeadSHA || e.HeadSHA != "" && e.HeadSHA != s.HeadSHA {
+			return fmt.Errorf("gate candidate differs from head")
+		}
+		s.CandidateSHA = e.CommitSHA
+	case Merged:
+		s.MergedSHA = e.MergedSHA
+	case RunFailed:
+		s.Reason = e.Reason
+	case RunInterrupted:
+		s.Reason = Interrupted
+	case RunStopped:
+		s.Reason = Stopped
+	case RunSuperseded:
+		s.Reason = Superseded
+		s.SupersededBy = e.SupersededBy
+	}
+	if e.Step != "" {
+		s.Step = e.Step
+	}
+	if e.Round != 0 {
+		s.Round = e.Round
+	}
+	s.Status = next
+	s.LastSeq = e.Seq
+	return nil
+}
+
+func transition(from string, e Event) string {
+	switch from {
+	case "":
+		if e.Event == RunQueued {
+			return Queued
+		}
+	case Queued:
+		switch e.Event {
+		case RunStarted:
+			return Running
+		case RunStopped:
+			return Cancelled
+		case RunFailed:
+			if e.Reason == WorkflowInvalid {
+				return Failed
+			}
+		}
+	case Running:
+		switch e.Event {
+		case StepStarted, StepFinished, StepFailed, ReviewVerdict, CheckPassed, CheckFailed, LoopBack:
+			return Running
+		case GateWaiting:
+			return WaitingGate
+		case RunStopped:
+			return Cancelled
+		case RunInterrupted:
+			return Failed
+		case RunFailed:
+			switch e.Reason {
+			case WorkflowInvalid, ProtectedPath, CheckFailed, RoundsExhausted, InvalidVerdict, ReadonlyViolation, Timeout, RunnerError, AncestryViolation, Interrupted:
+				return Failed
+			}
+		}
+	case WaitingGate:
+		switch e.Event {
+		case LandRequested:
+			return Landing
+		case LandBlocked, UpdateConflict:
+			return WaitingGate
+		case RunStopped, RunSuperseded:
+			return Cancelled
+		}
+	case Landing:
+		switch e.Event {
+		case Merged:
+			return Merged
+		case LandBlocked:
+			return WaitingGate
+		}
+	}
+	return ""
+}

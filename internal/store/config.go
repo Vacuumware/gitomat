@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/vacuumware/gitomat/internal/ids"
+	"github.com/vacuumware/gitomat/internal/protect"
 )
 
 const (
@@ -185,24 +185,8 @@ func validateProject(name string, p Project) error {
 		return configErrorf("projects.%s.default_workflow %q must match ^[a-z0-9][a-z0-9-]{0,63}$", name, p.DefaultWorkflow)
 	}
 	for _, pp := range p.ProtectedPaths {
-		if err := validateProtectedPath(pp); err != nil {
+		if _, err := protect.Normalize(pp); err != nil {
 			return configErrorf("projects.%s.protected_paths: %v", name, err)
-		}
-	}
-	return nil
-}
-
-func validateProtectedPath(p string) error {
-	trimmed := strings.TrimPrefix(p, "./")
-	if trimmed == "" || trimmed == "/" {
-		return fmt.Errorf("empty path %q", p)
-	}
-	if path.IsAbs(trimmed) {
-		return fmt.Errorf("absolute path %q is not allowed", p)
-	}
-	for _, part := range strings.Split(strings.TrimSuffix(trimmed, "/"), "/") {
-		if part == ".." {
-			return fmt.Errorf("path %q must not contain ..", p)
 		}
 	}
 	return nil
