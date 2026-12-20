@@ -1,0 +1,130 @@
+package cli
+
+import (
+	"fmt"
+	"strings"
+)
+
+// command describes one leaf command such as "init" or "run approve".
+type command struct {
+	name     string
+	synopsis string
+	flags    flagSpec
+	minArgs  int
+	maxArgs  int
+	// mutating commands are refused inside worker runs (GM_WORKER_RUN).
+	mutating bool
+	// run is nil for commands not available in this build.
+	run func(*invocation) (output, error)
+}
+
+// groups lists the subcommands of top-level commands that have them.
+var groups = map[string][]string{
+	"ticket": {"new", "list", "show", "delete"},
+	"run":    {"new", "revise", "update", "approve", "stop"},
+}
+
+// topLevel is the order commands appear in usage output.
+var topLevel = []string{"init", "ticket", "status", "run", "up"}
+
+var commands = map[string]*command{
+	"init": {
+		synopsis: "gm init [<path>] [--name <project>] [--branch <name>]",
+		flags:    flagSpec{"name": true, "branch": true},
+		maxArgs:  1, mutating: true, run: runInit,
+	},
+	"ticket new": {
+		synopsis: "gm ticket new <project> --title <text> [--body <md> | --body -] [--workflow <name>] [--actor <name>]",
+		flags:    flagSpec{"title": true, "body": true, "workflow": true, "actor": true},
+		minArgs:  1, maxArgs: 1, mutating: true,
+	},
+	"ticket list": {
+		synopsis: "gm ticket list [<project>]",
+		maxArgs:  1,
+	},
+	"ticket show": {
+		synopsis: "gm ticket show <project>/<ticket-id>",
+		minArgs:  1, maxArgs: 1,
+	},
+	"ticket delete": {
+		synopsis: "gm ticket delete <project>/<ticket-id>",
+		minArgs:  1, maxArgs: 1, mutating: true,
+	},
+	"status": {
+		synopsis: "gm status [<project>] [--all]\n       gm status <project>/<run-id> [--diff | --log]",
+		flags:    flagSpec{"all": false, "diff": false, "log": false},
+		maxArgs:  1,
+	},
+	"run new": {
+		synopsis: "gm run new <project>/<ticket-id> [--actor <name>]",
+		flags:    flagSpec{"actor": true},
+		minArgs:  1, maxArgs: 1, mutating: true,
+	},
+	"run revise": {
+		synopsis: "gm run revise <project>/<run-id> --sha <sha> [--comment <text> | --comment -] [--actor <name>]",
+		flags:    flagSpec{"sha": true, "comment": true, "actor": true},
+		minArgs:  1, maxArgs: 1, mutating: true,
+	},
+	"run update": {
+		synopsis: "gm run update <project>/<run-id> --sha <sha> [--actor <name>]",
+		flags:    flagSpec{"sha": true, "actor": true},
+		minArgs:  1, maxArgs: 1, mutating: true,
+	},
+	"run approve": {
+		synopsis: "gm run approve <project>/<run-id> --sha <sha> [--actor <name>]",
+		flags:    flagSpec{"sha": true, "actor": true},
+		minArgs:  1, maxArgs: 1, mutating: true,
+	},
+	"run stop": {
+		synopsis: "gm run stop <project>/<run-id> [--actor <name>]",
+		flags:    flagSpec{"actor": true},
+		minArgs:  1, maxArgs: 1, mutating: true,
+	},
+	"up": {
+		synopsis: "gm up [--listen <addr>]",
+		flags:    flagSpec{"listen": true},
+		mutating: true,
+	},
+}
+
+func init() {
+	for name, c := range commands {
+		c.name = name
+	}
+}
+
+// relocatedActions are run actions that some users may type at the top level.
+var relocatedActions = map[string]bool{"approve": true, "revise": true, "update": true, "stop": true}
+
+func topUsage() string {
+	var b strings.Builder
+	b.WriteString("gm — Gitomat software factory\n\nUsage:\n")
+	for _, name := range topLevel {
+		if subs, ok := groups[name]; ok {
+			for _, sub := range subs {
+				fmt.Fprintf(&b, "  %s\n", indentSynopsis(commands[name+" "+sub].synopsis))
+			}
+			continue
+		}
+		fmt.Fprintf(&b, "  %s\n", indentSynopsis(commands[name].synopsis))
+	}
+	b.WriteString("\nGlobal flags:\n  --json      print one JSON object on stdout\n  -h, --help  show help\n")
+	return b.String()
+}
+
+func groupUsage(group string) string {
+	var b strings.Builder
+	b.WriteString("Usage:\n")
+	for _, sub := range groups[group] {
+		fmt.Fprintf(&b, "  %s\n", indentSynopsis(commands[group+" "+sub].synopsis))
+	}
+	return b.String()
+}
+
+func commandUsage(c *command) string {
+	return "Usage:\n  " + indentSynopsis(c.synopsis) + "\n"
+}
+
+func indentSynopsis(s string) string {
+	return strings.ReplaceAll(s, "\n       ", "\n  ")
+}

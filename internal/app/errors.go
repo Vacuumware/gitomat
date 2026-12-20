@@ -1,0 +1,33 @@
+// Package app holds the orchestrator use-cases shared by the CLI and web
+// adapters. Adapters parse input, call these functions, and render results.
+package app
+
+import "fmt"
+
+// Machine-readable error codes (spec §6.2). The CLI maps them to exit codes.
+const (
+	CodeUsage           = "usage_error"
+	CodeNotFound        = "not_found"
+	CodeValidation      = "validation_error"
+	CodeInvalidConfig   = "invalid_config"
+	CodeProjectExists   = "project_exists"
+	CodeBranchRequired  = "branch_required"
+	CodeIO              = "io_error"
+	CodeNotImplemented  = "not_implemented"
+	CodeWorkerForbidden = "worker_forbidden"
+)
+
+// Error is a use-case failure with a stable code, a human message, and
+// optional structured detail.
+type Error struct {
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Detail  map[string]any `json:"detail,omitempty"`
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// Errorf returns an *Error with the given code and formatted message.
+func Errorf(code, format string, args ...any) *Error {
+	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
+}

@@ -11,6 +11,19 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
+      packages = forAllSystems (pkgs: {
+        default = pkgs.buildGoModule {
+          pname = "gm";
+          version = "0.1.0-dev";
+          src = ./.;
+          subPackages = [ "cmd/gm" ];
+          env.CGO_ENABLED = 0;
+          # Replace with the hash reported by the first `nix build`.
+          vendorHash = pkgs.lib.fakeHash;
+          nativeCheckInputs = [ pkgs.git ];
+        };
+      });
+
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
