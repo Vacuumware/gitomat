@@ -1,7 +1,7 @@
 # 0002 — Workflow Engine: Specification
 
 ## 1. Workflow Schema (`schema_version: 2`)
-Workflows live in `.gitomat/workflows/<name>.md` with YAML frontmatter (decoded with `KnownFields(true)`) and Markdown prompt sections (`## <id>`).
+Workflows live in `.gitomat/workflows/<name>.md` with YAML frontmatter (decoded with `KnownFields(true)`, single YAML document) and Markdown prompt sections (`## <id>`).
 
 ```yaml
 ---
@@ -12,17 +12,17 @@ steps:
   - name: implement
     change:
       runner: claude
-      model: claude-opus-4-6   # optional; falls back to config.yaml runner default
-      timeout: 30m             # optional; default 30m
+      model: claude-opus-4-6   # optional
+      timeout: 30m             # optional
   - name: test
     check:
       - run: ["go", "test", "./..."]
-        timeout: 10m           # optional; default 10m
+        timeout: 10m
     on_reject: implement
   - name: review
     check:
       - runner: codex
-        timeout: 15m           # optional; default 15m
+        timeout: 15m
     on_reject: implement
 ---
 
@@ -33,7 +33,7 @@ Implement the ticket cleanly, follow AGENTS.md, and add or update tests.
 Review the diff against the ticket and AGENTS.md.
 ```
 
-### Multi-reviewer example (review-only, no `change`, no `max_rounds`)
+### Review-only multi-reviewer example (no `change`, no `max_rounds`)
 ```yaml
 ---
 schema_version: 2
@@ -57,107 +57,115 @@ Review the repository and ticket independently.
 ```
 
 ### Validation Rules (Vocabulary & Syntax Only)
-Go validates structure only — never workflow wisdom (no required tests, no required review, no required `change` step, no `gate` step):
+Go validates structure only — never workflow wisdom (no required tests, review, `change`, or `gate`):
 1. `schema_version` must be `2`.
-2. `name` must be a valid workflow ID matching `<name>.md`.
+2. `name` must be a valid workflow ID (`ids.ValidWorkflow`) matching `<name>.md`.
 3. `steps` must be non-empty.
-4. Each step must have a unique valid `name` (`ids.ValidStep`), and **exactly one** of `change` or `check`.
-5. A `change` step must specify **exactly one** of `runner` (`claude` | `codex`) or `run` (non-empty argv `[]string`). `on_reject` is forbidden on `change` steps.
-6. A `check` step must have a non-empty list of evaluators. Each evaluator must specify **exactly one** of `runner` (`claude` | `codex`) or `run` (non-empty argv `[]string`).
+4. Each step must have a unique valid `name` (`ids.ValidStep`) and **exactly one** of `change` or `check`.
+5. `change`: must specify `runner` (`claude` | `codex`), optional non-empty `model`, optional positive `timeout`. `on_reject` is forbidden on `change` steps.
+6. `check`: must be a non-empty list of evaluators. Each evaluator specifies **exactly one** of:
+   - `runner` (`claude` | `codex`), optional non-empty `model`, optional positive `timeout`; OR
+   - `run` (argv `[]string`, non-empty slice with non-blank `run[0]`; empty argument strings allowed), optional positive `timeout` (`model` forbidden).
    - Evaluator `id`: if a `check` group has 1 evaluator and `id` is omitted, `id` defaults to the step `name`. If a `check` group has >1 evaluators, every evaluator must set an explicit `id` (`ids.ValidStep`).
-   - All prompt-bearing IDs (every `change` agent step `name` and every `check` agent evaluator `id`) and all evaluator IDs within a step must be unique.
-7. `on_reject`: optional on `check` steps. If present, it must name an **earlier** `change` step in `steps`.
-8. `max_rounds`: if any `check` step specifies `on_reject`, `max_rounds` is required and must be `>= 1`. If no `on_reject` is present, `max_rounds` may be omitted (defaults to `1`) or `>= 1`.
-9. `timeout`: optional positive duration (defaults: `30m` for `change` agent, `15m` for `check` agent, `10m` for `run` command).
-10. `model`: optional non-empty string allowed only when `runner` is set.
-11. Markdown prompts: every `runner` invocation (each `change` agent step and each `check` agent evaluator) must have a non-empty `## <id>` section in the Markdown body; unknown `##` sections are rejected.
+   - All evaluator `id`s must be unique across the entire workflow and distinct from all other step names (prevents prompt and artifact collisions).
+7. `on_reject`: optional on `check` steps; if set, must name an **earlier** `change` step in `steps`.
+8. `max_rounds`:
+   - If any `check` step sets `on_reject`, `max_rounds` is **required** and must be `>= 1` (round 1 is the initial pass; `max_rounds: 1` disables retries).
+   - If no `check` step sets `on_reject`, `max_rounds` must be omitted (defaults internally to `1`).
+9. **Config resolution** (shared by `gm workflow explain` and execution):
+   - `model`: step/evaluator `model` if set; else `config.defaults.model` ONLY when `runner == config.defaults.runner`; else runner CLI default.
+   - `timeout`: step/evaluator `timeout` if set; else `config.defaults.step_timeout` (default `15m`).
+10. **Markdown prompts**: preserve `v0.1` strict heading rules — every `runner` invocation (`change` step `name` and `check` agent evaluator `id`) requires a non-empty `## <id>` section; duplicate or unknown `##` sections are rejected; command-only workflows may have an empty Markdown body.
 
-## 2. State Machine & Outcomes
+## 2. State Machine, Lifecycle Predicates & Event Table
 
-### States
-- `queued` — run created, waiting for daemon worker.
-- `changing` — executing a `change` step (`step`, `round`).
-- `checking` — executing a `check` group (`step`, `round`).
-- `accepted` — ended: workflow completed all steps and at least one `check` group accepted the final `head_sha`.
-- `rejected` — ended: a `check` group rejected with no `on_reject` or exhausted `max_rounds`.
-- `unchecked` — ended: workflow completed all steps without any `check` group accepting the final `head_sha`.
-- `errored` — ended (resumable): execution error (runner failure, timeout, invalid verdict JSON, protected path violation, ancestry violation, workflow invalid, daemon interruption).
-- `landing` — merging an ended candidate onto the target branch.
-- `merged` — final: candidate merged onto the target branch.
-- `cancelled` — final: stopped by operator or superseded by a child run (`revise` or `update`).
+### States & Lifecycle Predicates
+Separating execution, ticket occupancy, and finality prevents ended runs from locking tickets while still allowing `merge`, `revise`, `update`, and `resume`:
+- **Active / Executing**: `changing`, `checking` (legacy v0.1: `running`)
+- **Busy** (occupies ticket; blocks new runs, `resume`, `revise`, and `update` on sibling runs): `queued`, `changing`, `checking`, `landing` (legacy v0.1: `running`, `waiting_gate`)
+- **Ended (non-busy, actionable if eligible)**: `accepted`, `rejected`, `unchecked`, `errored`
+- **Final** (replay cut-off, append refusal): `merged`, `cancelled` (legacy v0.1: `failed`)
 
-*(Legacy `v0.1` states `running`, `waiting_gate`, and `failed` remain recognized during event replay of historical `v0.1` logs.)*
+### Fixed 5-Rule Decision Core (`workflow.DecideCheck`)
+Pure function invoked when all evaluators in a `check` group settle on pinned revision `R` at `(round, step_index)`:
+1. **`any_error`**: Any evaluator outcome is `error` → end run as `errored`.
+2. **`all_accepted`**: All evaluator outcomes are `pass` → advance to `step_index + 1` (recording `accepted_sha = R`).
+3. **`no_on_reject`**: At least one `fail` and `step.OnReject == ""` → end run as `rejected`.
+4. **`budget_exhausted`**: At least one `fail` and `round >= wf.MaxRounds` → end run as `rejected`.
+5. **`loop_back`**: Otherwise → increment `round`, attach the entire rejecting group's reports (including passing evaluators) as feedback, and jump to `step.OnReject`.
 
-### Fixed 5-Rule Webmachine-Style Decision Core
-When all evaluators in a `check` group settle on pinned revision `R` at `(round, step_index)`:
-1. **`any_error`**: Any evaluator errored → end run as `errored`.
-2. **`all_accepted`**: All evaluators accepted → advance to `step_index + 1` (if at end of `steps`, end run as `accepted`).
-3. **`no_on_reject`**: At least one evaluator rejected and `step.OnReject == ""` → end run as `rejected`.
-4. **`budget_exhausted`**: At least one evaluator rejected and `round >= wf.MaxRounds` → end run as `rejected`.
-5. **`loop_back`**: Otherwise → increment `round`, attach the entire rejecting `check` group's reports (including passing evaluators) as `pending_feedback`, and jump to the `step.OnReject` `change` step.
+**End-of-steps rule** (single rule whenever advancing reaches `step_index == len(steps)`):
+- If `accepted_sha != "" && accepted_sha == head_sha` → end run as `accepted`.
+- Otherwise → end run as `unchecked`.
 
-At the end of the step list (after the final step succeeds):
-- If at least one `check` group accepted the final `head_sha`, end as `accepted`.
-- Otherwise, end as `unchecked`.
+### Event Transition & Recovery Table (v2)
+`runstate.Replay` derives the complete execution cursor `{Status, StepIndex, Step, Round, BaseSHA, HeadSHA, AcceptedSHA, PreLandingStatus, PendingFeedback, CompletedVerdicts}` so fresh runs, crash recovery, and `gm run resume` all start from the exact same replayed state.
 
-Every check settlement emits an append-only `decision` event recording `rule`, `destination`, `round`, `step`, `commit_sha`, and `evidence`.
+| Event | Required Payload | Resulting State | Cursor / State Update | Worktree |
+|---|---|---|---|---|
+| `run_queued` | `base_sha`, `head_sha`, `detail.workflow`, optional `detail.start_step` | `queued` | `round=1`, `step=start_step`, `head=head_sha` | none |
+| `change_started` | `step`, `round`, `commit_sha` | `changing` | `step`, `round` | active |
+| `change_finished` | `step`, `round`, `head_sha` | `changing` | `head=head_sha`, consume `pending_feedback`, advance to `step+1` | active |
+| `evaluator_started` | `step`, `round`, `commit_sha`, `runner`/`cmd`, `detail.evaluator`, `detail.attempt` | `checking` | `step`, `round` | active |
+| `evaluator_finished` | `step`, `round`, `commit_sha`, `detail.evaluator`, `detail.outcome` (`pass`/`fail`/`error`), verdict/summary/findings | `checking` | record reusable verdict if `pass`/`fail` for `(round, step, commit_sha)` | active |
+| `decision` | `step`, `round`, `commit_sha`, `detail.rule`, `detail.next_step`/`detail.next_round` OR `detail.outcome`, optional `detail.feedback` | `checking` (if advancing/looping) or `accepted`/`rejected`/`errored` | atomic transition: sets `accepted_sha` on `all_accepted`, sets `pending_feedback` + `(next_step, next_round)` on `loop_back`, or ends run | remove on `accepted`/`rejected`; keep on `errored` |
+| `run_ended` | `detail.outcome` (`accepted`/`unchecked`/`errored`), optional `reason`, `message` | `accepted`/`unchecked`/`errored` | emitted only when ending outside `decision` (end-of-steps after `change`, `change` error, `workflow_invalid`, `interrupted`) | remove on `accepted`/`unchecked`; keep on `errored` |
+| `run_resumed` | `actor` | `queued` | preserves cursor (`next_step`, `round`, `head_sha`, `pending_feedback`, reusable `pass`/`fail` verdicts) | recreated cleanly at `head_sha` on claim |
+| `land_requested` | `actor`, `commit_sha`, `detail.expected_branch_sha`, `detail.squash_sha` | `landing` | saves `pre_landing_status` (`accepted`/`unchecked`) | none |
+| `land_blocked` | `reason` | restores `pre_landing_status` | — | none |
+| `merged` | `commit_sha`, `merged_sha` | `merged` (final) | `merged_sha` | removed |
+| `run_stopped` / `run_superseded` | `actor`, `reason`, optional `superseded_by` | `cancelled` (final) | — | removed |
 
-### Pure Decision Core Package
-The decision core lives in pure Go (`internal/workflow` or `internal/runstate`) with zero I/O, zero `os/exec`, and zero `net/http` imports. Both the runtime engine and `gm workflow explain` consume the exact same resolved `workflow.Workflow`.
+### Historical `v0.1` Compatibility
+`runstate.Replay` continues to accept all `v0.1` events (`run_started`, `step_started`, `step_finished`, `step_failed`, `review_verdict`, `check_passed`, `check_failed`, `loop_back`, `gate_waiting`, `run_failed`, `run_interrupted`, `run_stopped`, `run_superseded`, `land_requested`, `land_blocked`, `merged`). Historical `v0.1` runs are **view-only** in `gm status` and the web UI; workflow parse failures on legacy v1 snapshots never break `gm status`.
 
-## 3. Execution & Context Isolation
-- **Dirty input tree**: refused on run start and merge with a clear error.
-- **`change` step**:
-  - Runs in an isolated worktree at current `head_sha`.
-  - Receives the frozen ticket brief, its own prompt, and (if present) `pending_feedback` from the latest rejecting `check` group or human `revise` note.
-  - On success: checks protected paths against `base_sha..new_head`. If working tree has changes, stages and commits them as the new `head_sha`. If working tree has no changes, keeps current `head_sha` and advances. Consumes `pending_feedback`.
-  - On error/timeout: preserves `head_sha`, partial worktree, and `pending_feedback`, and ends run as `errored`.
-- **`check` group**:
-  - Evaluators run sequentially (respecting `limits.max_concurrent_steps: 1`) against the exact same pinned `head_sha`.
-  - Before each evaluator, the worktree is reset cleanly to `head_sha` (`git reset --hard <head_sha> && git clean -fdx`). Any file edits made by an evaluator are discarded after it settles so evaluators never contaminate each other or the candidate commit.
-  - Each agent evaluator runs in a fresh session with ONLY the frozen ticket brief, its own prompt, and the repo at `head_sha`. It NEVER sees sibling verdicts, prior round verdicts, or prior conversations.
-  - Agent evaluator verdict JSON (`internal/verdict`) determines `pass` (accept) vs `fail` (reject); invalid JSON or runner error or timeout produces `error`.
-  - Command evaluator (`run:`): exit code 0 → `pass` (accept); non-zero exit code → `fail` (reject) with captured output as finding; timeout or exec start error → `error`.
-  - Every evaluator verdict is stamped with `commit_sha` (`head_sha`). If a subsequent `change` step advances `head_sha`, earlier verdicts are flagged `stale: true` in status/UI.
+## 3. Execution, Isolation & Candidate Publication
+- **Dirty target repo**: allowed on run start (worktree starts from committed branch tip, same as `v0.1.0`); refused on merge (same as `v0.1.0`).
+- **`change` step publication sequence** (strict order):
+  1. Verify detached HEAD and ancestry (`base_sha` is ancestor of `HEAD`).
+  2. If working tree has changes, commit them (`gitx.CommitStep`) → `new_head`. If clean and `HEAD` advanced, verify ancestry and use `HEAD`. If clean and `HEAD == head_sha`, keep `new_head = head_sha`.
+  3. Check protected paths against `base_sha..new_head`. If violated, do NOT update archived ref or `head_sha` → emit `run_ended(errored, protected_path)`.
+  4. Update archived ref `refs/gitomat/runs/<run-id>` to `new_head`, then append `change_finished(head_sha: new_head)`.
+- **`check` group evaluator isolation**:
+  - Evaluators run sequentially (`limits.max_concurrent_steps: 1`) at pinned `head_sha`.
+  - Before each evaluator (and after it settles): `git checkout --force --detach <head_sha>` followed by `git clean -fd` (preserving ignored caches like `node_modules` while guaranteeing an evaluator can never move a user branch or leak tracked/untracked files to sibling evaluators).
+  - Evaluator context: frozen ticket brief (including accumulated human revision comments), run context, changed files + `base_sha..head_sha` diff (omitted when `head_sha == base_sha`), its own `## <id>` prompt, and verdict JSON schema. Evaluators NEVER receive sibling verdicts, prior round verdicts, or prior conversations.
+  - Verdict mapping:
+    - Agent evaluator: valid verdict JSON `pass` → `pass`, `fail` (or blocker finding) → `fail`; invalid JSON, runner error, or timeout → `error`.
+    - Command evaluator (`run:`): exit 0 → `pass`; non-zero exit or timeout → `fail` (with output tail as finding); exec start error → `error`.
+  - Artifact identity: `<evaluator>-r<round>-a<attempt>` so multi-evaluator steps and resumed attempts never collide on disk.
+- **Resume mechanics**:
+  - On claim of a resumed run, remove any preserved worktree, recreate a fresh worktree at logged `head_sha`, and force-sync `refs/gitomat/runs/<run-id>` to `head_sha`.
+  - Skip evaluators in the current `(round, step, head_sha)` that already have a recorded `pass` or `fail` verdict; retry incomplete or `error` evaluators; if all evaluators already settled before a crash, immediately run `DecideCheck`.
 
 ## 4. Human Actions (Outside the Workflow)
-All human actions check eligibility via pure Go (`internal/gate`).
+All eligibility lives in pure Go (`internal/gate`), shared by CLI and web UI:
 
-| Action | CLI | Eligible States | Conditions | Effect |
+| Action | CLI | Eligible States | Preconditions | Effect |
 |---|---|---|---|---|
-| **Merge** | `gm run merge <ref> --sha <sha>` (alias: `gm run approve`) | `accepted`, `unchecked` (plus legacy `waiting_gate`) | `head_sha != base_sha`, `sha` matches `head_sha`, target branch fast-forwards (`branch_sha == base_sha`), archived ref matches | Fast-forward/merge onto target branch → `merged` |
-| **Revise** | `gm run revise <ref> --sha <sha> --comment <text> [--step <change-step>]` | `accepted`, `rejected`, `unchecked`, `errored` (plus legacy `waiting_gate`) | Workflow has ≥1 `change` step; `--step` required if >1 `change` steps; non-empty comment | Creates linked child run from `head_sha` with original `base_sha`, fresh budget, and comment + latest findings as feedback; marks parent `cancelled` (`superseded`) |
-| **Update** | `gm run update <ref> --sha <sha>` | `accepted`, `unchecked` (plus legacy `waiting_gate`) | `head_sha != base_sha`, `branch_sha != base_sha` (stale), workflow unchanged | Merges candidate onto latest target branch tip, spawns child run to re-check; marks parent `cancelled` (`superseded`) |
-| **Resume** | `gm run resume <ref>` | `errored` ONLY | Run is `errored` | Emits `run_resumed`, re-queues the SAME run at the same `(round, step)`, keeping completed evaluator verdicts for that `(round, step, head_sha)` |
-| **Stop** | `gm run stop <ref>` | `queued`, `changing`, `checking`, `errored` (plus legacy `running`, `waiting_gate`); idempotent on `cancelled` | — | Stops worker, cleans up worktree, ends as `cancelled` |
+| **Merge** | `gm run merge <ref> --sha <sha>` (alias: `gm run approve`) | `accepted`, `unchecked` | `head_sha != base_sha`, `sha` matches `head_sha`, `branch_sha == base_sha`, archived ref matches, no dirty repo | Lands one squash commit onto target branch (preserving `v0.1` landing & crash reconciliation) → `merged` |
+| **Revise** | `gm run revise <ref> --sha <sha> --comment <text> [--step <change>]` | `accepted`, `rejected`, `unchecked`, `errored` | No busy sibling run for ticket; workflow has ≥1 `change` step (`--step` required if >1); non-empty comment | Creates linked child run from `head_sha` with original `base_sha`, fresh budget, appends comment to frozen brief, attaches latest rejecting findings if any; marks parent `cancelled` (`superseded`) |
+| **Update** | `gm run update <ref> --sha <sha>` | `accepted`, `unchecked` | No busy sibling run; `head_sha != base_sha`; `branch_sha != base_sha` (stale); workflow unchanged; at least one `check` step exists after the last `change` step | Merges candidate onto latest branch tip, spawns child run starting at first `check` after last `change`; marks parent `cancelled` (`superseded`) |
+| **Resume** | `gm run resume <ref>` | `errored` (except `workflow_invalid`) | No busy sibling run for ticket | Appends `run_resumed`, re-queues the SAME run preserving cursor & reusable verdicts |
+| **Stop** | `gm run stop <ref>` | Any non-final state except `landing` (idempotent on `cancelled`) | — | Stops worker if running, removes worktree, appends `run_stopped` → `cancelled` |
 
 ## 5. CLI & Web UI
 
 ### CLI
-- Add `gm workflow explain <project> <workflow>` (with `--json`) printing the resolved plan (steps, kinds, evaluators, `on_reject`, `max_rounds`, and the 5-rule decision core).
-- Add `gm run merge` (keeping `gm run approve` as an alias).
-- Add `gm run resume <project>/<run-id> [--actor <name>]`.
-- Add optional `--step <name>` flag to `gm run revise`.
-- `gm status` and `gm status <project>/<run-id> [--log]` show v2 states/outcomes, evaluator verdicts (with stale marker when `commit_sha != head_sha`), and decision trace entries.
+- `gm workflow explain <project> <workflow> [--json]`: prints resolved plan (steps, kinds, evaluators with resolved runner/model/timeout, `on_reject`, `max_rounds`, and the 5-rule decision core).
+- `gm run merge <project>/<run-id> --sha <sha> [--actor <name>]` (with `gm run approve` kept as an alias).
+- `gm run resume <project>/<run-id> [--actor <name>]`.
+- `gm run revise` adds optional `--step <name>`.
+- `gm status` and `gm status <project>/<run-id> [--log]`: display v2 states/outcomes, evaluator verdicts (marking `stale` whenever `commit_sha != head_sha`), and decision trace entries.
 
 ### Web UI (Zero-JS, Shared Data Path)
 - Dashboard groups:
-  - **Ready to merge**: `accepted` or `unchecked` runs with `head_sha != base_sha` (plus legacy `waiting_gate`).
+  - **Ready to merge**: `accepted` or `unchecked` runs with `head_sha != base_sha` (badge distinguishes `accepted` vs `unchecked`).
   - **Landing**: `landing`.
-  - **Running**: `changing`, `checking` (plus legacy `running`).
+  - **Running**: `changing`, `checking` (legacy `running`).
   - **Queued**: `queued`.
   - **Recently finished**: review-only `accepted`/`rejected`, `rejected`, `errored`, `merged`, `cancelled`, legacy `failed`.
 - Run detail page:
-  - Shows state/outcome badge; for `rejected` runs without errors, presents evaluator counts and findings calmly (e.g. `2 evaluators · N findings`) rather than an error banner.
-  - Shows check group results per evaluator (including `stale` indicator if `commit_sha != head_sha`) and decision trace.
-  - Renders ONLY eligible action forms (`Merge` only when `head_sha != base_sha` and eligible; `Revise` only when workflow has a `change` step; `Resume` only when `errored`; `Update` only when stale; `Stop` only when active).
-  - Pure review runs (`head_sha == base_sha`) show zero merge buttons and zero fake gates.
-
-## 6. Event Log & `v0.1` Backwards Compatibility
-- New v2 events in `events.jsonl`:
-  - `change_started`, `change_finished`, `change_errored`
-  - `check_started`, `evaluator_started`, `evaluator_finished`
-  - `decision` (with `detail.rule`, `detail.destination`, `detail.evidence`)
-  - `run_ended` (with `outcome`: `accepted` | `rejected` | `unchecked` | `errored`)
-  - `run_resumed`
-- `runstate.Replay` continues to replay all historical `v0.1` events cleanly without error so existing runs on disk remain inspectable in `gm status` and the web UI.
+  - For `rejected` runs, lead calmly with evaluator/finding counts (e.g. `2 evaluators · 5 findings`), not an error banner.
+  - Show evaluator verdicts with `stale` indicator when `commit_sha != head_sha`, plus decision trace.
+  - Render ONLY eligible/relevant actions from `internal/gate`: `Merge` (POST `/merge`) only when `head_sha != base_sha`; `Revise` (with `<select name="step">` when workflow has >1 `change` steps); `Resume` (POST `/resume`) when `errored`; `Update` when stale and trailing check exists; `Stop` when stoppable. Pure review runs (`head_sha == base_sha`) show zero merge buttons and zero fake gates.

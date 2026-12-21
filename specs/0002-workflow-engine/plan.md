@@ -1,27 +1,38 @@
 # 0002 — Workflow Engine: Plan
 
-## Bootstrap Strategy
-Because `gm v0.1.0` executes our implementation tickets on `v0.2`, `.gitomat/workflows/default.md` stays in `schema_version: 1` format during the build tickets. Once all code tickets are merged onto `v0.2`, we rebuild `~/.local/bin/gm`, update `.gitomat/workflows/{default,review,spec}.md` to `schema_version: 2`, restart `gitomat.service`, and dogfood a live `review` run.
+## Bootstrap & Cutover Safety
+- During Slices 1 and 2, `.gitomat/workflows/default.md` remains in `schema_version: 1` so `gm v0.1.0` executes and merges both implementation tickets onto `v0.2`.
+- At cutover: **stop `gitomat.service` first** (so a `v0.1` daemon never reads `v2` logs), build `~/.local/bin/gm` from `v0.2`, commit `.gitomat/workflows/{default,review,spec}.md` (`schema_version: 2`) on `v0.2`, then restart `gitomat.service`.
 
-## Implementation Scope (Single Cohesive Ticket or 2 Clean Slices)
-Keep changes tight, idiomatic, and modular with zero new Go dependencies:
+## Slice 1 — Pure Domain Core (Ticket 1)
+Zero `os/exec`, `net/http`, or `flag` imports; additive/clean unit tests:
+1. `internal/workflow`:
+   - `schema_version: 2` parser & strict validator (all §1 rules, unique evaluator IDs, `on_reject` → earlier `change`, `max_rounds` required iff `on_reject` present, strict prompt headings).
+   - `Resolve(cfg)` & `Explain(cfg)` returning the exact resolved plan used by both `gm workflow explain` and execution.
+   - Pure 5-rule `DecideCheck(wf, stepIdx, round, headSHA, outcomes)` + end-of-steps helper.
+   - Comprehensive unit tests covering valid/invalid schemas, evaluator ID rules, `max_rounds`, prompt matching, and all 5 decision rules.
+2. `internal/runstate`:
+   - Add v2 states (`changing`, `checking`, `accepted`, `rejected`, `unchecked`, `errored`) and 3 lifecycle predicates (`Executing()`, `Busy()`, `Final()`).
+   - Add v2 events (`change_started`, `change_finished`, `evaluator_started`, `evaluator_finished`, `decision`, `run_ended`, `run_resumed`) and replay-derived cursor fields (`StepIndex`, `AcceptedSHA`, `PreLandingStatus`, `PendingFeedback`, `CompletedVerdicts`).
+   - Preserve 100% `v0.1` replay compatibility with real historical `v0.1` event log fixtures.
+3. `internal/gate`:
+   - Update eligibility for `Merge` (alias `Approve`), `Revise` (`HasChange`, `ChangeSteps`, `Step`), `Update` (`HasTrailingCheck`), `Resume` (`errored` except `workflow_invalid`), and `Stop` (any non-final except `landing`).
+   - Forbid `Merge` when `head_sha == base_sha`; check `TicketBusy` on sibling runs.
+   - Full table-driven unit tests.
 
-1. **Pure Domain Core (`internal/workflow`, `internal/runstate`, `internal/gate`)**:
-   - `internal/workflow`: `schema_version: 2` parser, strict validation (unique names, `change`/`check`, evaluator IDs, `on_reject` → earlier `change`, `max_rounds`, prompt matching), `Explain()` resolved plan struct, and pure 5-rule `DecideCheck(...)` decision core.
-   - `internal/runstate`: add v2 states (`changing`, `checking`, `accepted`, `rejected`, `unchecked`, `errored`), v2 events (`change_started/finished/errored`, `check_started`, `evaluator_started/finished`, `decision`, `run_ended`, `run_resumed`), track `FinalCheckAccepted`, `PendingFeedback`, and completed evaluator map for resume, while preserving 100% `v0.1` event replay compatibility.
-   - `internal/gate`: update eligibility checks for `Merge` (alias `Approve`), `Revise` (requires `HasChange`, optional `Step`), `Update`, `Resume` (`errored` only), and `Stop`; forbid `Merge` when `head_sha == base_sha`.
+## Slice 2 — Engine, Actions, CLI, Web & E2E (Ticket 2)
+1. `internal/app`:
+   - Rewrite `execution.go` around the replay-derived cursor, `Changing`/`Checking`/`DecideCheck`, safe `git checkout --force --detach <head_sha> && git clean -fd` evaluator isolation, strict candidate publication sequence, artifact naming `<evaluator>-r<round>-a<attempt>`, worktree cleanup on `accepted`/`rejected`/`unchecked`, and resume reconciliation.
+   - Update `prompt.go` (accumulated human revision comments in frozen brief; diff included for evaluators when `head_sha != base_sha`; sibling/prior verdicts never passed to evaluators; rejecting group feedback passed only to `on_reject` `change` target).
+   - Update `actions.go`, `land.go`, `reconcile.go`, `run.go`, `status.go`, `init.go` (`Merge`/`Approve`, `Revise --step`, `Update`, `Resume`, `Stop`, `ExplainWorkflow`, v1 view-only status resilience, `gm init` v2 starter workflow).
+   - Acceptance tests for crash/resume at every boundary, `land_blocked` restoring `accepted`/`unchecked`, `Update` without trailing check, review-only runs, and v0.1 log fixtures.
+2. `internal/cli` & `internal/web`:
+   - CLI: `gm workflow explain`, `gm run merge` (`approve` alias), `gm run resume`, `gm run revise --step`, updated `gm status` & `--log`.
+   - Web: updated dashboard groups, calm review-only run page, stale verdict markers, decision trace, eligible-only action forms (`/merge`, `/resume`, `<select name="step">`), updated parity & web tests.
+3. `cmd/gm/e2e_test.go`: built-binary E2E tests covering default build workflow, review-only 2-evaluator workflow, resume after evaluator error, and `gm workflow explain`.
 
-2. **Execution Engine, Actions & Status (`internal/app`, `internal/gitx`)**:
-   - `internal/app/execution.go`: implement the `Changing(step)` → `Checking(step)` → `DecideCheck` → `Ended(outcome)` loop; clean worktree reset between evaluators; preserve `pending_feedback` across errors; resume skips already-completed evaluators for the same `(round, step, head_sha)`.
-   - `internal/app/prompt.go`: clean prompt construction — frozen brief + step prompt + optional `pending_feedback` (for `change` target only); evaluators never receive sibling or prior verdicts.
-   - `internal/app/actions.go`, `internal/app/land.go`, `internal/app/reconcile.go`, `internal/app/init.go`: wire `Merge`/`Approve`, `Revise` (with `--step`), `Update`, `Resume`, `Stop`, `ExplainWorkflow`, and `gm init` starter workflow (`schema_version: 2`).
-   - `internal/app/status.go`: project v2 states, evaluator verdicts (with `Stale` flag), decision trace, and eligible actions from the single shared data path; keep v1 runs readable.
-
-3. **Driving Adapters & E2E (`internal/cli`, `internal/web`, `cmd/gm`)**:
-   - `internal/cli`: add `gm workflow explain`, `gm run merge` (keep `gm run approve` alias), `gm run resume`, `--step` on `gm run revise`, and update `gm status` output.
-   - `internal/web`: update dashboard grouping, run detail page (calm review summary, stale verdict tags, decision trace, eligible-only action forms including `Merge` and `Resume`, zero merge button on review-only runs), and POST routes (`/merge`, `/approve`, `/resume`).
-   - Update unit, parity, and built-binary E2E tests (`go test -count=1 ./...`, `go vet ./...`, `gofmt -l .`).
-
-4. **Post-Merge Cutover & Dogfood on `v0.2`**:
-   - Rebuild `~/.local/bin/gm`, commit `.gitomat/workflows/{default,review,spec}.md` (`schema_version: 2`) on `v0.2`, restart `gitomat.service`.
-   - Verify `gm status` on historical `v0.1` runs, `gm workflow explain` on all 3 workflows, and run a live 2-reviewer `review` workflow on `specs/0002-workflow-engine/spec.md`.
+## Verification & Live Dogfood
+1. `go test -count=1 ./...`, `go vet ./...`, `gofmt -l .`.
+2. Stop `gitomat.service`, rebuild `~/.local/bin/gm`, commit `.gitomat/workflows/{default,review,spec}.md` on `v0.2`, restart `gitomat.service`.
+3. Verify `gm status` on historical `v0.1` runs and `gm workflow explain` on `default`, `review`, `spec`.
+4. Run a live 2-reviewer `review` workflow (Claude + Codex) on `specs/0002-workflow-engine/spec.md` and verify CLI + Tailscale UI rendering.
