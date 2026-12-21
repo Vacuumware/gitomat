@@ -21,12 +21,12 @@ func (f *runFixture) requestLanding(runID string) string {
 	f.t.Helper()
 	r := f.load(runID)
 	base := gittest.Git(f.t, f.repo, "rev-parse", "main")
-	squash, err := gitx.SquashCommit(context.Background(), f.repo, r.state.CandidateSHA, base, "squash")
+	squash, err := gitx.SquashCommit(context.Background(), f.repo, r.state.HeadSHA, base, "squash")
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.appendEvents(runID, runstate.Event{
-		Event: runstate.LandRequested, Actor: "alice", CommitSHA: r.state.CandidateSHA,
+		Event: runstate.LandRequested, Actor: "alice", CommitSHA: r.state.HeadSHA,
 		Detail: map[string]any{"expected_branch_sha": base, "squash_sha": squash},
 	})
 	return squash
@@ -51,7 +51,7 @@ func (f *runFixture) queueRevision(parentID string) string {
 		ticket: ticket, workflow: wf, start: func(string) (string, error) { return head, nil },
 	}, runstate.Event{
 		Actor: "carol", ParentRunID: parentID, ParentKind: "revise", BaseSHA: parent.queued().BaseSHA,
-		Detail: map[string]any{"workflow": "default", "start_step": "implement", "comment": "Rename the flag."},
+		Detail: map[string]any{"workflow": "default", "comment": "Rename the flag."},
 	})
 	if err != nil {
 		f.t.Fatal(err)
@@ -86,7 +86,7 @@ func TestReconcileLanding(t *testing.T) {
 		}, runstate.Merged},
 		"diverged": {func(f *runFixture, squash string) {
 			gittest.Git(f.t, f.repo, "commit", "--quiet", "--allow-empty", "-m", "other")
-		}, runstate.WaitingGate},
+		}, runstate.Accepted},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -99,7 +99,7 @@ func TestReconcileLanding(t *testing.T) {
 				t.Fatalf("problems = %v", problems)
 			}
 			r := f.load(testRun)
-			if r.state.Status != c.state || f.worktreePresent(testRun) != (c.state == runstate.WaitingGate) {
+			if r.state.Status != c.state || f.worktreePresent(testRun) {
 				t.Fatalf("state = %+v, worktree = %v", r.state, f.worktreePresent(testRun))
 			}
 			if c.state == runstate.Merged {
@@ -226,8 +226,10 @@ func TestReconcileHalfFinishedSupersede(t *testing.T) {
 	f.runNew("ticket-001")
 	f.waitAtGate(testRun)
 	child := f.queueRevision(testRun)
-	_, err := f.stop(testRun)
-	wantCode(t, err, CodeSuperseded)
+	res, err := f.stop(testRun)
+	if err != nil || !res.Idempotent {
+		t.Fatal(res, err)
+	}
 	if s := f.load(testRun).state; s.SupersededBy != child || f.worktreePresent(testRun) {
 		t.Fatalf("state = %+v", s)
 	}
@@ -237,7 +239,7 @@ func TestReconcileLeavesWorktreesToLiveDaemon(t *testing.T) {
 	t.Parallel()
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
 	f.runNew("ticket-001")
-	f.appendEvents(testRun, runstate.Event{Event: runstate.RunStarted})
+	f.appendEvents(testRun, runstate.Event{Event: runstate.ChangeStarted, Step: "implement", Round: 1, CommitSHA: f.load(testRun).state.HeadSHA})
 	f.addWorktree(testRun)
 	daemon, err := store.TryLock(f.st.DaemonLockPath())
 	if err != nil {

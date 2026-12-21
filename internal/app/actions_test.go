@@ -53,9 +53,7 @@ func (f *runFixture) candidate(runID string, files map[string]string) string {
 	if err := gitx.UpdateRef(ctx, f.repo, gitx.ArchivedRef(runID), head, base, "gm step"); err != nil {
 		f.t.Fatal(err)
 	}
-	f.appendEvents(runID, runstate.Event{Event: runstate.RunStarted},
-		runstate.Event{Event: runstate.StepFinished, Step: "implement", CommitSHA: head, HeadSHA: head},
-		runstate.Event{Event: runstate.GateWaiting, CommitSHA: head, HeadSHA: head})
+	f.accept(runID, head)
 	return head
 }
 
@@ -170,14 +168,15 @@ func TestGateActionRefusals(t *testing.T) {
 	busy := map[string]string{"approve": CodeInvalidState, "revise": CodeTicketBusy, "update": CodeTicketBusy}
 	refuse("queued run", queued, head, busy)
 	f.appendEvents(queued, runstate.Event{Event: runstate.RunStarted})
-	refuse("running run", queued, head, busy)
+	refuse("legacy running run", queued, head, all(CodeInvalidState))
 	f.appendEvents(queued, runstate.Event{Event: runstate.RunFailed, Reason: runstate.RunnerError})
 	refuse("failed run", queued, head, all(CodeInvalidState))
 
 	f.git("update-ref", gitx.ArchivedRef(testRun), "main")
-	refuse("moved archived ref", testRun, head, all(CodeRefMismatch))
+	_, err = f.approve(testRun, head)
+	wantCode(t, err, CodeRefMismatch)
 	f.git("update-ref", gitx.ArchivedRef(testRun), head)
-	if r := f.load(testRun); len(r.events) != events || !f.worktreePresent(testRun) {
+	if r := f.load(testRun); len(r.events) != events || f.worktreePresent(testRun) {
 		t.Fatalf("refused actions changed the run: %v", eventNames(r))
 	}
 
@@ -193,7 +192,7 @@ func TestApproveDirtyCheckoutChangesNothing(t *testing.T) {
 	gittest.WriteFile(t, f.repo, "README.md", "edited\n")
 	_, err := f.approve(testRun, head)
 	wantCode(t, err, CodeRepoDirty)
-	if s := f.load(testRun).state.Status; s != runstate.WaitingGate {
+	if s := f.load(testRun).state.Status; s != runstate.Accepted {
 		t.Fatalf("state = %s", s)
 	}
 }
@@ -233,7 +232,7 @@ func TestReviseQueuesChildRun(t *testing.T) {
 	}
 	q := f.load(childID).queued()
 	if q.Actor != "assistant" || q.ParentRunID != testRun || q.ParentKind != "revise" || q.BaseSHA != base || q.HeadSHA != head ||
-		q.Detail["comment"] != "Rename the flag." || q.Detail["start_step"] != "implement" || q.Detail["workflow"] != "default" {
+		q.Detail["comment"] != "Rename the flag." || q.Detail["start_step"] != nil || q.Detail["workflow"] != "default" {
 		t.Fatalf("run_queued = %+v", q)
 	}
 	if f.git("rev-parse", gitx.ArchivedRef(childID)) != head {
@@ -253,13 +252,13 @@ func TestReviseQueuesChildRun(t *testing.T) {
 	// The daemon revises from the parent's commit and the child can land.
 	f.startDaemon(fakes(writes(t, "flag.txt", "renamed\n"), say(passVerdict)))
 	r := f.waitSettled(childID)
-	if r.state.Status != runstate.WaitingGate {
+	if r.state.Status != runstate.Accepted {
 		t.Fatalf("child = %+v", r.state)
 	}
-	if p := f.stepFile(childID, "implement-r1.prompt.md"); !strings.Contains(p, "From assistant:\n\nRename the flag.") {
+	if p := f.stepFile(childID, "implement-r1-a1.prompt.md"); !strings.Contains(p, "From assistant:\n\nRename the flag.") {
 		t.Fatalf("prompt = %s", p)
 	}
-	if _, err := f.approve(childID, r.state.CandidateSHA); err != nil {
+	if _, err := f.approve(childID, r.state.HeadSHA); err != nil {
 		t.Fatal(err)
 	}
 	if files := f.git("diff", "--name-only", base, "main"); files != "feature.txt\nflag.txt" {
@@ -325,7 +324,7 @@ func TestStaleRunIsUpdatedAndLands(t *testing.T) {
 		t.Fatalf("detail = %v", appErr.Detail)
 	}
 	r := f.load(second)
-	if e := lastOf(r); r.state.Status != runstate.WaitingGate || e.Event != runstate.LandBlocked ||
+	if e := lastOf(r); r.state.Status != runstate.Accepted || e.Event != runstate.LandBlocked ||
 		e.Reason != runstate.StaleBranch || e.Detail["current_branch_sha"] != tip {
 		t.Fatalf("state = %s, last event = %+v", r.state.Status, e)
 	}
@@ -336,7 +335,7 @@ func TestStaleRunIsUpdatedAndLands(t *testing.T) {
 	}
 	child := f.load(res.RunID)
 	q := child.queued()
-	if q.ParentKind != "update" || q.ParentRunID != second || q.BaseSHA != tip || q.Actor != "assistant" || q.Detail["start_step"] != "test" {
+	if q.ParentKind != "update" || q.ParentRunID != second || q.BaseSHA != tip || q.Actor != "assistant" || q.Detail["start_step"] != nil {
 		t.Fatalf("run_queued = %+v", q)
 	}
 	if msg := f.git("log", "-1", "--format=%s %P", q.HeadSHA); msg != "gm: "+res.RunID+" update onto "+tip[:7]+" "+tip {
@@ -346,16 +345,17 @@ func TestStaleRunIsUpdatedAndLands(t *testing.T) {
 		t.Fatalf("parent = %+v", s)
 	}
 
-	// Only the checks and the review run again.
-	f.startDaemon(fakes(func(context.Context, runner.Request) (runner.Result, error) {
-		t.Error("an update must not repeat the writable step")
+	f.startDaemon(fakes(func(_ context.Context, req runner.Request) (runner.Result, error) {
+		if !strings.Contains(req.Prompt, "already updated") {
+			t.Error("missing update context")
+		}
 		return runner.Result{}, nil
 	}, say(passVerdict)))
 	child = f.waitSettled(res.RunID)
-	if child.state.Status != runstate.WaitingGate || !slices.Contains(eventNames(child), "step_finished:test:1") {
+	if child.state.Status != runstate.Accepted || !slices.Contains(eventNames(child), "evaluator_finished:test:1") {
 		t.Fatalf("child = %+v %v", child.state, eventNames(child))
 	}
-	if _, err := f.approve(res.RunID, child.state.CandidateSHA); err != nil {
+	if _, err := f.approve(res.RunID, child.state.HeadSHA); err != nil {
 		t.Fatal(err)
 	}
 	if files := f.git("ls-tree", "--name-only", "main"); !strings.Contains(files, "feature.txt\nsecond.txt") {
@@ -376,7 +376,7 @@ func TestUpdateConflictLeavesRunWaiting(t *testing.T) {
 		t.Fatalf("detail = %v", appErr.Detail)
 	}
 	r := f.load(testRun)
-	if e := lastOf(r); r.state.Status != runstate.WaitingGate || r.state.CandidateSHA != head || !f.worktreePresent(testRun) ||
+	if e := lastOf(r); r.state.Status != runstate.Accepted || r.state.HeadSHA != head || f.worktreePresent(testRun) ||
 		e.Event != runstate.UpdateConflict || e.Actor != "assistant" || e.Detail["latest_branch_sha"] != latest {
 		t.Fatalf("state = %+v, last event = %+v", r.state, e)
 	}
@@ -417,7 +417,7 @@ func TestUpdateRefusesChangedWorkflow(t *testing.T) {
 			change(f)
 			_, err := f.update(testRun, head)
 			wantCode(t, err, CodeWorkflowChanged)
-			if s := f.load(testRun).state.Status; s != runstate.WaitingGate {
+			if s := f.load(testRun).state.Status; s != runstate.Accepted {
 				t.Fatalf("state = %s", s)
 			}
 		})
@@ -471,12 +471,47 @@ func TestLandingDuringStep(t *testing.T) {
 		return runner.Result{}, nil
 	}, say(passVerdict)))
 	r := f.waitSettled(second)
-	if r.state.Status != runstate.WaitingGate {
+	if r.state.Status != runstate.Accepted {
 		t.Fatalf("state = %+v", r.state)
 	}
 	if s := f.load(testRun).state.Status; s != runstate.Merged {
 		t.Fatalf("landed run = %s", s)
 	}
-	_, err := f.approve(second, r.state.CandidateSHA)
+	_, err := f.approve(second, r.state.HeadSHA)
 	wantCode(t, err, CodeStaleBranch)
+}
+
+func TestReviseAfterConsumedFeedback(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	reviews := 0
+	r := f.execute(fakes(writes(t, "a", "x"), func(context.Context, runner.Request) (runner.Result, error) {
+		reviews++
+		if reviews == 1 {
+			return runner.Result{FinalMessage: `{"verdict":"fail","summary":"missing docs","findings":[]}`}, nil
+		}
+		return runner.Result{FinalMessage: "invalid"}, nil
+	}))
+	wantFailed(t, r, runstate.RunnerError)
+	if r.state.PendingFeedback != "" || reviews != 2 {
+		t.Fatal(r.state)
+	}
+	child, err := f.revise(testRun, r.state.HeadSHA, "Try again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note := detailString(f.load(child.RunID).queued(), "initial_context"); !strings.Contains(note, "missing docs") {
+		t.Fatalf("initial context = %q", note)
+	}
+}
+
+func TestRevisionFindingsUsesLatestFailure(t *testing.T) {
+	parent := &run{events: []runstate.Event{
+		{Event: runstate.Decision, Detail: map[string]any{"feedback": "older report"}},
+		{Event: runstate.EvaluatorFinished, Detail: map[string]any{"outcome": "fail", "summary": "missing docs"}},
+		{Event: runstate.EvaluatorFinished, Detail: map[string]any{"outcome": "pass", "summary": "tests passed"}},
+	}}
+	if got := revisionFindings(parent); !strings.Contains(got, "missing docs") {
+		t.Fatalf("findings = %q", got)
+	}
 }

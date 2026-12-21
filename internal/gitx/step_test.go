@@ -53,3 +53,24 @@ func TestStepHelpers(t *testing.T) {
 		t.Fatalf("after clean = %q", snap)
 	}
 }
+
+func TestResetEvaluator(t *testing.T) {
+	repo := gittest.NewRepo(t, "demo", "main")
+	gittest.WriteFile(t, repo, ".gitignore", "cache/\n")
+	gittest.Git(t, repo, "add", ".gitignore")
+	gittest.Git(t, repo, "commit", "-m", "ignore cache")
+	base := gittest.Git(t, repo, "rev-parse", "HEAD")
+	gittest.Git(t, repo, "commit", "--allow-empty", "-m", "advance")
+	tip := gittest.Git(t, repo, "rev-parse", "HEAD")
+	for _, file := range []string{"README.md", "junk", "cache/build"} {
+		gittest.WriteFile(t, repo, file, "dirty")
+	}
+	gittest.Git(t, repo, "init", "nested")
+	if err := gitx.ResetEvaluator(t.Context(), repo, base); err != nil {
+		t.Fatal(err)
+	}
+	sha, detached, err := gitx.Head(t.Context(), repo)
+	if err != nil || !detached || sha != base || gittest.Git(t, repo, "rev-parse", "main") != tip || gittest.Git(t, repo, "status", "--porcelain", "--ignored") != "!! cache/" {
+		t.Fatal(sha, detached, err)
+	}
+}

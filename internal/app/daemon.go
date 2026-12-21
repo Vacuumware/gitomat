@@ -224,14 +224,14 @@ func (d *Daemon) reconcileProject(ctx context.Context, project string, startup b
 			d.report("run "+project+"/"+r.id, nil)
 		}
 		parentID := r.queued().ParentRunID
-		if r.state.Status == runstate.Queued && (parentID == "" || failed[parentID] == nil) {
+		if r.state.Status == runstate.Queued && !d.isActive(project, r.id) && !r.legacy() && (parentID == "" || failed[parentID] == nil) {
 			queued = append(queued, r)
 		}
 	}
 	return queued
 }
 
-// claim moves a queued run to running under project.lock → run.lock. The
+// claim reserves a queued run under project.lock → run.lock. The
 // project is reconciled again because it may have changed since the run was
 // listed. claim returns nil if the run is no longer schedulable (e.g. it was
 // stopped) or its frozen workflow is invalid, which fails the run.
@@ -252,12 +252,9 @@ func (d *Daemon) claim(ctx context.Context, project, runID string) (*execution, 
 		next, invalid := newExecution(d, r)
 		if invalid != nil {
 			return r.append(runstate.Event{
-				Event: runstate.RunFailed, Reason: runstate.WorkflowInvalid,
-				Detail: map[string]any{"message": invalid.Error()},
+				Event: runstate.RunEnded, Reason: runstate.WorkflowInvalid,
+				Detail: map[string]any{"message": invalid.Error(), "outcome": runstate.Errored},
 			})
-		}
-		if err := r.append(runstate.Event{Event: runstate.RunStarted}); err != nil {
-			return err
 		}
 		d.setActive(r, true)
 		e = next
@@ -266,8 +263,6 @@ func (d *Daemon) claim(ctx context.Context, project, runID string) (*execution, 
 	return e, err
 }
 
-// newExecution prepares a run from its frozen workflow, starting at the step
-// recorded in run_queued.
 func newExecution(d *Daemon, r *run) (*execution, error) {
 	q := r.queued()
 	data, err := os.ReadFile(d.st.WorkflowSnapshotPath(r.project, r.id))
@@ -282,19 +277,22 @@ func newExecution(d *Daemon, r *run) (*execution, error) {
 	if err != nil {
 		return nil, err
 	}
-	start := stepIndex(wf, detailString(q, "start_step"))
-	if start < 0 {
-		return nil, fmt.Errorf("start step %q is not in workflow %s", detailString(q, "start_step"), wf.Name)
+	_, settings, err := LoadSettings(d.st, d.getenv)
+	if err != nil {
+		return nil, err
+	}
+	if r.state.StepIndex > len(wf.Steps) {
+		return nil, fmt.Errorf("cursor outside workflow %s", wf.Name)
 	}
 	return &execution{
-		d: d, project: r.project, runID: r.id, queued: q, wf: wf, ticket: string(ticket),
-		wt: d.st.WorktreePath(r.project, r.id), head: q.HeadSHA,
-		step: start, round: 1, passed: map[string]string{},
+		d: d, project: r.project, runID: r.id, queued: q,
+		wf: wf.Resolve(defaults(settings)), ticket: string(ticket),
+		wt: d.st.WorktreePath(r.project, r.id), state: r.state, events: r.events, grace: settings.KillGrace,
 	}, nil
 }
 
-func stepIndex(wf workflow.Workflow, id string) int {
-	return slices.IndexFunc(wf.Steps, func(s workflow.Step) bool { return s.ID == id })
+func defaults(s store.Settings) workflow.Defaults {
+	return workflow.Defaults{Runner: s.Runner, Model: s.Model, StepTimeout: s.StepTimeout}
 }
 
 func (d *Daemon) setActive(r *run, active bool) {

@@ -72,3 +72,4 @@
 .gm-actions form{display:flex;flex-direction:column;gap:var(--space-2)}
 /* iOS zooms into inputs whose text is smaller than 16px. */
 .gm-comment{font-size:16px;resize:vertical}
+.gm-finding { padding-inline-start: 1rem; border-inline-start: 2px solid currentColor; }

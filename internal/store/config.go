@@ -21,7 +21,7 @@ import (
 const (
 	DefaultListen             = "127.0.0.1:8787"
 	DefaultRunner             = "codex"
-	DefaultStepTimeout        = 30 * time.Minute
+	DefaultStepTimeout        = 15 * time.Minute
 	DefaultKillGrace          = 10 * time.Second
 	DefaultMaxConcurrentSteps = 2
 	DefaultWorkflowName       = "default"

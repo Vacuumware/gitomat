@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,7 +89,7 @@ func (f *runFixture) waitSettled(runID string) *run {
 	var r *run
 	eventually(f.t, runID+" to settle", func() bool {
 		r = f.load(runID)
-		return r.state.Terminal() || r.state.Status == runstate.WaitingGate
+		return !r.state.Busy() && (r.state.Status == runstate.Errored || !f.worktreePresent(runID))
 	})
 	return r
 }
@@ -125,7 +124,7 @@ func (f *runFixture) stepFile(runID, name string) string {
 
 func wantFailed(t *testing.T, r *run, reason string) {
 	t.Helper()
-	if r.state.Status != runstate.Failed || r.state.Reason != reason {
+	if r.state.Status != runstate.Errored || r.state.Reason != reason {
 		t.Fatalf("state = %s (%s), want failed (%s)\nevents = %v", r.state.Status, r.state.Reason, reason, eventNames(r))
 	}
 }
@@ -137,7 +136,7 @@ func TestCrossModelWorkflowReachesGate(t *testing.T) {
 	r := f.execute(fakes(
 		func(_ context.Context, req runner.Request) (runner.Result, error) {
 			name := "feature.go"
-			if strings.Contains(req.Prompt, "Prior Failure Context") {
+			if strings.Contains(req.Prompt, "Change Context") {
 				name = "fix.go"
 			}
 			gittest.WriteFile(t, req.Worktree, name, "package feature\n")
@@ -154,25 +153,14 @@ func TestCrossModelWorkflowReachesGate(t *testing.T) {
 			return runner.Result{FinalMessage: "```json\n" + passVerdict + "\n```"}, nil
 		}))
 
-	want := []string{
-		"run_queued", "run_started",
-		"step_started:implement:1", "step_finished:implement:1", "check_passed",
-		"step_started:test:1", "step_finished:test:1",
-		"step_started:review:1", "review_verdict:review:1", "step_failed:review:1", "loop_back:review:2",
-		"step_started:implement:2", "step_finished:implement:2", "check_passed",
-		"step_started:test:2", "step_finished:test:2",
-		"step_started:review:2", "review_verdict:review:2", "step_finished:review:2",
-		"check_passed", "gate_waiting:approve:2",
+	if r.state.Status != runstate.Accepted || r.state.Round != 2 {
+		t.Fatal(eventNames(r))
 	}
-	if got := eventNames(r); !slices.Equal(got, want) {
-		t.Fatalf("events = %v\nwant %v", got, want)
+	started := r.events[1]
+	if started.Runner != "codex" || started.Model != "writer-model" || started.Detail["runner_version"] != "fake" {
+		t.Fatal(started)
 	}
-
-	started := r.events[2]
-	if started.Runner != "codex" || started.Model != "writer-model" || started.StepType != "agent" || started.Detail["runner_version"] != "fake" {
-		t.Fatalf("step_started = %+v", started)
-	}
-	head := r.state.CandidateSHA
+	head := r.state.HeadSHA
 	if ref := gittest.Git(t, f.repo, "rev-parse", gitx.ArchivedRef(testRun)); ref != head {
 		t.Fatalf("archived ref = %s, candidate = %s", ref, head)
 	}
@@ -183,22 +171,22 @@ func TestCrossModelWorkflowReachesGate(t *testing.T) {
 		t.Fatalf("changed files = %q", files)
 	}
 
-	prompt := f.stepFile(testRun, "implement-r2.prompt.md")
-	for _, s := range []string{"Implement it.", "The ticket body.", "run_id: " + testRun, "Prior Failure Context", "failing step: review", "Needs a fix.", "missing docs"} {
+	prompt := f.stepFile(testRun, "implement-r2-a1.prompt.md")
+	for _, s := range []string{"Implement it.", "The ticket body.", "run_id: " + testRun, "Change Context", "Needs a fix.", "missing docs"} {
 		if !strings.Contains(prompt, s) {
 			t.Errorf("implement prompt lacks %q:\n%s", s, prompt)
 		}
 	}
-	prompt = f.stepFile(testRun, "review-r2.prompt.md")
+	prompt = f.stepFile(testRun, "review-r2-a1.prompt.md")
 	for _, s := range []string{"Review it.", "The ticket body.", "+++ b/fix.go", "+++ b/feature.go", `"verdict"`} {
 		if !strings.Contains(prompt, s) {
 			t.Errorf("review prompt lacks %q", s)
 		}
 	}
-	if strings.Contains(prompt, "Prior Failure Context") {
+	if strings.Contains(prompt, "missing docs") || strings.Contains(prompt, "Change Context") {
 		t.Error("review prompt contains the failure context")
 	}
-	if !strings.Contains(f.stepFile(testRun, "review-r1.verdict.json"), "missing docs") {
+	if !strings.Contains(f.stepFile(testRun, "review-r1-a1.verdict.json"), "missing docs") {
 		t.Error("verdict not stored")
 	}
 }
@@ -215,10 +203,10 @@ func TestExecFailureLoopsBackWithOutput(t *testing.T) {
 		}
 		return runner.Result{}, nil
 	}, say(passVerdict)))
-	if r.state.Status != runstate.WaitingGate {
+	if r.state.Status != runstate.Accepted {
 		t.Fatalf("state = %+v", r.state)
 	}
-	prompt := f.stepFile(testRun, "implement-r2.prompt.md")
+	prompt := f.stepFile(testRun, "implement-r2-a1.prompt.md")
 	for _, s := range []string{"failing step: test", "test -f fix.txt", "assertion-out", "assertion-err"} {
 		if !strings.Contains(prompt, s) {
 			t.Errorf("prompt lacks %q", s)
@@ -246,11 +234,9 @@ func TestStepGuardsFailTheRun(t *testing.T) {
 		write, review func(*testing.T) stepFunc
 		reason        string
 	}{
-		"exec edits tracked file":  {`["sh", "-c", "echo x >> README.md"]`, writeFile("a"), pass, runstate.ReadonlyViolation},
-		"exec commits":             {`["git", "-c", "user.name=a", "-c", "user.email=a@b", "commit", "--allow-empty", "-m", "x"]`, writeFile("a"), pass, runstate.ReadonlyViolation},
-		"exec attaches HEAD":       {`["git", "checkout", "-q", "-b", "other"]`, writeFile("a"), pass, runstate.ReadonlyViolation},
-		"exec cannot start":        {`["gm-no-such-command"]`, writeFile("a"), pass, runstate.RunnerError},
-		"reviewer writes a file":   {ok, writeFile("a"), func(t *testing.T) stepFunc { return writes(t, "dir/note", "x") }, runstate.ReadonlyViolation},
+
+		"exec cannot start": {`["gm-no-such-command"]`, writeFile("a"), pass, runstate.RunnerError},
+
 		"writer attaches HEAD":     {ok, gitThen("", "checkout", "-q", "-b", "other"), pass, runstate.ReadonlyViolation},
 		"writer rewrites history":  {ok, gitThen("", "reset", "-q", "--hard", "HEAD~1"), pass, runstate.AncestryViolation},
 		"writer edits a workflow":  {ok, writeFile(".gitomat/workflows/default.md"), pass, runstate.ProtectedPath},
@@ -265,7 +251,7 @@ func TestStepGuardsFailTheRun(t *testing.T) {
 				t.Error("worktree of a failed run must be kept")
 			}
 			if c.reason == runstate.ProtectedPath {
-				i := slices.IndexFunc(r.events, func(e runstate.Event) bool { return e.Event == runstate.CheckFailed })
+				i := slices.IndexFunc(r.events, func(e runstate.Event) bool { return e.Event == runstate.RunEnded })
 				if i < 0 || !strings.Contains(strings.Join(anyStrings(r.events[i].Detail["paths"]), ","), ".gitomat/workflows/default.md") {
 					t.Errorf("check_failed does not list the path: %+v", r.events)
 				}
@@ -300,8 +286,8 @@ func TestReviewsFailClosed(t *testing.T) {
 			t.Parallel()
 			f := newRunFixture(t, workflowWithCmd(`["true"]`))
 			r := f.execute(fakes(writes(t, "a", "x"), func(context.Context, runner.Request) (runner.Result, error) { return c.res, c.err }))
-			wantFailed(t, r, c.reason)
-			if msg := detailString(r.events[len(r.events)-1], "message"); msg == "" || c.err != nil && !strings.Contains(msg, "usage limit hit") {
+			wantFailed(t, r, runstate.RunnerError)
+			if msg := detailString(r.events[len(r.events)-2], "summary"); msg == "" || c.err != nil && !strings.Contains(msg, "usage limit hit") {
 				t.Errorf("run_failed message = %q", msg)
 			}
 		})
@@ -312,10 +298,12 @@ func TestBlockerExhaustsRounds(t *testing.T) {
 	t.Parallel()
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
 	r := f.execute(fakes(writes(t, "a", "x"), say(`{"verdict":"pass","summary":"s","findings":[{"severity":"blocker","message":"no"}]}`)))
-	wantFailed(t, r, runstate.RoundsExhausted)
+	if r.state.Status != runstate.Rejected || lastOf(r).Detail["rule"] != "budget_exhausted" {
+		t.Fatal(eventNames(r))
+	}
 	loops := 0
 	for _, e := range r.events {
-		if e.Event == runstate.LoopBack {
+		if e.Detail["rule"] == "loop_back" {
 			loops++
 		}
 	}
@@ -339,66 +327,17 @@ func TestMaxRoundsCountsAttempts(t *testing.T) {
 				attempts++
 				return runner.Result{FinalMessage: `{"verdict":"fail","summary":"s","findings":[]}`}, nil
 			}))
-			wantFailed(t, r, runstate.RoundsExhausted)
+			if r.state.Status != runstate.Rejected || lastOf(r).Detail["rule"] != "budget_exhausted" {
+				t.Fatal(eventNames(r))
+			}
 			loops := 0
 			for _, e := range r.events {
-				if e.Event == runstate.LoopBack {
+				if e.Detail["rule"] == "loop_back" {
 					loops++
 				}
 			}
 			if attempts != c.maxRounds || loops != c.wantLoops || r.state.Round != c.maxRounds {
 				t.Fatalf("attempts = %d, loops = %d, round = %d", attempts, loops, r.state.Round)
-			}
-		})
-	}
-}
-
-// TestIncludePriorFindings checks that a review step with
-// include_prior_findings: true sees its previous failed verdict from round 2 on,
-// while the default keeps every review prompt fresh.
-func TestIncludePriorFindings(t *testing.T) {
-	t.Parallel()
-	for _, include := range []bool{true, false} {
-		t.Run(strconv.FormatBool(include), func(t *testing.T) {
-			t.Parallel()
-			wf := strings.Replace(workflowWithCmd(`["true"]`), "max_rounds: 2", "max_rounds: 3", 1)
-			if include {
-				wf = strings.Replace(wf, "readonly: true", "readonly: true\n    include_prior_findings: true", 1)
-			}
-			f := newRunFixture(t, wf)
-			reviews := 0
-			r := f.execute(fakes(writes(t, "a", "x"), func(context.Context, runner.Request) (runner.Result, error) {
-				reviews++
-				if reviews < 3 {
-					return runner.Result{FinalMessage: fmt.Sprintf(`{"verdict":"fail","summary":"Round %d needs work.","findings":[{"severity":"major","message":"finding of round %d"}]}`, reviews, reviews)}, nil
-				}
-				return runner.Result{FinalMessage: passVerdict}, nil
-			}))
-			if r.state.Status != runstate.WaitingGate {
-				t.Fatalf("state = %+v\nevents = %v", r.state, eventNames(r))
-			}
-			r1 := f.stepFile(testRun, "review-r1.prompt.md")
-			if strings.Contains(r1, "Prior Review Findings") {
-				t.Errorf("round 1 review prompt contains prior findings:\n%s", r1)
-			}
-			for round, want := range map[int]string{2: "finding of round 1", 3: "finding of round 2"} {
-				prompt := f.stepFile(testRun, "review-r"+strconv.Itoa(round)+".prompt.md")
-				has := strings.Contains(prompt, "## Prior Review Findings")
-				if has != include {
-					t.Errorf("round %d: prior findings present = %v, want %v\n%s", round, has, include, prompt)
-				}
-				if include && (!strings.Contains(prompt, want) || !strings.Contains(prompt, "previous round: "+strconv.Itoa(round-1)) || !strings.Contains(prompt, "summary: Round "+strconv.Itoa(round-1)+" needs work.")) {
-					t.Errorf("round %d: prior findings lack %q or its round:\n%s", round, want, prompt)
-				}
-				if include && strings.Contains(prompt, "\nverdict:") {
-					t.Errorf("round %d prior findings contain a verdict line:\n%s", round, prompt)
-				}
-				if include && round == 3 && strings.Contains(prompt, "finding of round 1") {
-					t.Errorf("round 3 shows round 1 findings instead of the previous round:\n%s", prompt)
-				}
-				if strings.Contains(prompt, "Prior Failure Context") {
-					t.Errorf("round %d review prompt contains the failure context", round)
-				}
 			}
 		})
 	}
@@ -416,18 +355,22 @@ func TestStepTimeouts(t *testing.T) {
 		f.setConfig(func(c *store.Config) { c.Defaults.StepTimeout = store.Duration(50 * time.Millisecond) })
 		wantFailed(t, f.execute(fakes(hang, say(passVerdict))), runstate.Timeout)
 	})
-	t.Run("exec without on_fail", func(t *testing.T) {
+	t.Run("exec without on_reject", func(t *testing.T) {
 		t.Parallel()
-		wf := strings.Replace(workflowWithCmd(`["sleep", "300"]`), "on_fail: implement", "timeout: 50ms", 1)
+		wf := strings.Replace(workflowWithCmd(`["sleep", "300"]`), "    on_reject: implement", "        timeout: 50ms", 1)
 		f := newRunFixture(t, wf)
-		wantFailed(t, f.execute(fakes(say(""), say(passVerdict))), runstate.Timeout)
+		if r := f.execute(fakes(say(""), say(passVerdict))); r.state.Status != runstate.Rejected {
+			t.Fatal(eventNames(r))
+		}
 	})
-	t.Run("exec follows on_fail", func(t *testing.T) {
+	t.Run("exec follows on_reject", func(t *testing.T) {
 		t.Parallel()
-		wf := strings.Replace(workflowWithCmd(`["sleep", "300"]`), "on_fail: implement", "on_fail: implement\n    timeout: 50ms", 1)
+		wf := strings.Replace(workflowWithCmd(`["sleep", "300"]`), "    on_reject: implement", "        timeout: 50ms\n    on_reject: implement", 1)
 		f := newRunFixture(t, wf)
-		wantFailed(t, f.execute(fakes(say(""), say(passVerdict))), runstate.RoundsExhausted)
-		if p := f.stepFile(testRun, "implement-r2.prompt.md"); !strings.Contains(p, "timed out after 50ms") {
+		if r := f.execute(fakes(say(""), say(passVerdict))); r.state.Status != runstate.Rejected {
+			t.Fatal(eventNames(r))
+		}
+		if p := f.stepFile(testRun, "implement-r2-a1.prompt.md"); !strings.Contains(p, "timed out after 50ms") {
 			t.Errorf("prompt = %s", p)
 		}
 	})
@@ -601,7 +544,7 @@ func TestSchedulerRespectsConcurrencyAndFIFO(t *testing.T) {
 		return runner.Result{}, nil
 	}, say(passVerdict)))
 	for _, id := range []string{first, second} {
-		if r := f.waitSettled(id); r.state.Status != runstate.WaitingGate {
+		if r := f.waitSettled(id); r.state.Status != runstate.Accepted {
 			t.Fatalf("%s: %+v", id, r.state)
 		}
 	}
@@ -654,13 +597,13 @@ func TestChildWaitsUntilParentIsSuperseded(t *testing.T) {
 		wg.Wait()
 	}
 	schedule()
-	if s := f.load(testRun).state.Status; s != runstate.WaitingGate {
+	if s := f.load(testRun).state.Status; s != runstate.Accepted {
 		t.Fatalf("parent = %s, want the supersede to have failed", s)
 	}
 	if s := f.load(child).state.Status; s != runstate.Queued {
 		t.Fatalf("child = %s while its parent is not superseded", s)
 	}
-	if s := f.load(unrelated).state.Status; s != runstate.WaitingGate {
+	if s := f.load(unrelated).state.Status; s != runstate.Accepted {
 		t.Fatalf("unrelated run = %s, want it to be executed", s)
 	}
 
@@ -669,7 +612,7 @@ func TestChildWaitsUntilParentIsSuperseded(t *testing.T) {
 	if s := f.load(testRun).state; s.SupersededBy != child {
 		t.Fatalf("parent = %+v", s)
 	}
-	if s := f.load(child).state.Status; s != runstate.WaitingGate {
+	if s := f.load(child).state.Status; s != runstate.Accepted {
 		t.Fatalf("child = %s after the repair", s)
 	}
 }
@@ -699,7 +642,7 @@ func TestClaimReconcilesFirst(t *testing.T) {
 	if s := f.load(testRun).state; s.SupersededBy != child || f.worktreePresent(testRun) {
 		t.Fatalf("parent = %+v, want it superseded before the child started", s)
 	}
-	if s := f.load(child).state.Status; s != runstate.Running {
+	if s := f.load(child).state.Status; s != runstate.Queued {
 		t.Fatalf("child = %s", s)
 	}
 }
@@ -729,7 +672,7 @@ func TestDaemonRestart(t *testing.T) {
 	}, nil))
 	<-started
 	stop()
-	if s := f.load(testRun).state.Status; s != runstate.Running {
+	if s := f.load(testRun).state.Status; s != runstate.Changing {
 		t.Fatalf("state after shutdown = %s", s)
 	}
 	queued := f.runNew(f.newTicket("Queued"))
@@ -741,13 +684,13 @@ func TestDaemonRestart(t *testing.T) {
 	defer d.Close()
 	r := f.load(testRun)
 	wantFailed(t, r, runstate.Interrupted)
-	if last := r.events[len(r.events)-1]; last.Event != runstate.RunInterrupted {
+	if last := r.events[len(r.events)-1]; last.Event != runstate.RunEnded {
 		t.Fatalf("last event = %+v", last)
 	}
-	if !f.worktreePresent(testRun) || !f.worktreePresent(waiting) {
+	if !f.worktreePresent(testRun) || f.worktreePresent(waiting) {
 		t.Fatal("worktrees of interrupted and waiting runs must be kept")
 	}
-	if f.load(queued).state.Status != runstate.Queued || f.load(waiting).state.Status != runstate.WaitingGate {
+	if f.load(queued).state.Status != runstate.Queued || f.load(waiting).state.Status != runstate.Accepted {
 		t.Fatal("queued and waiting runs must survive a restart")
 	}
 }
@@ -766,8 +709,7 @@ func TestInterruptedRunProcessIsNotKilled(t *testing.T) {
 		syscall.Kill(-child.Pid, syscall.SIGKILL)
 		child.Wait()
 	}()
-	f.appendEvents(testRun, runstate.Event{Event: runstate.RunStarted},
-		runstate.Event{Event: runstate.StepStarted, Step: "implement", Detail: map[string]any{"pid": child.Pid}})
+	f.appendEvents(testRun, runstate.Event{Event: runstate.ChangeStarted, Round: 1, CommitSHA: f.load(testRun).state.HeadSHA, Step: "implement", Detail: map[string]any{"pid": child.Pid}})
 	d, err := StartDaemon(context.Background(), f.st, f.getenv, DaemonOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -796,98 +738,137 @@ func TestDaemonSingleInstance(t *testing.T) {
 	}
 	d.Close()
 }
-
-func TestRevisionRunPrompts(t *testing.T) {
+func TestReviewOnlyResume(t *testing.T) {
 	t.Parallel()
-	f := newRunFixture(t, workflowWithCmd(`["true"]`))
-	base := gittest.Git(t, f.repo, "rev-parse", "main")
-	gittest.Git(t, f.repo, "update-ref", gitx.ArchivedRef(testRun), base)
-	if err := f.st.CreateRunDir("demo", testRun); err != nil {
+	f := newRunFixture(t, `---
+schema_version: 2
+name: default
+steps:
+  - name: review
+    check:
+      - {id: first, runner: codex}
+      - {id: second, runner: claude}
+---
+## first
+Inspect the ticket.
+## second
+Check correctness.
+`)
+	plan, err := ExplainWorkflow(t.Context(), f.st, "demo", "default")
+	if err != nil || len(plan.Steps) != 1 || len(plan.Steps[0].Invocations) != 2 {
+		t.Fatal(plan, err)
+	}
+	first := func(_ context.Context, req runner.Request) (runner.Result, error) {
+		gittest.WriteFile(t, req.Worktree, "README.md", "dirty")
+		gittest.WriteFile(t, req.Worktree, "junk", "dirty")
+		return runner.Result{FinalMessage: `{"verdict":"pass","summary":"private report","findings":[]}`}, nil
+	}
+	second := func(_ context.Context, req runner.Request) (runner.Result, error) {
+		if strings.Contains(req.Prompt, "private report") || strings.Contains(req.Prompt, "Full Diff") || strings.Contains(req.Prompt, "Inspect the ticket") {
+			t.Error(req.Prompt)
+		}
+		if status := gittest.Git(t, req.Worktree, "status", "--porcelain"); status != "" {
+			t.Error(status)
+		}
+		return runner.Result{FinalMessage: "invalid"}, nil
+	}
+	f.runNew("ticket-001")
+	stop := f.startDaemon(fakes(first, second))
+	r := f.waitSettled(testRun)
+	stop()
+	if r.state.Status != runstate.Errored || !f.worktreePresent(testRun) {
+		t.Fatal(r.state)
+	}
+	f.git("update-ref", "-d", gitx.ArchivedRef(testRun))
+	sibling := f.runNew("ticket-001")
+	resume := func() error { _, err := RunResume(t.Context(), f.st, f.getenv, "demo/"+testRun, "alice"); return err }
+	wantCode(t, resume(), CodeTicketBusy)
+	if _, err := f.stop(sibling); err != nil {
 		t.Fatal(err)
 	}
-	ticket, _ := os.ReadFile(f.st.TicketPath("demo", "ticket-001"))
-	for path, data := range map[string]string{
-		f.st.TicketSnapshotPath("demo", testRun):   string(ticket),
-		f.st.WorkflowSnapshotPath("demo", testRun): workflowWithCmd(`["true"]`),
-	} {
-		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := &run{st: f.st, project: "demo", id: testRun}
-	if err := r.append(runstate.Event{
-		Event: runstate.RunQueued, Actor: "carol", ParentKind: "revise", BaseSHA: base, HeadSHA: base,
-		Detail: map[string]any{"workflow": "default", "start_step": "implement", "comment": "Rename the flag."},
-	}); err != nil {
+	if err := resume(); err != nil {
 		t.Fatal(err)
 	}
-	f.startDaemon(fakes(writes(t, "a.txt", "x\n"), say(passVerdict)))
-	if got := f.waitSettled(testRun); got.state.Status != runstate.WaitingGate {
-		t.Fatalf("state = %+v", got.state)
+	f.startDaemon(fakes(nil, say(passVerdict)))
+	r = f.waitSettled(testRun)
+	if r.state.Status != runstate.Accepted || r.state.HeadSHA != r.state.BaseSHA || f.git("rev-parse", gitx.ArchivedRef(testRun)) != r.state.HeadSHA {
+		t.Fatal(r.state)
 	}
-	prompt := f.stepFile(testRun, "implement-r1.prompt.md")
-	for _, s := range []string{"From carol:", "Rename the flag.", "Limit your changes to the requested revision."} {
-		if !strings.Contains(prompt, s) {
-			t.Errorf("prompt lacks %q", s)
-		}
+	if got := f.runStatus(testRun); len(got.Verdicts) != 3 || len(got.Actions) != 1 || got.Actions[0].Action != "stop" {
+		t.Fatal(got)
 	}
-	if !strings.Contains(f.stepFile(testRun, "review-r1.prompt.md"), "Changes Since the Parent Run") {
-		t.Error("review prompt lacks the incremental diff")
+	f.stepFile(testRun, "second-r1-a2.verdict.json")
+}
+
+func TestChangeResume(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, `---
+schema_version: 2
+name: default
+steps:
+  - name: edit
+    change: {runner: codex}
+---
+## edit
+Edit.
+`)
+	f.runNew("ticket-001")
+	stop := f.startDaemon(fakes(writes(t, ".gitomat/bad", "x"), nil))
+	r := f.waitSettled(testRun)
+	stop()
+	wantFailed(t, r, runstate.ProtectedPath)
+	ref := gitx.ArchivedRef(testRun)
+	if r.state.HeadSHA != r.state.BaseSHA || f.git("rev-parse", ref) != r.state.BaseSHA {
+		t.Fatal(r.state)
+	}
+	wt := f.st.WorktreePath("demo", testRun)
+	f.git("update-ref", ref, gittest.Git(t, wt, "rev-parse", "HEAD"))
+	if _, err := RunResume(t.Context(), f.st, f.getenv, "demo/"+testRun, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	f.startDaemon(fakes(writes(t, "ok", "yes"), nil))
+	r = f.waitSettled(testRun)
+	if r.state.Status != runstate.Unchecked || f.git("diff", "--name-only", "main", ref) != "ok" {
+		t.Fatal(r.state)
 	}
 }
 
-// TestPriorFindingsClearedAfterPass checks that a review step which passed
-// and is run again because a later step looped back does not see its earlier
-// passing verdict, even with include_prior_findings: true.
-func TestPriorFindingsClearedAfterPass(t *testing.T) {
-	t.Parallel()
-	wf := `---
-schema_version: 1
+func TestResumeAfterEvaluatorCrash(t *testing.T) {
+	for _, finished := range []bool{false, true} {
+		t.Run("finished="+strconv.FormatBool(finished), func(t *testing.T) {
+			t.Parallel()
+			f := newRunFixture(t, `---
+schema_version: 2
 name: default
-max_rounds: 3
 steps:
-  - id: implement
-    type: agent
-    runner: codex
-  - id: review
-    type: agent
-    runner: claude
-    readonly: true
-    include_prior_findings: true
-    on_fail: implement
-  - id: test
-    type: exec
-    cmd: ["sh", "-c", "test -f pass-test"]
-    on_fail: implement
-  - id: approve
-    type: gate
+  - name: review
+    check: [{runner: claude}]
 ---
-
-## implement
-Implement it.
-
 ## review
 Review it.
-`
-	f := newRunFixture(t, wf)
-	r := f.execute(fakes(
-		func(_ context.Context, req runner.Request) (runner.Result, error) {
-			gittest.WriteFile(t, req.Worktree, "a.txt", "x\n")
-			if strings.Contains(req.Prompt, "Prior Failure Context") {
-				gittest.WriteFile(t, req.Worktree, "pass-test", "x\n")
+`)
+			id := f.runNew("ticket-001")
+			head := f.load(id).state.HeadSHA
+			f.appendEvents(id, runstate.Event{Event: runstate.EvaluatorStarted, Step: "review", Round: 1, CommitSHA: head, Detail: map[string]any{"evaluator": "review", "attempt": 1}})
+			if finished {
+				f.appendEvents(id, runstate.Event{Event: runstate.EvaluatorFinished, Step: "review", Round: 1, CommitSHA: head, Detail: map[string]any{"evaluator": "review", "outcome": "pass"}})
 			}
-			return runner.Result{}, nil
-		},
-		say(passVerdict)))
-	if r.state.Status != runstate.WaitingGate {
-		t.Fatalf("state = %+v\nevents = %v", r.state, eventNames(r))
-	}
-	if names := eventNames(r); !slices.Contains(names, "loop_back:test:2") || !slices.Contains(names, "step_started:review:2") {
-		t.Fatalf("expected the test step to loop back and the review to run again: %v", names)
-	}
-	for _, round := range []string{"1", "2"} {
-		if prompt := f.stepFile(testRun, "review-r"+round+".prompt.md"); strings.Contains(prompt, "Prior Review Findings") {
-			t.Errorf("review round %s prompt contains prior findings after a passing review:\n%s", round, prompt)
-		}
+			f.startDaemon(fakes(nil, say(passVerdict)))
+			wantFailed(t, f.load(id), runstate.Interrupted)
+			if _, err := RunResume(t.Context(), f.st, f.getenv, "demo/"+id, "alice"); err != nil {
+				t.Fatal(err)
+			}
+			r := f.waitSettled(id)
+			if r.state.Status != runstate.Accepted || lastOf(r).Event != runstate.Decision {
+				t.Fatal(eventNames(r))
+			}
+			if finished {
+				if r.events[len(r.events)-2].Event != runstate.RunResumed {
+					t.Fatal(eventNames(r))
+				}
+			} else {
+				f.stepFile(id, "review-r1-a2.verdict.json")
+			}
+		})
 	}
 }

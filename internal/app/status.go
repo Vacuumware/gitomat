@@ -114,10 +114,10 @@ func projectStatus(ctx context.Context, st *store.Store, getenv func(string) str
 			problem(err)
 			continue
 		}
-		if s.State == runstate.Failed && s.WorktreePresent {
+		if (s.State == runstate.Failed || s.State == runstate.Errored) && s.WorktreePresent {
 			res.FailedWorktrees++
 		}
-		if all || !r.state.Terminal() {
+		if all || !r.state.Final() {
 			res.Runs = append(res.Runs, s)
 		}
 	}
@@ -138,6 +138,9 @@ func summarize(r *run, branchSHA string) (RunSummary, error) {
 	}
 	if e, ok := lastEvent(r, runstate.RunFailed); ok {
 		s.Message = detailString(e, "message")
+	}
+	if r.state.Status == runstate.Errored {
+		s.Message = detailString(r.events[len(r.events)-1], "message")
 	}
 	present, err := r.st.WorktreePresent(r.project, r.id)
 	if err != nil {
@@ -189,11 +192,21 @@ type Review struct {
 	Summary string `json:"summary"`
 }
 
-// RunDetail is the payload of `gm status <project>/<run-id>`. Title and Body
-// are those of the frozen ticket. Checks, Reviews, and Findings belong to the
-// current head. WorktreeCleanup is the command that removes the kept worktree
-// of a failed run.
+type EvaluatorVerdict struct {
+	Step      string            `json:"step"`
+	Round     int               `json:"round"`
+	CommitSHA string            `json:"commit_sha"`
+	Evaluator string            `json:"evaluator"`
+	Outcome   string            `json:"outcome"`
+	Summary   string            `json:"summary"`
+	Findings  []verdict.Finding `json:"findings"`
+	Stale     bool              `json:"stale"`
+}
+
+// RunDetail includes the frozen ticket and the full evaluator and decision history.
 type RunDetail struct {
+	Verdicts  []EvaluatorVerdict `json:"verdicts"`
+	Decisions []runstate.Event   `json:"decisions"`
 	RunSummary
 	Title           string            `json:"title"`
 	Body            string            `json:"body"`
@@ -206,6 +219,17 @@ type RunDetail struct {
 	WorktreeCleanup string            `json:"worktree_cleanup,omitempty"`
 }
 
+// EvaluatorCount counts distinct evaluators on the current commit across retries.
+func (d RunDetail) EvaluatorCount() int {
+	seen := map[[2]string]bool{}
+	for _, v := range d.Verdicts {
+		if !v.Stale {
+			seen[[2]string{v.Step, v.Evaluator}] = true
+		}
+	}
+	return len(seen)
+}
+
 // RunStatus reports one run in detail.
 func RunStatus(ctx context.Context, st *store.Store, getenv func(string) string, ref string) (RunDetail, error) {
 	r, err := openRun(st, ref)
@@ -216,10 +240,8 @@ func RunStatus(ctx context.Context, st *store.Store, getenv func(string) string,
 	if err != nil {
 		return RunDetail{}, err
 	}
-	// Refs are only read for a waiting run; any other stays viewable even when
-	// its repo or target branch is gone.
 	a := &gateAction{st: st, getenv: getenv, run: r, project: p, repo: repo}
-	if err := a.loadRefs(ctx); err != nil {
+	if err := a.loadFacts(ctx, ""); err != nil {
 		return RunDetail{}, err
 	}
 	summary, err := summarize(r, a.branchSHA)
@@ -240,7 +262,22 @@ func RunStatus(ctx context.Context, st *store.Store, getenv func(string) string,
 	if res.Reviews, res.Findings, err = reviews(r); err != nil {
 		return RunDetail{}, err
 	}
-	if res.State == runstate.Failed && res.WorktreePresent {
+	for _, e := range r.events {
+		switch e.Event {
+		case runstate.Decision:
+			res.Decisions = append(res.Decisions, e)
+		case runstate.EvaluatorFinished:
+			v := EvaluatorVerdict{Step: e.Step, Round: e.Round, CommitSHA: e.CommitSHA, Stale: staleVerdict(e, r.state.HeadSHA), Evaluator: detailString(e, "evaluator"), Outcome: detailString(e, "outcome"), Summary: detailString(e, "summary")}
+			if err := decodeDetail(r, e, "findings", &v.Findings); err != nil {
+				return RunDetail{}, err
+			}
+			res.Verdicts = append(res.Verdicts, v)
+			if !v.Stale {
+				res.Findings = append(res.Findings, v.Findings...)
+			}
+		}
+	}
+	if (res.State == runstate.Failed || res.State == runstate.Errored) && res.WorktreePresent {
 		res.WorktreeCleanup = "git -C " + shellQuote(repo) + " worktree remove --force " + shellQuote(res.WorktreePath)
 	}
 	if e, ok := lastEvent(r, runstate.UpdateConflict); ok {
@@ -278,6 +315,11 @@ func checks(r *run) ([]Check, error) {
 		}
 		c := Check{Name: e.Step, Round: e.Round, Reason: e.Reason, Message: detailString(e, "message")}
 		switch e.Event {
+		case runstate.RunEnded:
+			if e.Reason != runstate.ProtectedPath {
+				continue
+			}
+			fallthrough
 		case runstate.CheckPassed, runstate.CheckFailed:
 			c.Name, c.Passed = GuardsCheck, e.Event == runstate.CheckPassed
 			if err := decodeDetail(r, e, "paths", &c.Paths); err != nil {
@@ -386,7 +428,8 @@ func RunDiff(ctx context.Context, st *store.Store, getenv func(string) string, r
 
 // RunLogResult is the payload of `gm status <project>/<run-id> --log`.
 type RunLogResult struct {
-	Events []runstate.Event `json:"events"`
+	StaleVerdicts map[int]bool     `json:"stale_verdicts,omitempty"`
+	Events        []runstate.Event `json:"events"`
 }
 
 // RunLog returns every event of the run.
@@ -395,7 +438,17 @@ func RunLog(st *store.Store, ref string) (RunLogResult, error) {
 	if err != nil {
 		return RunLogResult{}, err
 	}
-	return RunLogResult{Events: r.events}, nil
+	res := RunLogResult{Events: r.events, StaleVerdicts: map[int]bool{}}
+	for _, e := range r.events {
+		if staleVerdict(e, r.state.HeadSHA) {
+			res.StaleVerdicts[e.Seq] = true
+		}
+	}
+	return res, nil
+}
+
+func staleVerdict(e runstate.Event, head string) bool {
+	return e.Event == runstate.EvaluatorFinished && e.CommitSHA != head
 }
 
 // openRun loads the run named by a qualified <project>/<run-id>.

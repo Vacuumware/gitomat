@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -29,16 +30,14 @@ type ActionRequest struct {
 // gateAction evaluates and performs actions on a run. Performing one requires
 // the run's project.lock and run.lock.
 type gateAction struct {
-	st      *store.Store
-	getenv  func(string) string
-	req     ActionRequest
-	run     *run
-	project store.Project
-	repo    string
-	// branchSHA is the target branch tip the action is checked against and
-	// archivedSHA the commit the run's archived ref points to. They are only
-	// set for a run that is waiting at its gate.
+	st                     *store.Store
+	getenv                 func(string) string
+	req                    ActionRequest
+	run                    *run
+	project                store.Project
+	repo                   string
 	branchSHA, archivedSHA string
+	ticketBusy             bool
 }
 
 // beginAction locks the run named by req. The caller must call the returned
@@ -62,12 +61,15 @@ func beginAction(ctx context.Context, st *store.Store, getenv func(string) strin
 // check decides whether the action is allowed and reports whether it repeats
 // one that already took effect.
 func (a *gateAction) check(ctx context.Context, action string) (idempotent bool, err error) {
-	if err := a.loadRefs(ctx); err != nil {
+	if err := a.loadFacts(ctx, action); err != nil {
 		return false, err
 	}
 	d, err := a.decide(ctx, action)
 	if err != nil {
 		return false, err
+	}
+	if d.Code == "dirty_repo" {
+		return false, decisionError(CodeRepoDirty, action, a.run)
 	}
 	if d.Code == CodeStaleBranch {
 		return false, staleBranch(a.project.Branch, a.branchSHA)
@@ -78,9 +80,34 @@ func (a *gateAction) check(ctx context.Context, action string) (idempotent bool,
 	return d.Idempotent, nil
 }
 
-// loadRefs reads the refs the gate rules compare a waiting run against.
-func (a *gateAction) loadRefs(ctx context.Context) (err error) {
-	if a.run.state.Status != runstate.WaitingGate {
+func (a *gateAction) loadFacts(ctx context.Context, action string) (err error) {
+	if a.run.legacy() || a.run.state.Final() {
+		return nil
+	}
+	if action != gate.Merge && !a.run.state.Busy() {
+		ids, err := a.st.ListRunIDs(a.run.project)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if id == a.run.id || store.TicketOfRun(id) != a.run.ticketID() {
+				continue
+			}
+			sibling, err := loadRun(a.st, a.run.project, id)
+			if err != nil {
+				return err
+			}
+			if sibling != nil && sibling.state.Busy() {
+				a.ticketBusy = true
+				break
+			}
+		}
+	}
+
+	if action == gate.Revise || action == gate.Resume {
+		return nil
+	}
+	if a.run.state.Status != runstate.Accepted && a.run.state.Status != runstate.Unchecked {
 		return nil
 	}
 	if a.archivedSHA, err = gitx.RefSHA(ctx, a.repo, gitx.ArchivedRef(a.run.id)); err != nil {
@@ -90,11 +117,25 @@ func (a *gateAction) loadRefs(ctx context.Context) (err error) {
 	return err
 }
 
-// decide applies the gate rules. The caller has called loadRefs.
 func (a *gateAction) decide(ctx context.Context, action string) (gate.Decision, error) {
 	req := gate.Request{
-		Action: action, SHA: a.req.SHA, Comment: a.req.Comment,
+		TicketBusy: a.ticketBusy, Action: action, SHA: a.req.SHA, Comment: a.req.Comment,
 		ArchivedSHA: a.archivedSHA, BranchSHA: a.branchSHA,
+	}
+	if a.run.legacy() {
+		return gate.Decision{Code: CodeInvalidState}, nil
+	}
+	if action == gate.Merge && a.branchSHA != "" {
+		dirty, err := targetDirty(ctx, a.repo, a.project.Branch)
+		if err != nil {
+			return gate.Decision{}, Errorf(CodeIO, "%v", err)
+		}
+		req.RepoDirty = dirty
+	}
+	if action == gate.Revise {
+		data, _ := os.ReadFile(a.st.WorkflowSnapshotPath(a.run.project, a.run.id))
+		wf, _ := workflow.Parse(detailString(a.run.queued(), "workflow")+".md", data)
+		req.HasChange = wf.HasChange()
 	}
 	if action == gate.Update && a.run.state.Stale(a.branchSHA) {
 		var err error
@@ -112,19 +153,16 @@ type ActionOption struct {
 	Blocked string `json:"blocked,omitempty"`
 }
 
-// options lists the actions offered on the run: all of them while it waits at
-// its gate, and otherwise only those its state allows. The caller has called
-// loadRefs.
 func (a *gateAction) options(ctx context.Context) ([]ActionOption, error) {
 	// Stand-ins for the candidate and comment the operator will supply.
-	a.req.SHA, a.req.Comment = a.run.state.CandidateSHA, "-"
+	a.req.SHA, a.req.Comment = a.run.state.HeadSHA, "-"
 	opts := []ActionOption{}
-	for _, action := range []string{gate.Approve, gate.Revise, gate.Update, gate.Stop} {
+	for _, action := range []string{gate.Merge, gate.Revise, gate.Update, gate.Resume, gate.Stop} {
 		d, err := a.decide(ctx, action)
 		if err != nil {
 			return nil, err
 		}
-		if a.run.state.Status == runstate.WaitingGate || d == (gate.Decision{}) {
+		if d == (gate.Decision{}) {
 			opts = append(opts, ActionOption{Action: action, Blocked: d.Code})
 		}
 	}
@@ -155,10 +193,16 @@ func decisionError(code, action string, r *run) error {
 	switch code {
 	case CodeUsage:
 		why = "--sha must be 7 to 40 lowercase hex characters"
+	case CodeRepoDirty:
+		why = "the registered repo has tracked changes"
+	case "no_changes":
+		why = "the run has no candidate changes"
+	case "no_change_step":
+		why = "the workflow has no change step"
 	case CodeStaleSHA:
-		why = "the sha does not match the run's candidate " + r.state.CandidateSHA
+		why = "the sha does not match the run's candidate " + r.state.HeadSHA
 	case CodeRefMismatch:
-		why = gitx.ArchivedRef(r.id) + " no longer points to the candidate " + r.state.CandidateSHA
+		why = gitx.ArchivedRef(r.id) + " no longer points to the candidate " + r.state.HeadSHA
 	case CodeCommentRequired:
 		why = "a non-empty comment is required"
 	case CodeNotStale:
@@ -177,10 +221,13 @@ type RunApproveResult struct {
 	Idempotent bool   `json:"idempotent"`
 }
 
-// RunApprove lands the candidate of a waiting run on the target branch as one
-// squash commit (spec §4.6). On success the code has already landed.
-// Repeating an approval that landed succeeds as idempotent.
 func RunApprove(ctx context.Context, st *store.Store, getenv func(string) string, req ActionRequest) (RunApproveResult, error) {
+	return RunMerge(ctx, st, getenv, req)
+}
+
+type RunMergeResult = RunApproveResult
+
+func RunMerge(ctx context.Context, st *store.Store, getenv func(string) string, req ActionRequest) (RunApproveResult, error) {
 	a, release, err := beginAction(ctx, st, getenv, req)
 	if err != nil {
 		return RunApproveResult{}, err
@@ -193,7 +240,7 @@ func RunApprove(ctx context.Context, st *store.Store, getenv func(string) string
 	}
 	defer bl.Release()
 
-	idempotent, err := a.check(ctx, gate.Approve)
+	idempotent, err := a.check(ctx, gate.Merge)
 	if err == nil && !idempotent {
 		err = a.land(ctx)
 	}
@@ -223,7 +270,7 @@ func (a *gateAction) land(ctx context.Context) error {
 
 	_, err = Land(ctx, a.st, a.getenv, LandRequest{
 		Project: r.project, TicketID: r.ticketID(), Title: ticket.Title, RunID: r.id,
-		BaseSHA: r.state.BaseSHA, CandidateSHA: r.state.CandidateSHA,
+		BaseSHA: r.state.BaseSHA, CandidateSHA: r.state.HeadSHA,
 	}, LandHooks{
 		Requested: func(l Landing) error {
 			return r.append(runstate.Event{
@@ -260,8 +307,6 @@ type RunChildResult struct {
 	State       string `json:"state"`
 }
 
-// RunRevise supersedes a waiting run with a child run that starts at the
-// waiting candidate and addresses the comment (spec §4.7).
 func RunRevise(ctx context.Context, st *store.Store, getenv func(string) string, req ActionRequest) (RunChildResult, error) {
 	if strings.TrimSpace(req.Comment) == "" {
 		return RunChildResult{}, Errorf(CodeCommentRequired, "a non-empty comment is required")
@@ -277,15 +322,10 @@ func RunRevise(ctx context.Context, st *store.Store, getenv func(string) string,
 	state := a.run.state
 	return a.supersede(ctx, child{
 		kind: gate.Revise, base: state.BaseSHA, comment: strings.TrimSpace(req.Comment),
-		start:     func(string) (string, error) { return state.CandidateSHA, nil },
-		startStep: func(wf workflow.Workflow) int { return wf.LastWritable },
+		start: func(string) (string, error) { return state.HeadSHA, nil },
 	})
 }
 
-// RunUpdate merges the candidate of a stale waiting run onto the latest
-// target branch in memory and supersedes the run with a child run that
-// repeats the checks and reviews on the result (spec §4.8). On a conflict the
-// run keeps waiting.
 func RunUpdate(ctx context.Context, st *store.Store, getenv func(string) string, req ActionRequest) (RunChildResult, error) {
 	a, release, err := beginAction(ctx, st, getenv, req)
 	if err != nil {
@@ -296,7 +336,7 @@ func RunUpdate(ctx context.Context, st *store.Store, getenv func(string) string,
 		return RunChildResult{}, err
 	}
 	state, latest := a.run.state, a.branchSHA
-	tree, conflicts, err := gitx.MergeTree(ctx, a.repo, state.BaseSHA, latest, state.CandidateSHA)
+	tree, conflicts, err := gitx.MergeTree(ctx, a.repo, state.BaseSHA, latest, state.HeadSHA)
 	if err != nil {
 		return RunChildResult{}, Errorf(CodeIO, "%v", err)
 	}
@@ -308,7 +348,6 @@ func RunUpdate(ctx context.Context, st *store.Store, getenv func(string) string,
 		start: func(runID string) (string, error) {
 			return gitx.CommitTree(ctx, a.repo, tree, latest, fmt.Sprintf("gm: %s update onto %s", runID, latest[:7]))
 		},
-		startStep: func(wf workflow.Workflow) int { return wf.LastWritable + 1 },
 	})
 }
 
@@ -331,11 +370,37 @@ func (a *gateAction) recordConflict(latest string, files []string) error {
 
 // child describes how a child run differs from the run it supersedes.
 type child struct {
-	kind      string
-	base      string
-	comment   string
-	start     func(runID string) (string, error)
-	startStep func(workflow.Workflow) int
+	kind    string
+	base    string
+	comment string
+	start   func(runID string) (string, error)
+}
+
+func revisionFindings(parent *run) string {
+	for _, verdict := range parent.state.CompletedVerdicts {
+		if verdict.Outcome == workflow.Fail {
+			data, _ := json.Marshal(parent.state.CompletedVerdicts)
+			return "Latest findings:\n" + string(data)
+		}
+	}
+	if parent.state.PendingFeedback != "" {
+		return parent.state.PendingFeedback
+	}
+	for i := len(parent.events) - 1; i >= 0; i-- {
+		ev := parent.events[i]
+		switch ev.Event {
+		case runstate.Decision:
+			if feedback := detailString(ev, "feedback"); feedback != "" {
+				return feedback
+			}
+		case runstate.EvaluatorFinished:
+			if detailString(ev, "outcome") == workflow.Fail {
+				data, _ := json.Marshal(ev.Detail)
+				return "Latest findings:\n" + string(data)
+			}
+		}
+	}
+	return ""
 }
 
 // supersede queues a child run with the frozen inputs of the current run and
@@ -354,9 +419,15 @@ func (a *gateAction) supersede(ctx context.Context, c child) (RunChildResult, er
 	if err != nil {
 		return RunChildResult{}, Errorf(CodeValidation, "frozen workflow of %s: %v", parent.id, err)
 	}
-	detail := map[string]any{"workflow": wf.Name, "start_step": wf.Steps[c.startStep(wf)].ID}
+	detail := map[string]any{"workflow": wf.Name, "initial_context": "The prior candidate is already updated onto the moved target branch. Make no edits unless needed to adapt to the new base."}
 	if c.comment != "" {
 		detail["comment"] = c.comment
+		ticketData = fmt.Appendf(ticketData, "\n\n## Revision Comment\n\nFrom %s:\n\n%s\n", a.req.Actor, c.comment)
+		note := c.comment
+		if findings := revisionFindings(parent); findings != "" {
+			note += "\n" + findings
+		}
+		detail["initial_context"] = note
 	}
 	r, err := queueRun(ctx, a.st, a.repo, ids.Ref{Project: parent.project, ID: parent.ticketID()},
 		runSource{ticket: ticketData, workflow: workflowData, start: c.start},
@@ -367,7 +438,7 @@ func (a *gateAction) supersede(ctx context.Context, c child) (RunChildResult, er
 
 	// The queued child already supersedes its parent. Reconciliation repeats
 	// whatever fails here before either run can be acted on.
-	if err := parent.append(supersededBy(r.id)); err == nil {
+	if err := parent.append(supersededBy(r)); err == nil {
 		_ = RemoveRunWorktree(ctx, a.st, a.getenv, parent.project, parent.id)
 	}
 	return RunChildResult{
@@ -375,6 +446,26 @@ func (a *gateAction) supersede(ctx context.Context, c child) (RunChildResult, er
 	}, nil
 }
 
-func supersededBy(childID string) runstate.Event {
-	return runstate.Event{Event: runstate.RunSuperseded, SupersededBy: childID, Reason: runstate.Superseded}
+func supersededBy(child *run) runstate.Event {
+	return runstate.Event{Event: runstate.RunSuperseded, Actor: child.queued().Actor, SupersededBy: child.id, Reason: runstate.Superseded}
+}
+
+type RunResumeResult struct {
+	RunID string `json:"run_id"`
+	State string `json:"state"`
+}
+
+func RunResume(ctx context.Context, st *store.Store, getenv func(string) string, ref, actor string) (RunResumeResult, error) {
+	a, release, err := beginAction(ctx, st, getenv, ActionRequest{Run: ref, Actor: actor})
+	if err != nil {
+		return RunResumeResult{}, err
+	}
+	defer release()
+	if _, err = a.check(ctx, gate.Resume); err != nil {
+		return RunResumeResult{}, err
+	}
+	if err = a.run.append(runstate.Event{Event: runstate.RunResumed, Actor: actor}); err != nil {
+		return RunResumeResult{}, err
+	}
+	return RunResumeResult{a.run.id, a.run.state.Status}, nil
 }

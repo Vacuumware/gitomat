@@ -87,10 +87,10 @@ func TestPlainRunRendering(t *testing.T) {
 		}
 	}
 
-	log := logText([]runstate.Event{
+	log := logText(app.RunLogResult{Events: []runstate.Event{
 		{Seq: 1, TS: time.Unix(0, 0), Event: "run_queued", Actor: "assistant", Detail: map[string]any{"comment": "two\nlines"}},
 		{Seq: 2, TS: time.Unix(1, 0), Event: "step_started", Step: "test", Round: 1},
-	})
+	}})
 	want := "1 1970-01-01T00:00:00Z run_queued actor=assistant comment=\"two\\nlines\"\n" +
 		"2 1970-01-01T00:00:01Z step_started step=test round=1\n"
 	if log != want {
@@ -105,7 +105,7 @@ func TestUpdateAndConflictCLI(t *testing.T) {
 	defer stop()
 	h.run("run", "new", "demo/ticket-001")
 	const run = "demo/ticket-001-run-001"
-	head := h.waitRun("ticket-001-run-001", "waiting_gate")["head_sha"].(string)
+	head := h.waitRun("ticket-001-run-001", "accepted")["head_sha"].(string)
 
 	if r := h.run("run", "update", run, "--sha", head, "--json"); r.code != 2 || r.errorCode(t) != "not_stale" {
 		t.Fatalf("exit %d %s", r.code, r.stdout)
@@ -127,9 +127,22 @@ func TestUpdateAndConflictCLI(t *testing.T) {
 	if r := h.run("run", "update", run, "--sha", head); r.code != 0 || r.stdout != "queued demo/ticket-001-run-002\n" {
 		t.Fatalf("exit %d %q %s", r.code, r.stdout, r.stderr)
 	}
-	head = h.waitRun("ticket-001-run-002", "waiting_gate")["head_sha"].(string)
+	head = h.waitRun("ticket-001-run-002", "accepted")["head_sha"].(string)
 	r = h.run("run", "approve", "demo/ticket-001-run-002", "--sha", head)
 	if want := "merged demo/ticket-001-run-002 as " + gittest.Git(t, repo, "rev-parse", "main")[:7] + "\n"; r.stdout != want {
 		t.Fatalf("exit %d %q, want %q %s", r.code, r.stdout, want, r.stderr)
+	}
+}
+
+func TestVerdictAndDecisionText(t *testing.T) {
+	e := runstate.Event{Event: runstate.Decision, Step: "review", Round: 1, Detail: map[string]any{"rule": "loop_back", "next_step": "write", "next_round": 2}}
+	detail := runText(app.RunDetail{Verdicts: []app.EvaluatorVerdict{{Step: "review", Round: 1, Evaluator: "audit", Outcome: "fail", Stale: true}}, Decisions: []runstate.Event{e}})
+	log := logText(app.RunLogResult{Events: []runstate.Event{{Seq: 1, Event: runstate.EvaluatorFinished, Detail: map[string]any{"evaluator": "audit", "outcome": "fail"}}, e}, StaleVerdicts: map[int]bool{1: true}})
+	for _, text := range []string{detail, log} {
+		for _, want := range []string{"review", "audit", "fail", "stale", "loop_back", "write", "2"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("missing %s in %s", want, text)
+			}
+		}
 	}
 }

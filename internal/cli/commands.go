@@ -19,12 +19,13 @@ type command struct {
 
 // groups lists the subcommands of top-level commands that have them.
 var groups = map[string][]string{
-	"ticket": {"new", "list", "show", "delete"},
-	"run":    {"new", "revise", "update", "approve", "stop"},
+	"ticket":   {"new", "list", "show", "delete"},
+	"workflow": {"explain"},
+	"run":      {"new", "merge", "resume", "revise", "update", "approve", "stop"},
 }
 
 // topLevel is the order commands appear in usage output.
-var topLevel = []string{"init", "ticket", "status", "run", "up"}
+var topLevel = []string{"init", "ticket", "status", "workflow", "run", "up"}
 
 var commands = map[string]*command{
 	"init": {
@@ -69,10 +70,24 @@ var commands = map[string]*command{
 		flags:    flagSpec{"sha": true, "actor": true},
 		minArgs:  1, maxArgs: 1, mutating: true, run: runRunUpdate,
 	},
+	"workflow explain": {
+		synopsis: "gm workflow explain <project> <workflow>",
+		minArgs:  2, maxArgs: 2, run: runWorkflowExplain,
+	},
+	"run resume": {
+		synopsis: "gm run resume <project>/<run-id> [--actor <name>]",
+		flags:    flagSpec{"actor": true},
+		minArgs:  1, maxArgs: 1, mutating: true, run: runRunResume,
+	},
+	"run merge": {
+		synopsis: "gm run merge <project>/<run-id> --sha <sha> [--actor <name>]",
+		flags:    flagSpec{"sha": true, "actor": true},
+		minArgs:  1, maxArgs: 1, mutating: true, run: runRunMerge,
+	},
 	"run approve": {
 		synopsis: "gm run approve <project>/<run-id> --sha <sha> [--actor <name>]",
 		flags:    flagSpec{"sha": true, "actor": true},
-		minArgs:  1, maxArgs: 1, mutating: true, run: runRunApprove,
+		minArgs:  1, maxArgs: 1, mutating: true, run: runRunMerge,
 	},
 	"run stop": {
 		synopsis: "gm run stop <project>/<run-id> [--actor <name>]",

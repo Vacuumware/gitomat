@@ -46,7 +46,7 @@ func runStatus(inv *invocation) (output, error) {
 		if err != nil {
 			return output{}, err
 		}
-		return output{data: res, text: logText(res.Events)}, nil
+		return output{data: res, text: logText(res)}, nil
 	case isRun:
 		res, err := app.RunStatus(inv.ctx, st, inv.getenv, target)
 		if err != nil {
@@ -120,7 +120,7 @@ func runNote(r app.RunSummary) string {
 		return "merged as " + short(r.MergedSHA)
 	case r.Stale:
 		return "stale"
-	case r.State == runstate.Running:
+	case r.State == runstate.Running || r.State == runstate.Changing || r.State == runstate.Checking:
 		return r.Step
 	}
 	return r.Reason
@@ -152,6 +152,23 @@ func runText(r app.RunDetail) string {
 		field("update_conflict", fmt.Sprintf("with %s in %s; commits stay at %s",
 			short(c.LatestBranchSHA), oneLine(strings.Join(c.ConflictFiles, ", ")), c.ArchivedRef))
 	}
+	for _, a := range r.Actions {
+		field("action", a.Action)
+	}
+	for _, v := range r.Verdicts {
+		mark := ""
+		if v.Stale {
+			mark = " (stale)"
+		}
+		field("evaluator", fmt.Sprintf("%s round %d %s %s%s %s", v.Step, v.Round, v.Evaluator, v.Outcome, mark, oneLine(v.Summary)))
+	}
+	for _, e := range r.Decisions {
+		target := fmt.Sprint(e.Detail["outcome"])
+		if next, ok := e.Detail["next_step"]; ok {
+			target = fmt.Sprintf("%v round %v", next, e.Detail["next_round"])
+		}
+		field("decision", fmt.Sprintf("%s round %d %v → %s", e.Step, e.Round, e.Detail["rule"], target))
+	}
 	if len(r.Findings) == 0 {
 		field("findings", "none")
 		return b.String()
@@ -172,9 +189,9 @@ func runText(r app.RunDetail) string {
 
 // logText renders one line per event: when, what, and the attribution and
 // message fields that are set.
-func logText(events []runstate.Event) string {
+func logText(log app.RunLogResult) string {
 	var b strings.Builder
-	for _, e := range events {
+	for _, e := range log.Events {
 		fmt.Fprintf(&b, "%d %s %s", e.Seq, e.TS.UTC().Format(time.RFC3339), e.Event)
 		field := func(name, value string) {
 			if value != "" {
@@ -192,7 +209,13 @@ func logText(events []runstate.Event) string {
 		field("superseded_by", e.SupersededBy)
 		field("commit", short(e.CommitSHA))
 		field("merged", short(e.MergedSHA))
-		for _, key := range []string{"verdict", "summary", "comment", "message"} {
+		if log.StaleVerdicts[e.Seq] {
+			field("stale", "true")
+		}
+		if next, ok := e.Detail["next_round"]; ok {
+			field("next_round", fmt.Sprint(next))
+		}
+		for _, key := range []string{"evaluator", "rule", "next_step", "outcome", "verdict", "summary", "comment", "message"} {
 			if v, ok := e.Detail[key].(string); ok {
 				field(key, fmt.Sprintf("%q", v))
 			}

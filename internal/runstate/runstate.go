@@ -106,12 +106,14 @@ type State struct {
 // Terminal is the v0.1 name of Final.
 func (s State) Terminal() bool { return s.Final() }
 
-func (s State) Stale(branch string) bool { return s.Status == WaitingGate && branch != s.BaseSHA }
+func (s State) Stale(branch string) bool {
+	return (s.Status == WaitingGate || s.Status == Accepted || s.Status == Unchecked) && branch != s.BaseSHA
+}
 
 func Replay(events []Event) (State, error) {
 	var s State
 	for _, e := range events {
-		if s.Terminal() {
+		if s.Final() {
 			break
 		}
 		if err := s.Apply(e); err != nil {
@@ -124,7 +126,7 @@ func Replay(events []Event) (State, error) {
 // Apply applies one event. It leaves s unchanged if the event is invalid or
 // the run is final.
 func (s *State) Apply(e Event) error {
-	if s.Terminal() {
+	if s.Final() {
 		return nil
 	}
 	next := *s

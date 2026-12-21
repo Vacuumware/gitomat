@@ -16,7 +16,7 @@ type Defaults struct {
 
 // Resolve returns a copy of w with every model and timeout filled in. A model
 // left empty means the runner CLI's own default.
-func (w WorkflowV2) Resolve(d Defaults) WorkflowV2 {
+func (w Workflow) Resolve(d Defaults) Workflow {
 	w.Steps = slices.Clone(w.Steps)
 	for i := range w.Steps {
 		s := &w.Steps[i]
@@ -87,7 +87,7 @@ type PlanRule struct {
 }
 
 // Explain describes the resolved workflow and the rules that drive it.
-func (w WorkflowV2) Explain(d Defaults) Plan {
+func (w Workflow) Explain(d Defaults) Plan {
 	w = w.Resolve(d)
 	p := Plan{Name: w.Name, MaxRounds: w.MaxRounds, Rules: slices.Clone(decisionRules)}
 	for _, s := range w.Steps {

@@ -84,7 +84,8 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/artifacts/{file}", s.withRun(s.artifact))
 	mux.HandleFunc("GET /projects/{project}/tickets/{ticket}", s.ticketPage)
 	for name, act := range map[string]actionFunc{
-		gate.Approve: s.approve, gate.Revise: s.revise, gate.Update: s.update, gate.Stop: s.stop,
+		gate.Merge: s.merge, gate.Resume: s.resume,
+		gate.Approve: s.merge, gate.Revise: s.revise, gate.Update: s.update, gate.Stop: s.stop,
 	} {
 		mux.HandleFunc("POST /projects/{project}/runs/{run}/"+name, s.withRun(s.action(act)))
 	}
@@ -167,8 +168,8 @@ func (s *server) ticketPage(w http.ResponseWriter, r *http.Request) {
 // show next.
 type actionFunc func(ctx context.Context, req app.ActionRequest, runID string) (string, error)
 
-func (s *server) approve(ctx context.Context, req app.ActionRequest, runID string) (string, error) {
-	_, err := app.RunApprove(ctx, s.st, s.getenv, req)
+func (s *server) merge(ctx context.Context, req app.ActionRequest, runID string) (string, error) {
+	_, err := app.RunMerge(ctx, s.st, s.getenv, req)
 	return runID, err
 }
 
@@ -267,4 +268,9 @@ func errorCode(err error) string {
 		return appErr.Code
 	}
 	return app.CodeIO
+}
+
+func (s *server) resume(ctx context.Context, req app.ActionRequest, runID string) (string, error) {
+	_, err := app.RunResume(ctx, s.st, s.getenv, req.Run, req.Actor)
+	return runID, err
 }

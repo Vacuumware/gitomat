@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"reflect"
+
 	"slices"
 	"strings"
 	"testing"
@@ -85,8 +85,8 @@ func TestStatusListsRuns(t *testing.T) {
 	if ids := runIDsOf(p.Runs); !slices.Equal(ids, []string{queued, testRun}) {
 		t.Fatalf("active runs = %v", ids)
 	}
-	if r := p.Runs[1]; r.State != "waiting_gate" || r.HeadSHA != head || r.BaseSHA != base || r.Stale ||
-		!r.WorktreePresent || r.WorktreePath != f.st.WorktreePath("demo", testRun) || r.Workflow != "default" {
+	if r := p.Runs[1]; r.State != "accepted" || r.HeadSHA != head || r.BaseSHA != base || r.Stale ||
+		r.WorktreePresent || r.WorktreePath != "" || r.Workflow != "default" {
 		t.Fatalf("run = %+v", r)
 	}
 	if r := p.Runs[0]; r.WorktreePresent || r.WorktreePath != "" {
@@ -157,22 +157,19 @@ func TestRunStatusDiffAndLog(t *testing.T) {
 		}
 		return runner.Result{FinalMessage: `{"verdict":"pass","summary":"Good.","findings":[{"severity":"nit","file":"b.txt","line":1,"message":"typo"}]}`}, nil
 	}))
-	if r.state.Status != runstate.WaitingGate {
+	if r.state.Status != runstate.Accepted {
 		t.Fatalf("state = %+v", r.state)
 	}
 	d := f.runStatus(testRun)
 	if !slices.Equal(d.Findings, []verdict.Finding{{Severity: "nit", File: "b.txt", Line: 1, Message: "typo"}}) {
 		t.Fatalf("findings = %+v", d.Findings)
 	}
-	if !slices.Equal(d.Artifacts, []string{"shot.png"}) || d.UpdateConflict != nil || !d.WorktreePresent || d.HeadSHA != r.state.CandidateSHA {
+	if !slices.Equal(d.Artifacts, []string{"shot.png"}) || d.UpdateConflict != nil || d.WorktreePresent || d.HeadSHA != r.state.HeadSHA {
 		t.Fatalf("detail = %+v", d)
 	}
 	if d.Title != "Add feature" || d.Body != "The ticket body." || d.WorktreeCleanup != "" ||
-		!slices.Equal(d.Reviews, []Review{{Step: "review", Round: 2, Verdict: "pass", Summary: "Good."}}) {
-		t.Fatalf("detail = %+v", d)
-	}
-	if want := []Check{{Name: "test", Round: 2, Passed: true}, {Name: GuardsCheck, Passed: true}}; !reflect.DeepEqual(d.Checks, want) {
-		t.Fatalf("checks = %+v, want %+v", d.Checks, want)
+		len(d.Verdicts) != 4 || !d.Verdicts[1].Stale || d.Verdicts[3].Stale || len(d.Decisions) != 4 {
+		t.Fatal(d)
 	}
 	diff, err := RunDiff(context.Background(), f.st, f.getenv, "demo/"+testRun)
 	if err != nil || len(diff.Files) != 2 || diff.Files[0].Path != "a.txt" || !strings.Contains(diff.Files[1].Patch, "+++ b/b.txt") {
@@ -188,15 +185,9 @@ func TestRunStatusOfFailedChecks(t *testing.T) {
 	t.Parallel()
 	f := newRunFixture(t, workflowWithCmd(`["false"]`))
 	r := f.execute(fakes(writes(t, "a.txt", "content\n"), say(passVerdict)))
-	wantFailed(t, r, runstate.RoundsExhausted)
 	d := f.runStatus(testRun)
-	i := slices.IndexFunc(d.Checks, func(c Check) bool { return c.Name == "test" })
-	if i < 0 || d.Checks[i].Passed || d.Checks[i].Round != 2 || d.Checks[i].Reason != runstate.CheckFailed ||
-		d.Checks[i].Message != "step test exited with status 1" {
-		t.Fatalf("checks = %+v", d.Checks)
-	}
-	if len(d.Actions) != 0 || d.WorktreeCleanup != "git -C "+f.repo+" worktree remove --force "+d.WorktreePath {
-		t.Fatalf("detail = %+v", d)
+	if r.state.Status != runstate.Rejected || len(d.Verdicts) != 2 || d.Verdicts[1].Outcome != "fail" || d.WorktreePresent {
+		t.Fatal(d)
 	}
 }
 
@@ -221,16 +212,16 @@ func TestRunStatusActions(t *testing.T) {
 			t.Fatalf("actions of %s = %+v, want %+v", runID, got, opts)
 		}
 	}
-	want(testRun, ActionOption{Action: "approve"}, ActionOption{Action: "revise"},
-		ActionOption{Action: "update", Blocked: CodeNotStale}, ActionOption{Action: "stop"})
+	want(testRun, ActionOption{Action: "merge"}, ActionOption{Action: "revise"},
+		ActionOption{Action: "stop"})
 
 	f.commitOnMain("x.txt", "x\n")
-	want(testRun, ActionOption{Action: "approve", Blocked: CodeStaleBranch}, ActionOption{Action: "revise"},
+	want(testRun, ActionOption{Action: "revise"},
 		ActionOption{Action: "update"}, ActionOption{Action: "stop"})
 
 	f.commitOnMain(".gitomat/workflows/default.md", workflowWithCmd(`["false"]`))
-	want(testRun, ActionOption{Action: "approve", Blocked: CodeStaleBranch}, ActionOption{Action: "revise"},
-		ActionOption{Action: "update", Blocked: CodeWorkflowChanged}, ActionOption{Action: "stop"})
+	want(testRun, ActionOption{Action: "revise"},
+		ActionOption{Action: "stop"})
 
 	queued := f.runNew(f.newTicket("Queued"))
 	want(queued, ActionOption{Action: "stop"})
@@ -250,5 +241,23 @@ func TestShellQuote(t *testing.T) {
 		if got := shellQuote(in); got != want {
 			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+func TestLegacyRunViewOnly(t *testing.T) {
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	id := f.runNew("ticket-001")
+	if err := os.WriteFile(f.st.WorkflowSnapshotPath("demo", id), []byte("---\nschema_version: 1\n---\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	head := f.load(id).state.HeadSHA
+	f.appendEvents(id, runstate.Event{Event: runstate.RunStarted}, runstate.Event{Event: runstate.GateWaiting, CommitSHA: head, HeadSHA: head})
+	if d := f.runStatus(id); d.State != runstate.WaitingGate || len(d.Actions) != 0 {
+		t.Fatal(d)
+	}
+	_, err := f.stop(id)
+	wantCode(t, err, CodeInvalidState)
+	if len(f.load(id).events) != 3 {
+		t.Fatal("legacy log modified")
 	}
 }

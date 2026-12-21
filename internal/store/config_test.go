@@ -74,7 +74,7 @@ func TestMinimalConfigDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, _ := c.Settings(env())
-	want := Settings{Listen: DefaultListen, Runner: "codex", StepTimeout: 30 * time.Minute,
+	want := Settings{Listen: DefaultListen, Runner: "codex", StepTimeout: 15 * time.Minute,
 		KillGrace: 10 * time.Second, MaxConcurrentSteps: 2}
 	if s != want {
 		t.Fatalf("settings = %+v, want %+v", s, want)

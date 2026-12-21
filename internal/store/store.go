@@ -26,6 +26,9 @@ func New(root string, getenv func(string) string) *Store {
 	return &Store{Root: root, getenv: getenv}
 }
 
+// Getenv uses the same environment as config validation.
+func (s *Store) Getenv(key string) string { return s.getenv(key) }
+
 // Open resolves the state directory from the environment and returns a Store.
 func Open(getenv func(string) string) (*Store, error) {
 	root, err := ResolveRoot(getenv)

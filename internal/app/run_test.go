@@ -25,25 +25,20 @@ type runFixture struct {
 }
 
 const testWorkflow = `---
-schema_version: 1
+schema_version: 2
 name: default
 max_rounds: 2
 steps:
-  - id: implement
-    type: agent
-    runner: codex
-    model: writer-model
-  - id: test
-    type: exec
-    cmd: CMD
-    on_fail: implement
-  - id: review
-    type: agent
-    runner: claude
-    readonly: true
-    on_fail: implement
-  - id: approve
-    type: gate
+  - name: implement
+    change: {runner: codex, model: writer-model}
+  - name: test
+    check:
+      - run: CMD
+    on_reject: implement
+  - name: review
+    check:
+      - runner: claude
+    on_reject: implement
 ---
 
 ## implement
@@ -119,8 +114,7 @@ func (f *runFixture) appendEvents(runID string, events ...runstate.Event) {
 func (f *runFixture) waitAtGate(runID string) {
 	f.t.Helper()
 	head := f.load(runID).state.HeadSHA
-	f.appendEvents(runID, runstate.Event{Event: runstate.RunStarted},
-		runstate.Event{Event: runstate.GateWaiting, CommitSHA: head, HeadSHA: head})
+	f.accept(runID, head)
 	f.addWorktree(runID)
 }
 
@@ -168,7 +162,7 @@ func TestRunNewFreezesInputs(t *testing.T) {
 	}
 	q := f.load(testRun).queued()
 	if q.Event != runstate.RunQueued || q.Actor != "alice" || q.BaseSHA != base || q.HeadSHA != base ||
-		q.TicketID != "ticket-001" || q.Detail["workflow"] != "default" || q.Detail["start_step"] != "implement" {
+		q.TicketID != "ticket-001" || q.Detail["workflow"] != "default" || q.Detail["start_step"] != nil {
 		t.Fatalf("run_queued = %+v", q)
 	}
 }
@@ -326,4 +320,11 @@ func TestCorruptLogIsReported(t *testing.T) {
 	wantCode(t, err, CodeCorruptLog)
 	// Another ticket of the project is unaffected.
 	f.runNew(f.newTicket("Other"))
+}
+func (f *runFixture) accept(id, head string) {
+	f.appendEvents(id, runstate.Event{Event: runstate.ChangeStarted, Step: "implement", Round: 1, CommitSHA: f.load(id).state.HeadSHA},
+		runstate.Event{Event: runstate.ChangeFinished, Step: "implement", Round: 1, HeadSHA: head},
+		runstate.Event{Event: runstate.EvaluatorStarted, Step: "test", Round: 1, CommitSHA: head, Detail: map[string]any{"evaluator": "test"}},
+		runstate.Event{Event: runstate.EvaluatorFinished, Step: "test", Round: 1, CommitSHA: head, Detail: map[string]any{"evaluator": "test", "outcome": "pass"}},
+		runstate.Event{Event: runstate.Decision, Step: "test", Round: 1, CommitSHA: head, Detail: map[string]any{"rule": "all_accepted", "outcome": "accepted"}})
 }

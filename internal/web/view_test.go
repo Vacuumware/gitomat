@@ -50,3 +50,11 @@ func TestOriginOf(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardV2(t *testing.T) {
+	runs := []app.RunSummary{{State: "accepted", HeadSHA: "new"}, {State: "unchecked", HeadSHA: "new"}, {State: "changing"}, {State: "checking"}, {State: "accepted"}, {State: "rejected"}, {State: "errored"}, {State: "cancelled"}}
+	groups := newDashboard(app.StatusResult{Projects: []app.ProjectStatus{{Runs: runs}}})[0].Groups
+	if len(groups) != 3 || groups[0].Title != "Ready to merge" || len(groups[0].Runs) != 2 || len(groups[1].Runs) != 2 || len(groups[2].Runs) != 4 {
+		t.Fatal(groups)
+	}
+}

@@ -24,6 +24,7 @@ import (
 	"github.com/vacuumware/gitomat/internal/gittest"
 	"github.com/vacuumware/gitomat/internal/runstate"
 	"github.com/vacuumware/gitomat/internal/store"
+	workflows "github.com/vacuumware/gitomat/internal/workflow"
 )
 
 const (
@@ -34,14 +35,12 @@ const (
 	deadline = 60 * time.Second
 
 	workflow = `---
-schema_version: 1
+schema_version: 2
 name: default
-max_rounds: 1
 steps:
-  - {id: implement, type: agent, runner: codex}
-  - {id: test, type: exec, cmd: ["test", "-f", "README.md"]}
-  - {id: review, type: agent, runner: claude, readonly: true}
-  - {id: approve, type: gate}
+  - {name: implement, change: {runner: codex}}
+  - {name: test, check: [{run: ["test", "-f", "README.md"]}]}
+  - {name: review, check: [{runner: claude}]}
 ---
 
 ## implement
@@ -61,10 +60,10 @@ case "$*" in
 *) echo feature > feature.txt ;;
 esac
 `
-	// fakeClaude passes every review.
+	// fakeClaude can fail a marked review once.
 	fakeClaude = `#!/bin/sh
 if [ "$1" = --version ]; then echo "claude 1.0"; exit; fi
-cat > /dev/null
+if grep -q "Fail once" && mkdir "$GM_ARTIFACTS_DIR/attempt" 2>/dev/null; then exit 1; fi
 echo '{"type":"result","subtype":"success","is_error":false,"result":"{\"verdict\":\"pass\",\"summary\":\"Good.\",\"findings\":[]}"}'
 `
 )
@@ -85,7 +84,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 	for name, scenario := range map[string]func(*factory){
-		"CLI loop": cliLoop, "phone loop": phoneLoop, "stale branch": staleBranch, "stop running run": stopRunningRun,
+		"review": reviewOnly, "resume": resumeReview, "CLI loop": cliLoop, "phone loop": phoneLoop, "stale branch": staleBranch, "stop running run": stopRunningRun,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -258,10 +257,10 @@ func (f *factory) waitGate(runID string) app.RunDetail {
 	var d app.RunDetail
 	f.eventually(runID+" to reach its gate", func() bool {
 		d = f.status(runID)
-		if d.State == runstate.Failed || d.State == runstate.Cancelled {
+		if d.State == runstate.Errored || d.State == runstate.Cancelled {
 			f.t.Fatalf("%s is %s: %s %s", runID, d.State, d.Reason, d.Message)
 		}
-		return d.State == runstate.WaitingGate
+		return d.State == runstate.Accepted
 	})
 	return d
 }
@@ -317,7 +316,7 @@ func cliLoop(f *factory) {
 
 	head = f.waitGate(secondRun).HeadSHA
 	var approved app.RunApproveResult
-	f.gm(&approved, "run", "approve", "demo/"+secondRun, "--sha", head, "--actor", "alice")
+	f.gm(&approved, "run", "merge", "demo/"+secondRun, "--sha", head, "--actor", "alice")
 	if approved.State != runstate.Merged || approved.MergedSHA != f.git("rev-parse", "main") {
 		t.Errorf("run approve = %+v", approved)
 	}
@@ -328,7 +327,7 @@ func cliLoop(f *factory) {
 	if d := f.status(secondRun); d.State != runstate.Merged || d.WorktreePresent {
 		t.Errorf("approved run is %s, worktree present: %t", d.State, d.WorktreePresent)
 	}
-	f.wantActors(firstRun, "run_queued assistant")
+	f.wantActors(firstRun, "run_queued assistant", "run_superseded reviewer")
 	f.wantActors(secondRun, "run_queued reviewer", "land_requested alice")
 }
 
@@ -396,14 +395,14 @@ func phoneLoop(f *factory) {
 	if _, sha = f.page(secondPath); sha != head {
 		t.Fatalf("the forms carry sha %q, want %s", sha, head)
 	}
-	if loc := f.post(secondPath+"/approve", url.Values{"sha": {sha}}); loc != secondPath {
+	if loc := f.post(secondPath+"/merge", url.Values{"sha": {sha}}); loc != secondPath {
 		t.Fatalf("approve redirects to %s", loc)
 	}
 	if body, _ := f.page(secondPath); !strings.Contains(body, "Merged as") || strings.Contains(body, "<form") {
 		t.Errorf("page of the merged run:\n%s", body)
 	}
 	f.wantSquashed(f.base, head)
-	f.wantActors(firstRun, "run_queued alice")
+	f.wantActors(firstRun, "run_queued alice", "run_superseded web")
 	f.wantActors(secondRun, "run_queued web", "land_requested web")
 }
 
@@ -419,7 +418,7 @@ func staleBranch(f *factory) {
 	if exit != 2 || errCode != app.CodeStaleBranch {
 		t.Fatalf("approving the stale run: exit %d, %s", exit, errCode)
 	}
-	if d := f.status(second); d.State != runstate.WaitingGate || !d.Stale {
+	if d := f.status(second); d.State != runstate.Accepted || !d.Stale {
 		t.Fatalf("stale run is %s, stale: %t", d.State, d.Stale)
 	}
 
@@ -431,12 +430,12 @@ func staleBranch(f *factory) {
 	}
 	var steps []string
 	for _, e := range f.events(child.RunID) {
-		if e.Event == runstate.StepFinished {
+		if e.Event == runstate.ChangeFinished || e.Event == runstate.EvaluatorFinished {
 			steps = append(steps, e.Step)
 		}
 	}
-	if !slices.Equal(steps, []string{"test", "review"}) {
-		t.Errorf("the update ran %v, want only the checks and reviews", steps)
+	if !slices.Equal(steps, []string{"implement", "test", "review"}) {
+		t.Errorf("the update ran %v, want all steps", steps)
 	}
 
 	f.gm(nil, "run", "approve", "demo/"+child.RunID, "--sha", d.HeadSHA, "--actor", "alice")
@@ -463,7 +462,7 @@ func stopRunningRun(f *factory) {
 		pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
 		return err == nil
 	})
-	if d := f.status(firstRun); d.State != runstate.Running || !d.WorktreePresent {
+	if d := f.status(firstRun); d.State != runstate.Changing || !d.WorktreePresent {
 		t.Fatalf("run is %s, worktree present: %t", d.State, d.WorktreePresent)
 	}
 
@@ -484,5 +483,71 @@ func stopRunningRun(f *factory) {
 	f.wantActors(firstRun, "run_queued alice", "run_stopped alice")
 	if got := f.git("rev-parse", "main"); got != f.base {
 		t.Errorf("main moved to %s", got)
+	}
+}
+
+func reviewOnly(f *factory)   { runReview(f, false) }
+func resumeReview(f *factory) { runReview(f, true) }
+
+func runReview(f *factory, resume bool) {
+	review := `---
+schema_version: 2
+name: review
+steps:
+  - name: inspect
+    check:
+      - {id: first, runner: claude}
+      - {id: second, runner: claude}
+---
+
+## first
+Check correctness.
+
+## second
+Check readability.
+`
+	if resume {
+		review += "Fail once.\n"
+	}
+	gittest.WriteFile(f.t, f.repo, ".gitomat/workflows/review.md", review)
+	f.git("add", ".gitomat")
+	f.git("commit", "-m", "Add review")
+	var plan workflows.Plan
+	f.gm(&plan, "workflow", "explain", "demo", "review")
+	if len(plan.Rules) != 5 || len(plan.Steps) != 1 || len(plan.Steps[0].Invocations) != 2 || plan.Steps[0].Invocations[1].Timeout == "" {
+		f.t.Fatal(plan)
+	}
+	f.gm(nil, "ticket", "new", "demo", "--title", "Inspect", "--workflow", "review", "--actor", "alice")
+	f.gm(nil, "run", "new", "demo/ticket-001", "--actor", "alice")
+	f.up()
+	if resume {
+		f.eventually("evaluator error", func() bool { return f.status(firstRun).State == runstate.Errored })
+		f.gm(nil, "run", "resume", "demo/"+firstRun, "--actor", "alice")
+	}
+	d := f.waitGate(firstRun)
+	if d.HeadSHA != d.BaseSHA {
+		f.t.Fatal(d)
+	}
+	for _, a := range d.Actions {
+		if a.Action == "merge" || a.Action == "revise" {
+			f.t.Fatal(d.Actions)
+		}
+	}
+	page, sha := f.page("/projects/demo/runs/" + firstRun)
+	if sha != "" || strings.Contains(page, "/merge") || !strings.Contains(page, "all_accepted") {
+		f.t.Fatal(page)
+	}
+	counts := map[string]int{}
+	for _, e := range f.events(firstRun) {
+		if e.Event == runstate.EvaluatorStarted {
+			counts[e.Detail["evaluator"].(string)]++
+		}
+	}
+	second := 1
+	if resume {
+		second++
+	}
+	if counts["first"] != 1 || counts["second"] != second {
+		f.t.Fatal(counts)
 	}
 }

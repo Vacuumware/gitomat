@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/vacuumware/gitomat/internal/app"
 )
@@ -35,7 +36,7 @@ func actionRequest(inv *invocation) (app.ActionRequest, error) {
 	return app.ActionRequest{Run: inv.args.positional[0], SHA: sha, Actor: actor}, nil
 }
 
-func runRunApprove(inv *invocation) (output, error) {
+func runRunMerge(inv *invocation) (output, error) {
 	req, err := actionRequest(inv)
 	if err != nil {
 		return output{}, err
@@ -44,7 +45,7 @@ func runRunApprove(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	res, err := app.RunApprove(inv.ctx, st, inv.getenv, req)
+	res, err := app.RunMerge(inv.ctx, st, inv.getenv, req)
 	if err != nil {
 		return output{}, err
 	}
@@ -110,4 +111,59 @@ func runRunStop(inv *invocation) (output, error) {
 		text = fmt.Sprintf("stopped %s (already stopped)\n", ref)
 	}
 	return output{data: res, text: text}, nil
+}
+
+func runRunResume(inv *invocation) (output, error) {
+	actor, err := resolveActor(inv)
+	if err != nil {
+		return output{}, err
+	}
+	st, err := openStore(inv)
+	if err != nil {
+		return output{}, err
+	}
+	ref := inv.args.positional[0]
+	res, err := app.RunResume(inv.ctx, st, inv.getenv, ref, actor)
+	if err != nil {
+		return output{}, err
+	}
+	return output{data: res, text: "resumed " + ref + "\n"}, nil
+}
+
+func runWorkflowExplain(inv *invocation) (output, error) {
+	st, err := openStore(inv)
+	if err != nil {
+		return output{}, err
+	}
+	args := inv.args.positional
+	plan, err := app.ExplainWorkflow(inv.ctx, st, args[0], args[1])
+	if err != nil {
+		return output{}, err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s  max_rounds=%d\n", plan.Name, plan.MaxRounds)
+	for _, step := range plan.Steps {
+		fmt.Fprintf(&b, "%s  %s", step.Name, step.Kind)
+		if step.OnReject != "" {
+			fmt.Fprintf(&b, "  on_reject=%s", step.OnReject)
+		}
+		b.WriteByte('\n')
+		for _, v := range step.Invocations {
+			fmt.Fprintf(&b, "  %s  timeout=%s", v.ID, v.Timeout)
+			if len(v.Run) > 0 {
+				fmt.Fprintf(&b, "  run=%q\n", v.Run)
+			} else {
+				model := v.Model
+				if model == "" {
+					model = "(runner default)"
+				}
+				fmt.Fprintf(&b, "  runner=%s  model=%s\n", v.Runner, oneLine(model))
+			}
+		}
+	}
+	b.WriteString("Decision rules\n")
+	for _, r := range plan.Rules {
+		fmt.Fprintf(&b, "  %s  %s → %s\n", r.Rule, r.When, r.Then)
+	}
+	return output{data: plan, text: b.String()}, nil
 }

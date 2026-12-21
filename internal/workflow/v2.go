@@ -13,17 +13,17 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// WorkflowV2 is a validated schema_version 2 workflow.
-type WorkflowV2 struct {
+// Workflow is a validated schema_version 2 workflow.
+type Workflow struct {
 	SchemaVersion int `yaml:"schema_version"`
 	Name          string
 	// MaxRounds is 1 when no check sets on_reject.
 	MaxRounds int `yaml:"max_rounds"`
-	Steps     []StepV2
+	Steps     []Step
 }
 
-// StepV2 has exactly one of Change and Check.
-type StepV2 struct {
+// Step has exactly one of Change and Check.
+type Step struct {
 	Name     string
 	Change   *Change
 	Check    []Evaluator
@@ -50,21 +50,21 @@ type Evaluator struct {
 }
 
 // HasChange reports whether any step can publish commits.
-func (w WorkflowV2) HasChange() bool {
-	return slices.ContainsFunc(w.Steps, func(s StepV2) bool { return s.Change != nil })
+func (w Workflow) HasChange() bool {
+	return slices.ContainsFunc(w.Steps, func(s Step) bool { return s.Change != nil })
 }
 
-// ParseV2 parses and validates a schema_version 2 workflow file.
-func ParseV2(filename string, data []byte) (WorkflowV2, error) {
+// Parse parses and validates a schema_version 2 workflow file.
+func Parse(filename string, data []byte) (Workflow, error) {
 	w, err := parseV2(path.Base(filename), strings.ReplaceAll(string(data), "\r\n", "\n"))
 	if err != nil {
-		return WorkflowV2{}, fmt.Errorf("%s: %w", filename, err)
+		return Workflow{}, fmt.Errorf("%s: %w", filename, err)
 	}
 	return w, nil
 }
 
-func parseV2(file, text string) (WorkflowV2, error) {
-	var w WorkflowV2
+func parseV2(file, text string) (Workflow, error) {
+	var w Workflow
 	rest, ok := strings.CutPrefix(text, "---\n")
 	// The appended newline lets a workflow without prompts end at the delimiter.
 	header, body, end := strings.Cut(rest+"\n", "\n---\n")
@@ -89,7 +89,7 @@ func parseV2(file, text string) (WorkflowV2, error) {
 	return w, w.attachPrompts(body)
 }
 
-func decodeV2(header string, w *WorkflowV2) error {
+func decodeV2(header string, w *Workflow) error {
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(header), &doc); err != nil {
 		return err
@@ -193,7 +193,7 @@ func checkKind(field string, n *yaml.Node, kind yaml.Kind, tag string) error {
 }
 
 // validateSteps checks every step and fills in defaulted evaluator IDs.
-func (w *WorkflowV2) validateSteps() error {
+func (w *Workflow) validateSteps() error {
 	if len(w.Steps) == 0 {
 		return errors.New("steps required")
 	}
@@ -226,7 +226,7 @@ func (w *WorkflowV2) validateSteps() error {
 
 // validate checks one step and defaults the ID of a lone evaluator.
 // earlierChanges holds the names of the change steps before it.
-func (s *StepV2) validate(earlierChanges map[string]bool) error {
+func (s *Step) validate(earlierChanges map[string]bool) error {
 	if (s.Change == nil) == (s.Check == nil) {
 		return errors.New("requires exactly one of change or check")
 	}
@@ -277,8 +277,8 @@ func validateRunner(name string) error {
 	return nil
 }
 
-func (w *WorkflowV2) validateRounds() error {
-	loops := slices.ContainsFunc(w.Steps, func(s StepV2) bool { return s.OnReject != "" })
+func (w *Workflow) validateRounds() error {
+	loops := slices.ContainsFunc(w.Steps, func(s Step) bool { return s.OnReject != "" })
 	switch {
 	case loops && w.MaxRounds == 0:
 		return errors.New("max_rounds is required when a check sets on_reject")
@@ -291,7 +291,7 @@ func (w *WorkflowV2) validateRounds() error {
 }
 
 // attachPrompts assigns each "## <id>" section to its agent invocation.
-func (w *WorkflowV2) attachPrompts(body string) error {
+func (w *Workflow) attachPrompts(body string) error {
 	sections, err := promptSections(body)
 	if err != nil {
 		return err

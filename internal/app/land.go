@@ -93,18 +93,12 @@ func PrepareLanding(ctx context.Context, st *store.Store, getenv func(string) st
 		return Landing{}, err
 	}
 
-	onBranch, err := gitx.CheckedOutOn(ctx, repo, p.Branch)
+	dirty, err := targetDirty(ctx, repo, p.Branch)
 	if err != nil {
 		return Landing{}, Errorf(CodeIO, "%v", err)
 	}
-	if onBranch {
-		clean, err := gitx.TrackedClean(ctx, repo)
-		if err != nil {
-			return Landing{}, Errorf(CodeIO, "%v", err)
-		}
-		if !clean {
-			return Landing{}, Errorf(CodeRepoDirty, "%s has tracked changes on %s; commit or discard them before landing", repo, p.Branch)
-		}
+	if dirty {
+		return Landing{}, Errorf(CodeRepoDirty, "%s has tracked changes on %s; commit or discard them before landing", repo, p.Branch)
 	}
 
 	msg := gitx.SquashMessage(req.Title, req.TicketID, req.RunID, req.CandidateSHA)
@@ -218,4 +212,14 @@ func staleBranch(branch, current string) error {
 		Message: "target branch " + branch + " moved since base",
 		Detail:  map[string]any{"current_branch_sha": current},
 	}
+}
+
+// Only a checkout on the target branch is modified by landing.
+func targetDirty(ctx context.Context, repo, branch string) (bool, error) {
+	onBranch, err := gitx.CheckedOutOn(ctx, repo, branch)
+	if err != nil || !onBranch {
+		return false, err
+	}
+	clean, err := gitx.TrackedClean(ctx, repo)
+	return !clean, err
 }

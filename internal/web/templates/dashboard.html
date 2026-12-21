@@ -9,7 +9,7 @@
 <ul class="gm-runs">
 {{range .Runs}}<li><a class="gm-run" href="{{runPath .Project .RunID}}">
 <span class="gm-run__id">{{.RunID}}</span> {{template "state" .State}}
-<span class="gm-run__note">{{short .BaseSHA}} → {{short .HeadSHA}} · {{utc .QueuedAt}}{{if .Stale}} · stale{{end}}{{if eq .State "running"}}{{with .Step}} · {{.}}{{end}}{{end}}{{with .SupersededBy}} · superseded by {{.}}{{else}}{{with .Reason}} · {{.}}{{end}}{{end}}</span>
+<span class="gm-run__note">{{short .BaseSHA}} → {{short .HeadSHA}} · {{utc .QueuedAt}}{{if .Stale}} · stale{{end}}{{if or (eq .State "running") (eq .State "changing") (eq .State "checking")}}{{with .Step}} · {{.}}{{end}}{{end}}{{with .SupersededBy}} · superseded by {{.}}{{else}}{{with .Reason}} · {{.}}{{end}}{{end}}</span>
 </a></li>
 {{end}}</ul>
 {{else}}

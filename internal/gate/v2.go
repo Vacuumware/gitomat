@@ -6,14 +6,8 @@ import (
 	"github.com/vacuumware/gitomat/internal/runstate"
 )
 
-// Actions that only CheckV2 accepts. It treats Approve as an alias of Merge.
-const (
-	Merge  = "merge"
-	Resume = "resume"
-)
-
-// RequestV2 is an operator action with the facts its eligibility depends on.
-type RequestV2 struct {
+// Request is an operator action with the facts its eligibility depends on.
+type Request struct {
 	Action, SHA, Comment   string
 	ArchivedSHA, BranchSHA string
 	// WorkflowChanged reports that the target branch no longer has the
@@ -26,8 +20,8 @@ type RequestV2 struct {
 	HasChange bool
 }
 
-// CheckV2 decides whether an action is allowed on a run.
-func CheckV2(s runstate.State, r RequestV2) Decision {
+// Check decides whether an action is allowed on a run.
+func Check(s runstate.State, r Request) Decision {
 	if r.Action == Approve {
 		r.Action = Merge
 	}
@@ -63,7 +57,7 @@ func CheckV2(s runstate.State, r RequestV2) Decision {
 	return Decision{Code: precondition(s, r)}
 }
 
-func checkCancelled(s runstate.State, r RequestV2) Decision {
+func checkCancelled(s runstate.State, r Request) Decision {
 	switch {
 	case r.Action == Stop:
 		return Decision{Idempotent: true}
@@ -73,7 +67,7 @@ func checkCancelled(s runstate.State, r RequestV2) Decision {
 	return Decision{Code: "stopped"}
 }
 
-func checkMerged(s runstate.State, r RequestV2) Decision {
+func checkMerged(s runstate.State, r Request) Decision {
 	switch {
 	case r.Action == Stop:
 		return Decision{Code: "invalid_state"}
@@ -97,7 +91,7 @@ func eligible(status, action string) bool {
 
 // precondition returns the code of the first unmet precondition of an action
 // that the run's status allows, or "".
-func precondition(s runstate.State, r RequestV2) string {
+func precondition(s runstate.State, r Request) string {
 	if r.Action != Merge && r.TicketBusy {
 		return "ticket_busy"
 	}

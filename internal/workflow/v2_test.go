@@ -57,8 +57,8 @@ steps:
       - run: [go, test]
 ---`
 
-func TestParseV2(t *testing.T) {
-	want := WorkflowV2{SchemaVersion: 2, Name: "demo", MaxRounds: 3, Steps: []StepV2{
+func TestParse(t *testing.T) {
+	want := Workflow{SchemaVersion: 2, Name: "demo", MaxRounds: 3, Steps: []Step{
 		{Name: "implement", Change: &Change{Runner: "claude", Model: "opus", Timeout: 30 * time.Minute, Prompt: "build\n### notes\nhelp"}},
 		{Name: "test", OnReject: "implement", Check: []Evaluator{{ID: "test", Run: []string{"go", "test", ""}, Timeout: 10 * time.Minute}}},
 		{Name: "review", OnReject: "implement", Check: []Evaluator{
@@ -67,20 +67,20 @@ func TestParseV2(t *testing.T) {
 		}},
 	}}
 	for _, input := range []string{validV2, strings.ReplaceAll(validV2, "\n", "\r\n")} {
-		w, err := ParseV2("dir/demo.md", []byte(input))
+		w, err := Parse("dir/demo.md", []byte(input))
 		if err != nil || !reflect.DeepEqual(w, want) || !w.HasChange() {
 			t.Fatalf("%+v %v", w, err)
 		}
 	}
 	for _, input := range []string{commandOnlyV2, commandOnlyV2 + "\n", commandOnlyV2 + "\nnotes\n"} {
-		w, err := ParseV2("demo.md", []byte(input))
+		w, err := Parse("demo.md", []byte(input))
 		if err != nil || w.MaxRounds != 1 || w.HasChange() {
 			t.Errorf("%+v %v", w, err)
 		}
 	}
 }
 
-func TestParseV2Accepts(t *testing.T) {
+func TestParseAccepts(t *testing.T) {
 	for _, c := range [][2]string{
 		{"max_rounds: 3", "max_rounds: 1"},
 		{"id: review-claude", "id: review"},
@@ -90,13 +90,13 @@ func TestParseV2Accepts(t *testing.T) {
 		if c[1] == "id: review" {
 			input = strings.Replace(input, "## review-claude", "## review", 1)
 		}
-		if _, err := ParseV2("demo.md", []byte(input)); err != nil {
+		if _, err := Parse("demo.md", []byte(input)); err != nil {
 			t.Errorf("%q => %q: %v", c[0], c[1], err)
 		}
 	}
 }
 
-func TestParseV2Rejects(t *testing.T) {
+func TestParseRejects(t *testing.T) {
 	const evaluators = `      - id: review-claude
         runner: claude
       - id: review-codex
@@ -134,7 +134,7 @@ func TestParseV2Rejects(t *testing.T) {
 		if input == validV2 {
 			t.Fatalf("%q does not occur", c[0])
 		}
-		if _, err := ParseV2("demo.md", []byte(input)); err == nil || !strings.HasPrefix(err.Error(), "demo.md: ") {
+		if _, err := Parse("demo.md", []byte(input)); err == nil || !strings.HasPrefix(err.Error(), "demo.md: ") {
 			t.Errorf("%q => %q: %v", c[0], c[1], err)
 		}
 	}
@@ -142,23 +142,23 @@ func TestParseV2Rejects(t *testing.T) {
 		{"steps:", "max_rounds: 1\nsteps:"}, {"steps:", "max_rounds: 0\nsteps:"},
 		{"  - name: test\n    check:\n      - run: [go, test]\n", ""}, {commandOnlyV2, "---\n\n---\n"},
 	} {
-		if _, err := ParseV2("demo.md", []byte(strings.Replace(commandOnlyV2, c[0], c[1], 1))); err == nil {
+		if _, err := Parse("demo.md", []byte(strings.Replace(commandOnlyV2, c[0], c[1], 1))); err == nil {
 			t.Errorf("accepted %q => %q", c[0], c[1])
 		}
 	}
 	later := strings.Replace(commandOnlyV2, "name: demo", "name: demo\nmax_rounds: 2", 1)
 	later = strings.TrimSuffix(later, "---") + "    on_reject: fix\n  - name: fix\n    change: {runner: codex}\n---\n## fix\nx"
-	if _, err := ParseV2("demo.md", []byte(later)); err == nil || !strings.Contains(err.Error(), "earlier change step") {
+	if _, err := Parse("demo.md", []byte(later)); err == nil || !strings.Contains(err.Error(), "earlier change step") {
 		t.Errorf("on_reject to a later change: %v", err)
 	}
-	if _, err := ParseV2("bad_name.md", []byte(strings.Replace(validV2, "demo", "bad_name", 1))); err == nil {
+	if _, err := Parse("bad_name.md", []byte(strings.Replace(validV2, "demo", "bad_name", 1))); err == nil {
 		t.Error("accepted invalid name")
 	}
 }
 
-func mustParseV2(t *testing.T) WorkflowV2 {
+func mustParse(t *testing.T) Workflow {
 	t.Helper()
-	w, err := ParseV2("demo.md", []byte(validV2))
+	w, err := Parse("demo.md", []byte(validV2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func mustParseV2(t *testing.T) WorkflowV2 {
 }
 
 func TestResolve(t *testing.T) {
-	w := mustParseV2(t)
+	w := mustParse(t)
 	type settings struct {
 		model   string
 		timeout time.Duration
@@ -190,13 +190,13 @@ func TestResolve(t *testing.T) {
 			t.Errorf("%+v: %+v", c.d, got)
 		}
 	}
-	if !reflect.DeepEqual(w, mustParseV2(t)) {
+	if !reflect.DeepEqual(w, mustParse(t)) {
 		t.Error("Resolve changed its receiver")
 	}
 }
 
 func TestExplain(t *testing.T) {
-	p := mustParseV2(t).Explain(Defaults{Runner: "codex", Model: "gpt"})
+	p := mustParse(t).Explain(Defaults{Runner: "codex", Model: "gpt"})
 	want := []PlanStep{
 		{Name: "implement", Kind: "change", Invocations: []PlanInvocation{{ID: "implement", Runner: "claude", Model: "opus", Timeout: "30m0s"}}},
 		{Name: "test", Kind: "check", OnReject: "implement", Invocations: []PlanInvocation{{ID: "test", Run: []string{"go", "test", ""}, Timeout: "10m0s"}}},
@@ -217,8 +217,8 @@ func TestExplain(t *testing.T) {
 }
 
 func TestDecideCheck(t *testing.T) {
-	wf := mustParseV2(t)
-	noLoop := mustParseV2(t)
+	wf := mustParse(t)
+	noLoop := mustParse(t)
 	noLoop.Steps[2].OnReject = ""
 	report := func(id, outcome string) EvalOutcome {
 		return EvalOutcome{Evaluator: id, Outcome: outcome, Summary: "s", Findings: []verdict.Finding{{Severity: "nit", Message: "m"}}}
@@ -228,7 +228,7 @@ func TestDecideCheck(t *testing.T) {
 	}
 	errored := CheckDecision{Rule: RuleAnyError, Outcome: Errored}
 	for name, c := range map[string]struct {
-		wf          WorkflowV2
+		wf          Workflow
 		step, round int
 		outcomes    []EvalOutcome
 		want        CheckDecision

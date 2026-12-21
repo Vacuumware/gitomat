@@ -2,8 +2,9 @@
 {{$path := runPath .Project .RunID}}
 <h1 class="sb-headline-md">{{.Title}}</h1>
 <p class="sb-mono">{{.Project}}/{{.RunID}}</p>
+{{if eq .State "rejected"}}<p>{{.EvaluatorCount}} evaluator{{if ne .EvaluatorCount 1}}s{{end}} · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</p>{{end}}
 {{with .Error}}<p class="gm-notice gm-notice--error" role="alert">{{.}}</p>{{end}}
-{{if .Stale}}<p class="gm-notice gm-notice--attention">Stale: the target branch has moved since this run started. Update &amp; re-check before approving.</p>{{end}}
+{{if .Stale}}<p class="gm-notice gm-notice--attention">Stale: the target branch has moved since this run started.</p>{{end}}
 
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Run</h2>{{template "state" .State}}</div>
@@ -66,21 +67,30 @@
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Review</h2></div>
 <div class="sb-card__body">
+{{range .Verdicts}}
+<div class="gm-result">
+<p>{{.Step}} · round {{.Round}} · {{.Evaluator}} <span class="sb-badge">{{.Outcome}}</span>{{if .Stale}} <span class="sb-badge sb-badge--attention">stale</span>{{end}}</p>
+<p class="gm-text">{{.Summary}}</p>
+</div>
+{{range .Findings}}{{template "finding" .}}{{end}}
+{{end}}
 {{range .Reviews}}
 <div class="gm-result">
 <p><span class="sb-badge {{if eq .Verdict "pass"}}sb-badge--ok{{else}}sb-badge--error{{end}}">{{.Verdict}}</span> {{.Step}} · round {{.Round}}</p>
 <p class="gm-text">{{.Summary}}</p>
 </div>
-{{else}}No verdict for the current commit.{{end}}
-{{range .Findings}}
-<div class="gm-result">
-<p><span class="sb-tag">{{.Severity}}</span>{{if .File}} <span class="sb-mono">{{.File}}{{if .Line}}:{{.Line}}{{end}}</span>{{end}}</p>
-<p class="gm-text">{{.Message}}</p>
-</div>
 {{end}}
+{{if not .Verdicts}}{{range .Findings}}{{template "finding" .}}{{end}}{{end}}
 </div>
 </section>
-
+{{with .Decisions}}
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">Decision trace</h2></div>
+<div class="sb-card__body">
+{{range .}}<p>{{.Step}} · round {{.Round}} · {{.Detail.rule}} → {{if .Detail.next_step}}{{.Detail.next_step}} · round {{.Detail.next_round}}{{else}}{{.Detail.outcome}}{{end}}</p>{{end}}
+</div>
+</section>
+{{end}}
 {{if .Artifacts}}
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Artifacts</h2></div>
@@ -108,7 +118,7 @@
 <div class="sb-card__header"><h2 class="sb-card__title">Actions</h2></div>
 <div class="sb-card__body gm-actions">
 {{range .Actions}}{{$form := actionForm .Action}}<form method="post" action="{{$path}}/{{.Action}}">
-{{if ne .Action "stop"}}<input type="hidden" name="sha" value="{{$.HeadSHA}}">
+{{if and (ne .Action "stop") (ne .Action "resume")}}<input type="hidden" name="sha" value="{{$.HeadSHA}}">
 {{end}}{{if eq .Action "revise"}}<label class="sb-field"><span class="sb-field__label">Comment</span>
 <span class="sb-input"><textarea class="sb-input__control gm-comment" name="comment" rows="4" required></textarea></span></label>
 {{end}}<button class="sb-btn sb-btn--block gm-btn {{$form.Button}}" type="submit"{{if .Blocked}} disabled{{end}}>{{$form.Label}}</button>
@@ -118,3 +128,9 @@
 </section>
 {{end}}
 {{template "foot"}}
+{{define "finding"}}
+<div class="gm-finding">
+<p><span class="sb-tag">{{.Severity}}</span>{{if .File}} <span class="sb-mono">{{.File}}{{if .Line}}:{{.Line}}{{end}}</span>{{end}}</p>
+<p class="gm-text">{{.Message}}</p>
+</div>
+{{end}}

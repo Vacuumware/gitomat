@@ -69,27 +69,27 @@ func reconcile(ctx context.Context, st *store.Store, getenv func(string) string,
 		}
 	}
 	for _, r := range runs {
-		if opts.startup && r.state.Status == runstate.Running {
+		if opts.startup && r.state.Executing() && !r.legacy() {
 			repair(r, func() error {
-				return r.append(runstate.Event{Event: runstate.RunInterrupted, Reason: runstate.Interrupted})
+				return r.append(runstate.Event{Event: runstate.RunEnded, Detail: map[string]any{"outcome": runstate.Errored}, Reason: runstate.Interrupted})
 			})
 		}
 	}
 	for _, child := range runs {
 		parent := byID[child.queued().ParentRunID]
-		if parent != nil && parent.state.Status == runstate.WaitingGate {
+		if parent != nil && parent.state.V2 && !parent.state.Busy() && !parent.state.Final() {
 			repair(parent, func() error {
-				return parent.append(supersededBy(child.id))
+				return parent.append(supersededBy(child))
 			})
 		}
 	}
 	for _, r := range runs {
-		if r.state.Status == runstate.Landing {
+		if r.state.V2 && r.state.Status == runstate.Landing {
 			repair(r, func() error { return recoverLanding(ctx, st, getenv, r) })
 		}
 	}
 	for _, r := range runs {
-		if r.state.Status != runstate.Merged && r.state.Status != runstate.Cancelled {
+		if r.legacy() || r.state.Busy() || r.state.Status == runstate.Errored {
 			continue
 		}
 		present, err := st.WorktreePresent(project, r.id)
@@ -147,7 +147,7 @@ func recoverLanding(ctx context.Context, st *store.Store, getenv func(string) st
 	if !landed && current == expected {
 		err := ApplyLanding(ctx, Landing{
 			Project: r.project, RunID: r.id, RepoPath: repo, Branch: p.Branch,
-			CandidateSHA: r.state.CandidateSHA, ExpectedBranchSHA: expected, SquashSHA: squash,
+			CandidateSHA: r.state.HeadSHA, ExpectedBranchSHA: expected, SquashSHA: squash,
 		})
 		var appErr *Error
 		switch {
@@ -160,7 +160,7 @@ func recoverLanding(ctx context.Context, st *store.Store, getenv func(string) st
 		}
 	}
 	if landed {
-		return r.append(runstate.Event{Event: runstate.Merged, CommitSHA: r.state.CandidateSHA, MergedSHA: squash})
+		return r.append(runstate.Event{Event: runstate.Merged, CommitSHA: r.state.HeadSHA, MergedSHA: squash})
 	}
 	return r.append(runstate.Event{
 		Event: runstate.LandBlocked, Reason: runstate.StaleBranch,

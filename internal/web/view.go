@@ -30,6 +30,13 @@ func runPath(project, runID string) string {
 
 // stateBadges maps run states to badge modifiers of the stylesheet.
 var stateBadges = map[string]string{
+	runstate.Changing:    "sb-badge--info",
+	runstate.Checking:    "sb-badge--info",
+	runstate.Errored:     "sb-badge--error",
+	runstate.Accepted:    "sb-badge--ok",
+	runstate.Rejected:    "sb-badge--attention",
+	runstate.Unchecked:   "sb-badge--attention",
+	runstate.Cancelled:   "",
 	runstate.WaitingGate: "sb-badge--attention",
 	runstate.Landing:     "sb-badge--info",
 	runstate.Running:     "sb-badge--info",
@@ -42,6 +49,7 @@ type actionForm struct {
 }
 
 var actionForms = map[string]actionForm{
+	gate.Merge: {"Merge", "sb-btn--primary"}, gate.Resume: {"Resume", "sb-btn--secondary"},
 	gate.Approve: {"Approve & merge", "sb-btn--primary"},
 	gate.Revise:  {"Comment & revise", "sb-btn--secondary"},
 	gate.Update:  {"Update & re-check", "sb-btn--secondary"},
@@ -102,6 +110,14 @@ func newDashboard(res app.StatusResult) []projectView {
 		var finished []app.RunSummary
 		for _, r := range p.Runs {
 			switch r.State {
+			case runstate.Accepted, runstate.Unchecked:
+				if r.HeadSHA != r.BaseSHA {
+					byState[runstate.WaitingGate] = append(byState[runstate.WaitingGate], r)
+				} else {
+					finished = append(finished, r)
+				}
+			case runstate.Changing, runstate.Checking:
+				byState[runstate.Running] = append(byState[runstate.Running], r)
 			case runstate.WaitingGate, runstate.Landing, runstate.Running, runstate.Queued:
 				byState[r.State] = append(byState[r.State], r)
 			default:
@@ -110,7 +126,7 @@ func newDashboard(res app.StatusResult) []projectView {
 		}
 		v := projectView{ProjectStatus: p}
 		for _, g := range []runGroup{
-			{"Waiting for you", byState[runstate.WaitingGate]},
+			{"Ready to merge", byState[runstate.WaitingGate]},
 			{"Landing", byState[runstate.Landing]},
 			{"Running", byState[runstate.Running]},
 			{"Queued", byState[runstate.Queued]},

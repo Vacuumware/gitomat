@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -44,66 +45,41 @@ type execution struct {
 	wt             string
 	repo           string
 
-	head  string
-	step  int
-	round int
-	// passed maps a check or review step to the commit it last passed on.
-	passed map[string]string
-	// failureContext describes the failure that looped back to the next step.
-	failureContext string
-	// priorReviews maps a review step to its latest failed verdict, cleared
-	// when that step passes.
-	priorReviews map[string]priorReview
+	state  runstate.State
+	events []runstate.Event
+	grace  time.Duration
 }
 
-type priorReview struct {
-	round   int
-	verdict verdict.Verdict
-}
-
-// execute runs steps until the run waits at its gate, fails, or is stopped.
-// It is entered holding one step slot. When ctx is cancelled the run is left
-// running for the next daemon to mark as interrupted.
 func (e *execution) execute(ctx context.Context) {
-	slotHeld := true
-	release := func() {
-		if slotHeld {
-			<-e.d.slots
-			slotHeld = false
-		}
-	}
-	defer release()
-
+	defer func() { <-e.d.slots }()
 	err := e.prepareWorktree(ctx)
-	for err == nil {
-		s := e.wf.Steps[e.step]
-		if s.Type == "gate" {
-			err = e.enterGate(ctx)
+	for err == nil && ctx.Err() == nil && (e.state.Executing() || e.state.Status == runstate.Queued) {
+		if e.state.StepIndex == len(e.wf.Steps) {
+			err = e.record(runstate.Event{Event: runstate.RunEnded, Detail: map[string]any{"outcome": workflow.EndOutcome(e.state.HeadSHA, e.state.AcceptedSHA)}})
 			break
 		}
-		if !slotHeld {
-			select {
-			case e.d.slots <- struct{}{}:
-				slotHeld = true
-			case <-ctx.Done():
-				return
-			}
+		step := e.wf.Steps[e.state.StepIndex]
+		if step.Change != nil {
+			err = e.change(ctx, step)
+		} else {
+			err = e.check(ctx, step)
 		}
-		err = e.runStep(ctx, s)
-		release()
 	}
 	if ctx.Err() != nil {
 		return
 	}
 	if err != nil && !errors.Is(err, errRunEnded) {
-		var failure *stepFailure
-		if !errors.As(err, &failure) {
-			failure = failf(runstate.RunnerError, "%v", err)
+		var f *stepFailure
+		if !errors.As(err, &f) {
+			f = failf(runstate.RunnerError, "%v", err)
 		}
-		err = e.fail(failure)
+		err = e.fail(f)
 	}
 	if errors.Is(err, errRunEnded) {
-		err = e.removeWorktreeIfCancelled(ctx)
+		err = nil
+	}
+	if err == nil && e.state.Status != runstate.Errored {
+		err = RemoveRunWorktree(ctx, e.d.st, e.d.getenv, e.project, e.runID)
 	}
 	e.d.report("execute "+e.project+"/"+e.runID, err)
 }
@@ -114,21 +90,21 @@ func (e *execution) prepareWorktree(ctx context.Context) error {
 		return err
 	}
 	e.repo = repo
-	return gitx.AddWorktree(ctx, repo, e.wt, e.head)
-}
-
-// removeWorktreeIfCancelled runs once no child process of the run is alive.
-func (e *execution) removeWorktreeIfCancelled(ctx context.Context) error {
-	l, err := e.d.st.LockProject(e.project)
-	if err != nil {
+	if err := gitx.RemoveWorktree(ctx, repo, e.wt); err != nil {
 		return err
 	}
-	defer l.Release()
-	r, err := loadRun(e.d.st, e.project, e.runID)
-	if err != nil || r == nil || r.state.Status != runstate.Cancelled {
+	if err := gitx.AddWorktree(ctx, repo, e.wt, e.state.HeadSHA); err != nil {
 		return err
 	}
-	return RemoveRunWorktree(ctx, e.d.st, e.d.getenv, e.project, e.runID)
+	if e.events[len(e.events)-1].Event == runstate.RunResumed {
+		ref := gitx.ArchivedRef(e.runID)
+		old, err := gitx.RefSHA(ctx, repo, ref)
+		if err != nil {
+			return err
+		}
+		return gitx.UpdateRef(ctx, repo, ref, e.state.HeadSHA, old, "gm resume")
+	}
+	return nil
 }
 
 // locked acquires project.lock → run.lock and verifies that the run is still
@@ -148,7 +124,7 @@ func (e *execution) locked() (*run, func(), error) {
 		pl.Release()
 	})
 	r, err := loadRun(e.d.st, e.project, e.runID)
-	if err == nil && (r == nil || r.state.Status != runstate.Running) {
+	if err == nil && (r == nil || (!r.state.Executing() && r.state.Status != runstate.Queued)) {
 		err = errRunEnded
 	}
 	if err != nil {
@@ -165,7 +141,9 @@ func (e *execution) record(events ...runstate.Event) error {
 		return err
 	}
 	defer release()
-	return appendAll(r, events)
+	err = appendAll(r, events)
+	e.state, e.events = r.state, r.events
+	return err
 }
 
 func appendAll(r *run, events []runstate.Event) error {
@@ -178,153 +156,100 @@ func appendAll(r *run, events []runstate.Event) error {
 }
 
 func (e *execution) fail(f *stepFailure) error {
-	detail := map[string]any{"message": f.msg}
+	detail := map[string]any{"message": f.msg, "outcome": runstate.Errored}
 	for k, v := range f.detail {
 		detail[k] = v
 	}
-	return e.record(runstate.Event{Event: runstate.RunFailed, Reason: f.reason, Detail: detail})
+	return e.record(runstate.Event{Event: runstate.RunEnded, Reason: f.reason, Detail: detail})
 }
 
-// stepRun is one launch of a step: its runner, resolved settings, and result.
 type stepRun struct {
-	workflow.Step
-	runner  runner.Runner
-	model   string
-	version string
-	req     runner.Request
-	// status is the worktree snapshot before a read-only step.
-	status string
+	workflow.Evaluator
+	req    runner.Request
 	res    runner.Result
-	err    error
+	prefix string
 }
 
-func (s *stepRun) event(name string, round int) runstate.Event {
-	ev := runstate.Event{Event: name, Step: s.ID, StepType: s.Type, Round: round}
-	if s.Type == "agent" {
-		ev.Runner, ev.Model = s.runner.Name(), s.model
-	}
-	return ev
+func (e *execution) event(name, step string) runstate.Event {
+	return runstate.Event{Event: name, Step: step, Round: e.state.Round, CommitSHA: e.state.HeadSHA, Detail: map[string]any{}}
 }
 
-func (s *stepRun) outcomeDetail() map[string]any {
-	return map[string]any{"exit_code": s.res.ExitCode, "duration_ms": s.res.Duration.Milliseconds()}
-}
-
-// runStep executes one step and advances e.step, either to the next step or
-// back to the on_fail target.
-func (e *execution) runStep(ctx context.Context, step workflow.Step) error {
-	s, err := e.newStepRun(ctx, step)
-	if err != nil {
-		return err
+func (e *execution) invoke(ctx context.Context, step string, v workflow.Evaluator, readonly bool) (*stepRun, error) {
+	name := runstate.ChangeStarted
+	if readonly {
+		name = runstate.EvaluatorStarted
 	}
-	if err := e.launch(ctx, s); err != nil {
-		return err
+	attempt := 1
+	for _, ev := range e.events {
+		if ev.Event == name && ev.Round == e.state.Round && ev.Step == step && (!readonly || detailString(ev, "evaluator") == v.ID) {
+			attempt++
+		}
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	started := e.event(name, step)
+	started.Runner, started.Model = v.Runner, v.Model
+	started.Detail["attempt"] = attempt
+	if readonly {
+		started.Detail["evaluator"] = v.ID
 	}
-	if err := e.guardStep(ctx, s); err != nil {
-		return e.failStep(s, err, true)
-	}
-	switch {
-	case s.Type == "exec":
-		return e.finishExec(s)
-	case s.res.TimedOut:
-		return e.failStep(s, failf(runstate.Timeout, "step %s timed out after %s", s.ID, s.req.Timeout), false)
-	case s.err != nil:
-		return e.failStep(s, failf(runstate.RunnerError, "%s: %v", s.runner.Name(), s.err), false)
-	case s.res.ExitCode != 0:
-		return e.failStep(s, failf(runstate.RunnerError, "%s exited with status %d", s.runner.Name(), s.res.ExitCode), false)
-	case s.Readonly:
-		return e.finishReview(s)
-	}
-	return e.finishWritable(ctx, s)
-}
-
-func (e *execution) newStepRun(ctx context.Context, step workflow.Step) (*stepRun, error) {
-	_, settings, err := LoadSettings(e.d.st, e.d.getenv)
-	if err != nil {
-		return nil, err
-	}
-	s := &stepRun{Step: step}
 	artifacts := e.d.st.ArtifactsDir(e.project, e.runID)
+	prefix := filepath.Join(e.d.st.StepsDir(e.project, e.runID), fmt.Sprintf("%s-r%d-a%d", v.ID, e.state.Round, attempt))
+	s := &stepRun{Evaluator: v, prefix: prefix}
 	s.req = runner.Request{
-		Worktree: e.wt, ArtifactsDir: artifacts, ReadOnly: step.Readonly,
-		StdoutPath: e.stepFile(s, "stdout"), StderrPath: e.stepFile(s, "stderr"),
-		Timeout: step.Timeout, KillGrace: settings.KillGrace,
+		Worktree: e.wt, ArtifactsDir: artifacts, ReadOnly: readonly, Model: v.Model,
+		Timeout: v.Timeout, KillGrace: e.grace,
+		StdoutPath: prefix + ".stdout", StderrPath: prefix + ".stderr",
 		Env: []string{"GM_WORKER_RUN=1", "GM_RUN_ID=" + e.runID, "GM_ARTIFACTS_DIR=" + artifacts},
 	}
-	if s.req.Timeout == 0 {
-		s.req.Timeout = settings.StepTimeout
-	}
-	if step.Type == "exec" {
-		s.runner = runner.Exec{Argv: step.Cmd}
-		return s, nil
-	}
-
-	name := step.Runner
-	if name == "" {
-		name = settings.Runner
-	}
-	s.runner = e.d.opts.Runners[name]
-	if s.runner == nil {
-		return nil, failf(runstate.RunnerError, "step %s: unknown runner %q", step.ID, name)
-	}
-	s.model = step.Model
-	if s.model == "" {
-		s.model = settings.Model
-	}
-	// The version is informational; a missing harness fails when it is run.
-	s.version, _ = s.runner.Version(ctx)
-	s.req.Model = s.model
-	s.req.LastMsgPath = e.stepFile(s, "last.txt")
-	if s.req.Prompt, err = e.prompt(ctx, step, artifacts); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(e.stepFile(s, "prompt.md"), []byte(s.req.Prompt), 0o644); err != nil {
-		return nil, err
-	}
-	if step.Readonly {
-		s.req.OutputSchemaPath = e.stepFile(s, "schema.json")
-		if err := os.WriteFile(s.req.OutputSchemaPath, []byte(runner.VerdictSchema), 0o644); err != nil {
+	agent := e.d.opts.Runners[v.Runner]
+	if v.Run != nil {
+		agent = runner.Exec{Argv: v.Run}
+		started.Detail["cmd"] = v.Run
+	} else if agent != nil {
+		started.Detail["runner_version"], _ = agent.Version(ctx)
+		prompt, err := e.prompt(ctx, v, readonly, artifacts)
+		if err != nil {
 			return nil, err
 		}
-		if s.status, err = gitx.StatusSnapshot(ctx, e.wt); err != nil {
+		s.req.Prompt = prompt
+		s.req.LastMsgPath = prefix + ".last.txt"
+		if err = os.WriteFile(prefix+".prompt.md", []byte(prompt), 0644); err != nil {
 			return nil, err
 		}
+		if readonly {
+			s.req.OutputSchemaPath = prefix + ".schema.json"
+			if err = os.WriteFile(s.req.OutputSchemaPath, []byte(runner.VerdictSchema), 0644); err != nil {
+				return nil, err
+			}
+		}
 	}
-	return s, nil
-}
-
-func (e *execution) stepFile(s *stepRun, suffix string) string {
-	return filepath.Join(e.d.st.StepsDir(e.project, e.runID), fmt.Sprintf("%s-r%d.%s", s.ID, e.round, suffix))
-}
-
-// launch runs the step's child process. The locks are held from the final
-// cancellation check through the process start, so a stop lands either before
-// the launch, and the step never starts, or after it, and the watcher sees
-// the event and kills the process group.
-func (e *execution) launch(ctx context.Context, s *stepRun) error {
 	r, release, err := e.locked()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer release()
-	started := s.event(runstate.StepStarted, e.round)
-	started.CommitSHA = e.head
-	if s.version != "" {
-		started.Detail = map[string]any{"runner_version": s.version}
+	if err = r.append(started); err != nil {
+		return nil, err
 	}
-	if err := r.append(started); err != nil {
-		return err
+	e.events, e.state = r.events, r.state
+	if agent == nil {
+		return s, fmt.Errorf("unknown runner %q", v.Runner)
 	}
-
 	stepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go e.cancelWhenEnded(stepCtx, cancel)
 	s.req.OnStart = release
-	s.res, s.err = s.runner.Run(stepCtx, s.req)
-	return nil
+	s.res, err = agent.Run(stepCtx, s.req)
+	switch {
+	case ctx.Err() != nil:
+		return s, ctx.Err()
+	case s.res.TimedOut:
+		return s, failf(runstate.Timeout, "%s timed out after %s", v.ID, v.Timeout)
+	case err != nil:
+		return s, err
+	case s.res.ExitCode != 0:
+		return s, fmt.Errorf("%s exited with status %d", v.ID, s.res.ExitCode)
+	}
+	return s, nil
 }
 
 // cancelWhenEnded polls the run log and cancels the step once the run ended.
@@ -337,7 +262,7 @@ func (e *execution) cancelWhenEnded(ctx context.Context, cancel context.CancelFu
 			return
 		case <-ticker.C:
 			r, err := loadRun(e.d.st, e.project, e.runID)
-			if err == nil && r != nil && r.state.Terminal() {
+			if err == nil && r != nil && r.state.Final() {
 				cancel()
 				return
 			}
@@ -345,269 +270,122 @@ func (e *execution) cancelWhenEnded(ctx context.Context, cancel context.CancelFu
 	}
 }
 
-// guardStep verifies what a step was allowed to change, whatever its outcome.
-// exec steps may leave harmless untracked build output, so only tracked files
-// and HEAD count for them, and the output is removed before the next step.
-func (e *execution) guardStep(ctx context.Context, s *stepRun) error {
-	head, detached, err := gitx.Head(ctx, e.wt)
+func (e *execution) change(ctx context.Context, step workflow.Step) error {
+	c := step.Change
+	_, err := e.invoke(ctx, step.Name, workflow.Evaluator{ID: step.Name, Runner: c.Runner, Model: c.Model, Timeout: c.Timeout, Prompt: c.Prompt}, false)
 	if err != nil {
 		return err
 	}
-	if !detached {
-		return failf(runstate.ReadonlyViolation, "step %s left HEAD attached to a branch", s.ID)
-	}
-	if s.Type != "exec" && !s.Readonly {
-		return nil
-	}
-	if head != e.head {
-		return failf(runstate.ReadonlyViolation, "step %s moved HEAD from %s to %s", s.ID, e.head, head)
-	}
-	if s.Type == "exec" {
-		clean, err := gitx.TrackedClean(ctx, e.wt)
-		if err != nil {
-			return err
-		}
-		if !clean {
-			return failf(runstate.ReadonlyViolation, "step %s modified tracked files", s.ID)
-		}
-		return gitx.CleanUntracked(ctx, e.wt)
-	}
-	status, err := gitx.StatusSnapshot(ctx, e.wt)
-	if err != nil {
-		return err
-	}
-	if status != s.status {
-		return failf(runstate.ReadonlyViolation, "read-only step %s changed the worktree", s.ID)
-	}
-	return nil
-}
-
-// failStep records step_failed and returns the failure that ends the run. A
-// violated guard is additionally recorded as check_failed.
-func (e *execution) failStep(s *stepRun, err error, guard bool) error {
-	var f *stepFailure
-	if !errors.As(err, &f) {
-		f, guard = failf(runstate.RunnerError, "step %s: %v", s.ID, err), false
-	}
-	failed := s.event(runstate.StepFailed, e.round)
-	failed.Reason = f.reason
-	failed.Detail = s.outcomeDetail()
-	failed.Detail["message"] = f.msg
-	events := []runstate.Event{failed}
-	if guard {
-		events = append(events, checkFailed(f))
-	}
-	if err := e.record(events...); err != nil {
-		return err
-	}
-	return f
-}
-
-func checkFailed(f *stepFailure) runstate.Event {
-	detail := map[string]any{"message": f.msg}
-	for k, v := range f.detail {
-		detail[k] = v
-	}
-	return runstate.Event{Event: runstate.CheckFailed, Reason: f.reason, Detail: detail}
-}
-
-func (e *execution) finished(s *stepRun) runstate.Event {
-	ev := s.event(runstate.StepFinished, e.round)
-	ev.CommitSHA, ev.HeadSHA = e.head, e.head
-	ev.Detail = s.outcomeDetail()
-	return ev
-}
-
-// finishWritable commits the agent's work, advances the archived ref, and
-// checks ancestry and protected paths. The commit is archived before the
-// checks so a rejected change stays inspectable.
-func (e *execution) finishWritable(ctx context.Context, s *stepRun) error {
-	head, err := gitx.CommitStep(ctx, e.wt, e.head, fmt.Sprintf("gm: %s %s r%d", e.runID, s.ID, e.round))
-	switch {
-	case errors.Is(err, gitx.ErrHistoryRewritten):
-		return e.failStep(s, failf(runstate.AncestryViolation, "step %s rewrote history: %v", s.ID, err), true)
-	case err != nil:
-		return e.failStep(s, err, false)
-	}
-	if err := e.advance(ctx, s, head); err != nil {
-		return err
-	}
-	if err := e.checkCandidate(ctx); err != nil {
-		var f *stepFailure
-		if errors.As(err, &f) {
-			if err := e.record(checkFailed(f)); err != nil {
-				return err
-			}
-		}
-		return err
-	}
-	e.failureContext = ""
-	e.step++
-	return e.record(runstate.Event{Event: runstate.CheckPassed, CommitSHA: e.head, HeadSHA: e.head})
-}
-
-func (e *execution) advance(ctx context.Context, s *stepRun, head string) error {
 	r, release, err := e.locked()
 	if err != nil {
 		return err
 	}
 	defer release()
-	msg := fmt.Sprintf("gm step %s r%d", s.ID, e.round)
-	err = gitx.UpdateRef(ctx, e.repo, gitx.ArchivedRef(e.runID), head, e.head, msg)
-	if errors.Is(err, gitx.ErrRefMoved) {
-		return failf(runstate.AncestryViolation, "archived ref was changed outside gm: %v", err)
-	}
-	if err != nil {
+	msg := fmt.Sprintf("gm: %s %s r%d", e.runID, step.Name, e.state.Round)
+	head, err := gitx.CommitStep(ctx, e.wt, e.state.BaseSHA, msg)
+	switch {
+	case errors.Is(err, gitx.ErrNotDetached):
+		return failf(runstate.ReadonlyViolation, "%v", err)
+	case errors.Is(err, gitx.ErrHistoryRewritten):
+		return failf(runstate.AncestryViolation, "%v", err)
+	case err != nil:
 		return err
-	}
-	e.head = head
-	return r.append(e.finished(s))
-}
-
-// checkCandidate applies the ancestry and protected-path guards to the
-// current head, using the project's current protected paths.
-func (e *execution) checkCandidate(ctx context.Context) error {
-	base := e.queued.BaseSHA
-	ok, err := gitx.IsAncestor(ctx, e.repo, base, e.head)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return failf(runstate.AncestryViolation, "base %s is not an ancestor of %s", base, e.head)
 	}
 	p, err := lookupProject(e.d.st, e.project)
 	if err != nil {
 		return err
 	}
-	err = checkProtected(ctx, e.repo, p, base, e.head)
+	err = checkProtected(ctx, e.repo, p, e.state.BaseSHA, head)
 	var appErr *Error
 	if errors.As(err, &appErr) && appErr.Code == CodeProtectedPath {
-		return &stepFailure{reason: runstate.ProtectedPath, msg: appErr.Message, detail: appErr.Detail}
+		return &stepFailure{runstate.ProtectedPath, appErr.Message, appErr.Detail}
 	}
-	return err
-}
-
-func (e *execution) finishExec(s *stepRun) error {
-	switch {
-	case s.res.TimedOut:
-		return e.loopBack(s, runstate.Timeout, fmt.Sprintf("step %s timed out after %s", s.ID, s.req.Timeout), e.execFailureContext(s))
-	case s.err != nil:
-		// The command could not be started, which no code change is known to fix.
-		return e.failStep(s, failf(runstate.RunnerError, "step %s: %v", s.ID, s.err), false)
-	case s.res.ExitCode != 0:
-		return e.loopBack(s, runstate.CheckFailed, fmt.Sprintf("step %s exited with status %d", s.ID, s.res.ExitCode), e.execFailureContext(s))
-	}
-	return e.passStep(s)
-}
-
-func (e *execution) finishReview(s *stepRun) error {
-	v, err := verdict.Parse(s.res.FinalMessage)
 	if err != nil {
-		return e.failStep(s, failf(runstate.InvalidVerdict, "step %s returned an invalid verdict: %v", s.ID, err), false)
-	}
-	if err := store.WriteJSON(e.stepFile(s, "verdict.json"), v); err != nil {
 		return err
 	}
-	reviewed := s.event(runstate.ReviewVerdict, e.round)
-	reviewed.CommitSHA = e.head
-	reviewed.Detail = map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": v.Findings}
-	if v.Verdict == "pass" {
-		delete(e.priorReviews, s.ID)
-		return e.passStep(s, reviewed)
-	}
-	if e.priorReviews == nil {
-		e.priorReviews = map[string]priorReview{}
-	}
-	e.priorReviews[s.ID] = priorReview{e.round, v}
-	return e.loopBack(s, runstate.CheckFailed, fmt.Sprintf("review %s failed: %s", s.ID, v.Summary), reviewFailureContext(s.ID, v), reviewed)
-}
-
-func (e *execution) passStep(s *stepRun, before ...runstate.Event) error {
-	e.passed[s.ID] = e.head
-	e.step++
-	return e.record(append(before, e.finished(s))...)
-}
-
-// loopBack handles a failed check or review: it jumps to on_fail while rounds
-// remain and otherwise ends the run.
-func (e *execution) loopBack(s *stepRun, reason, msg, failureContext string, before ...runstate.Event) error {
-	failed := s.event(runstate.StepFailed, e.round)
-	failed.Reason = reason
-	failed.Detail = s.outcomeDetail()
-	failed.Detail["message"] = msg
-	events := append(before, failed)
-
-	var failure *stepFailure
-	switch {
-	case s.OnFail == "":
-		failure = failf(reason, "%s", msg)
-	case e.round >= e.wf.MaxRounds:
-		failure = failf(runstate.RoundsExhausted, "%s; max_rounds (%d) exhausted", msg, e.wf.MaxRounds)
-	default:
-		events = append(events, runstate.Event{
-			Event: runstate.LoopBack, Step: s.ID, StepType: s.Type, Round: e.round + 1,
-			Detail: map[string]any{"to": s.OnFail},
-		})
-	}
-	if err := e.record(events...); err != nil {
+	if err = gitx.UpdateRef(ctx, e.repo, gitx.ArchivedRef(e.runID), head, e.state.HeadSHA, msg); err != nil {
 		return err
 	}
-	if failure != nil {
-		return failure
+	finished := e.event(runstate.ChangeFinished, step.Name)
+	finished.HeadSHA = head
+	if err = r.append(finished); err != nil {
+		return err
 	}
-	e.round++
-	e.step = stepIndex(e.wf, s.OnFail)
-	e.failureContext = failureContext
+	e.state, e.events = r.state, r.events
 	return nil
 }
 
-// enterGate verifies the gate preconditions (spec §4.5) and pauses the run.
-// The locks are held throughout so the candidate that was checked is exactly
-// the one recorded.
-func (e *execution) enterGate(ctx context.Context) error {
-	r, release, err := e.locked()
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := e.checkGate(ctx); err != nil {
-		var f *stepFailure
-		if errors.As(err, &f) {
-			if err := r.append(checkFailed(f)); err != nil {
+func (e *execution) check(ctx context.Context, step workflow.Step) error {
+	var outcomes []workflow.EvalOutcome
+	for _, v := range step.Check {
+		o, ok := e.state.CompletedVerdicts[v.ID]
+		if !ok {
+			if err := gitx.ResetEvaluator(ctx, e.wt, e.state.HeadSHA); err != nil {
+				return err
+			}
+			s, err := e.invoke(ctx, step.Name, v, true)
+			if s == nil {
+				return err
+			}
+			if err := gitx.ResetEvaluator(ctx, e.wt, e.state.HeadSHA); err != nil {
+				return err
+			}
+			o = e.result(s, err)
+			ev := e.event(runstate.EvaluatorFinished, step.Name)
+			ev.Runner, ev.Model = v.Runner, v.Model
+			ev.Detail = map[string]any{
+				"evaluator": v.ID, "outcome": o.Outcome, "summary": o.Summary, "findings": o.Findings,
+				"exit_code": s.res.ExitCode, "duration_ms": s.res.Duration.Milliseconds(),
+			}
+			if err := e.record(ev); err != nil {
 				return err
 			}
 		}
-		return err
+		outcomes = append(outcomes, o)
 	}
-	return appendAll(r, []runstate.Event{
-		{Event: runstate.CheckPassed, CommitSHA: e.head, HeadSHA: e.head},
-		{Event: runstate.GateWaiting, Step: e.wf.Steps[e.step].ID, StepType: "gate", Round: e.round, CommitSHA: e.head, HeadSHA: e.head},
-	})
-}
-
-func (e *execution) checkGate(ctx context.Context) error {
-	head, detached, err := gitx.Head(ctx, e.wt)
-	if err != nil {
-		return err
-	}
-	archived, err := gitx.RefSHA(ctx, e.repo, gitx.ArchivedRef(e.runID))
-	if err != nil {
-		return err
-	}
-	clean, err := gitx.TrackedClean(ctx, e.wt)
-	if err != nil {
-		return err
-	}
-	if !detached || !clean || head != e.head || archived != e.head {
-		return failf(runstate.ReadonlyViolation, "worktree or archived ref no longer matches the checked commit %s", e.head)
-	}
-	if err := e.checkCandidate(ctx); err != nil {
-		return err
-	}
-	for _, s := range e.wf.Steps[e.wf.LastWritable+1 : len(e.wf.Steps)-1] {
-		if e.passed[s.ID] != e.head {
-			return failf(runstate.CheckFailed, "step %s has not passed on %s", s.ID, e.head)
+	d := workflow.DecideCheck(e.wf, e.state.StepIndex, e.state.Round, e.state.HeadSHA, outcomes)
+	ev := e.event(runstate.Decision, step.Name)
+	ev.Detail["rule"] = d.Rule
+	if d.Rule == workflow.RuleAnyError {
+		for _, o := range outcomes {
+			if o.Outcome == workflow.Error {
+				ev.Reason = runstate.RunnerError
+				ev.Detail["message"] = o.Summary
+				break
+			}
 		}
 	}
-	return nil
+	if d.Outcome != "" {
+		ev.Detail["outcome"] = d.Outcome
+	} else {
+		ev.Detail["next_step"] = e.wf.Steps[d.NextStep].Name
+		ev.Detail["next_round"] = d.NextRound
+	}
+	if len(d.Feedback) > 0 {
+		data, _ := json.MarshalIndent(d.Feedback, "", "  ")
+		ev.Detail["feedback"] = string(data)
+	}
+	return e.record(ev)
+}
+
+func (e *execution) result(s *stepRun, err error) workflow.EvalOutcome {
+	o := workflow.EvalOutcome{Evaluator: s.ID, Outcome: workflow.Pass}
+	if s.Run != nil && (s.res.TimedOut || s.res.ExitCode > 0) {
+		o.Outcome = workflow.Fail
+		o.Summary = e.execFailureContext(s)
+		o.Findings = []verdict.Finding{{Severity: "blocker", Message: o.Summary}}
+	} else if err != nil {
+		o.Outcome, o.Summary = workflow.Error, err.Error()
+	} else if s.Run == nil {
+		v, err := verdict.Parse(s.res.FinalMessage)
+		if err == nil {
+			err = store.WriteJSON(s.prefix+".verdict.json", v)
+		}
+		if err != nil {
+			o.Outcome, o.Summary = workflow.Error, err.Error()
+		} else {
+			o.Outcome, o.Summary, o.Findings = v.Verdict, v.Summary, v.Findings
+		}
+	}
+	return o
 }

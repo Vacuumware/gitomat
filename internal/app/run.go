@@ -78,10 +78,10 @@ func runLogError(err error) error {
 	return Errorf(CodeIO, "%v", err)
 }
 
-// activeRun returns the non-terminal run among runs, or nil.
+// activeRun returns the run occupying the ticket, if any.
 func activeRun(runs []*run) *run {
 	for _, r := range runs {
-		if !r.state.Terminal() {
+		if r.state.Busy() {
 			return r
 		}
 	}
@@ -186,7 +186,7 @@ func RunNew(ctx context.Context, st *store.Store, getenv func(string) string, re
 		start: func(string) (string, error) { return base, nil },
 	}, runstate.Event{
 		Actor: actor, BaseSHA: base,
-		Detail: map[string]any{"workflow": wf.Name, "start_step": wf.Steps[0].ID},
+		Detail: map[string]any{"workflow": wf.Name},
 	})
 	if err != nil {
 		return RunNewResult{}, err
@@ -310,6 +310,9 @@ func RunStop(ctx context.Context, st *store.Store, getenv func(string) string, r
 		return RunStopResult{}, err
 	}
 	defer release()
+	if r.legacy() {
+		return RunStopResult{}, decisionError(CodeInvalidState, gate.Stop, r)
+	}
 	decision := gate.Check(r.state, gate.Request{Action: gate.Stop})
 	if decision.Code != "" {
 		return RunStopResult{}, decisionError(decision.Code, gate.Stop, r)
@@ -318,7 +321,7 @@ func RunStop(ctx context.Context, st *store.Store, getenv func(string) string, r
 	if decision.Idempotent {
 		return res, nil
 	}
-	mayHaveChild := r.state.Status == runstate.Running && daemonAlive(st)
+	mayHaveChild := r.state.Executing() && daemonAlive(st)
 	if err := r.append(runstate.Event{Event: runstate.RunStopped, Actor: actor, Reason: runstate.Stopped}); err != nil {
 		return RunStopResult{}, err
 	}
@@ -335,4 +338,36 @@ func describeState(s runstate.State) string {
 		return "superseded by " + s.SupersededBy
 	}
 	return s.Status
+}
+
+func (r *run) legacy() bool {
+	return !r.state.V2 && (detailString(r.queued(), "start_step") != "" || r.state.Status != runstate.Queued && r.state.Status != runstate.Cancelled)
+}
+
+func ExplainWorkflow(ctx context.Context, st *store.Store, project, workflowName string) (workflow.Plan, error) {
+	if !ids.ValidProject(project) || !ids.ValidWorkflow(workflowName) {
+		return workflow.Plan{}, Errorf(CodeUsage, "invalid project or workflow")
+	}
+	p, repo, err := projectRepo(st, st.Getenv, project)
+	if err != nil {
+		return workflow.Plan{}, err
+	}
+	tip, err := branchTip(ctx, repo, project, p)
+	if err != nil {
+		return workflow.Plan{}, err
+	}
+	path := store.WorkflowsDir + "/" + workflowName + ".md"
+	data, err := gitx.ShowFile(ctx, repo, tip, path)
+	if err != nil {
+		return workflow.Plan{}, Errorf(CodeNotFound, "%v", err)
+	}
+	wf, err := workflow.Parse(path, data)
+	if err != nil {
+		return workflow.Plan{}, Errorf(CodeValidation, "%v", err)
+	}
+	_, settings, err := LoadSettings(st, st.Getenv)
+	if err != nil {
+		return workflow.Plan{}, err
+	}
+	return wf.Explain(defaults(settings)), nil
 }

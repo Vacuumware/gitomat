@@ -31,14 +31,12 @@ const (
 	png          = "\x89PNG\r\n\x1a\n"
 
 	workflow = `---
-schema_version: 1
+schema_version: 2
 name: default
-max_rounds: 1
 steps:
-  - {id: implement, type: agent, runner: codex}
-  - {id: test, type: exec, cmd: ["true"]}
-  - {id: review, type: agent, runner: claude, readonly: true}
-  - {id: approve, type: gate}
+  - {name: implement, change: {runner: codex}}
+  - {name: test, check: [{run: ["true"]}]}
+  - {name: review, check: [{runner: claude}]}
 ---
 
 ## implement
@@ -59,7 +57,8 @@ type fixture struct {
 	handler http.Handler
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T) *fixture { return workflowFixture(t, workflow) }
+func workflowFixture(t *testing.T, workflow string) *fixture {
 	t.Helper()
 	ctx, home := context.Background(), t.TempDir()
 	getenv := func(k string) string {
@@ -230,10 +229,10 @@ func TestPhoneLoop(t *testing.T) {
 	f := newFixture(t)
 	base := gittest.Git(t, f.repo, "rev-parse", "main")
 	f.startDaemon(writeFeature)
-	head := f.waitFor(firstRun, runstate.WaitingGate).HeadSHA
+	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
 
 	body := f.page("/")
-	wantContains(t, body, "Waiting for you", `href="`+firstRunPath+`"`)
+	wantContains(t, body, "Ready to merge", `href="`+firstRunPath+`"`)
 	if strings.Contains(body, "on disk") {
 		t.Error("dashboard mentions failed worktrees although there are none")
 	}
@@ -241,17 +240,17 @@ func TestPhoneLoop(t *testing.T) {
 	body = f.page(firstRunPath)
 	wantContains(t, body,
 		"Add &lt;feature&gt;", "The ticket body.", base[:7]+" → "+head[:7],
-		"gm guards", "Looks fine.", "feature.txt:1", "Odd &lt;wording&gt;.",
+		"review", "Looks fine.", "feature.txt:1", "Odd &lt;wording&gt;.",
 		`<span class="gm-diff__add">&#43;hello &lt;world&gt;`,
 		`<textarea class="sb-input__control gm-comment" name="comment"`)
-	if n := strings.Count(body, "<form"); n != 4 {
-		t.Errorf("%d forms, want 4", n)
+	if n := strings.Count(body, "<form"); n != 3 {
+		t.Errorf("%d forms, want 3", n)
 	}
-	for _, action := range []string{"approve", "revise", "update", "stop"} {
+	for _, action := range []string{"merge", "revise", "stop"} {
 		wantContains(t, body, `<form method="post" action="`+firstRunPath+"/"+action+`">`)
 	}
-	if n := strings.Count(body, `<input type="hidden" name="sha" value="`+head+`">`); n != 3 {
-		t.Errorf("%d hidden full SHAs, want 3", n)
+	if n := strings.Count(body, `<input type="hidden" name="sha" value="`+head+`">`); n != 2 {
+		t.Errorf("%d hidden full SHAs, want 2", n)
 	}
 	if strings.Contains(body, "Stale:") {
 		t.Error("a fresh run is shown as stale")
@@ -275,7 +274,7 @@ func TestPhoneLoop(t *testing.T) {
 	}
 	wantContains(t, f.page(firstRunPath), "Superseded by", childPath)
 
-	head = f.waitFor(childRun, runstate.WaitingGate).HeadSHA
+	head = f.waitFor(childRun, runstate.Accepted).HeadSHA
 	if loc := f.post(childPath+"/approve", url.Values{"sha": {head}}); loc != childPath {
 		t.Fatalf("approve redirects to %s", loc)
 	}
@@ -302,14 +301,14 @@ func TestStaleRunAndUpdateConflict(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.startDaemon(writeFeature)
-	head := f.waitFor(firstRun, runstate.WaitingGate).HeadSHA
+	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
 	form := url.Values{"sha": {head}}
 	const (
-		disabledApprove = `sb-btn--primary" type="submit" disabled>`
-		disabledUpdate  = `type="submit" disabled>Update &amp; re-check`
+		mergeForm  = `/merge">`
+		updateForm = `/update">`
 	)
 
-	if body := f.page(firstRunPath); strings.Contains(body, disabledApprove) || !strings.Contains(body, disabledUpdate) {
+	if body := f.page(firstRunPath); !strings.Contains(body, mergeForm) || strings.Contains(body, updateForm) {
 		t.Errorf("fresh run must offer approve but not update:\n%s", body)
 	}
 	if loc := f.post(firstRunPath+"/update", form); loc != firstRunPath+"?err="+app.CodeNotStale {
@@ -322,8 +321,8 @@ func TestStaleRunAndUpdateConflict(t *testing.T) {
 		t.Fatalf("approve redirects to %s", loc)
 	}
 	body := f.page(loc)
-	wantContains(t, body, "Stale:", disabledApprove, "Use Update &amp; re-check.")
-	if strings.Contains(body, disabledUpdate) || strings.Contains(body, "Update conflict") {
+	wantContains(t, body, "Stale:", updateForm, "Use Update &amp; re-check.")
+	if strings.Contains(body, mergeForm) || strings.Contains(body, "Update conflict") {
 		t.Errorf("stale run must offer update and have no conflict yet:\n%s", body)
 	}
 
@@ -345,15 +344,22 @@ func TestStaleRunAndUpdateConflict(t *testing.T) {
 func TestFailedRunShowsWorktreeCleanup(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.startDaemon(func(runner.Request) error { return errors.New("usage limit") })
-	f.waitFor(firstRun, runstate.Failed)
+	stop := f.startDaemon(func(runner.Request) error { return errors.New("usage limit") })
+	f.waitFor(firstRun, runstate.Errored)
 	wt := f.st.WorktreePath("demo", firstRun)
 	body := f.page(firstRunPath)
 	wantContains(t, body, "runner_error", "usage limit", wt, "git -C "+f.repo+" worktree remove --force "+wt)
-	if strings.Contains(body, "<form") {
-		t.Error("a failed run offers actions")
+	if !strings.Contains(body, "/resume") {
+		t.Error("missing resume action")
 	}
 	wantContains(t, f.page("/"), "Recently finished", "1 failed worktree on disk")
+	stop()
+	if loc := f.post(firstRunPath+"/resume", url.Values{}); loc != firstRunPath {
+		t.Fatal(loc)
+	}
+	f.startDaemon(writeFeature)
+	f.waitFor(firstRun, runstate.Accepted)
+	f.checkRunPage(firstRun)
 }
 
 func TestQueuedRunOffersOnlyStop(t *testing.T) {

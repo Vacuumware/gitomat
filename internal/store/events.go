@@ -120,7 +120,7 @@ func (s *Store) AppendEvent(project, runID string, e runstate.Event) (runstate.E
 	if err != nil {
 		return e, runstate.State{}, err
 	}
-	if state.Terminal() {
+	if state.Final() {
 		return e, state, fmt.Errorf("%s/%s is %s: %w", project, runID, state.Status, ErrRunTerminal)
 	}
 

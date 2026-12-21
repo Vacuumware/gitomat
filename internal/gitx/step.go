@@ -35,7 +35,7 @@ func StatusSnapshot(ctx context.Context, dir string) (string, error) {
 // CleanUntracked removes untracked files and directories from the worktree at
 // dir. Ignored files are left alone.
 func CleanUntracked(ctx context.Context, dir string) error {
-	_, err := Run(ctx, dir, "clean", "-f", "-d", "--quiet")
+	_, err := Run(ctx, dir, "clean", "-ffd", "--quiet")
 	return err
 }
 
@@ -56,4 +56,12 @@ func DiffNameStatus(ctx context.Context, repo, base, head string) (string, error
 // LogOneline returns one "<sha7> <subject>" line per commit in base..head.
 func LogOneline(ctx context.Context, repo, base, head string) (string, error) {
 	return Run(ctx, repo, "log", "--no-color", "--format=%h %s", base+".."+head, "--")
+}
+
+// ResetEvaluator detaches before cleaning so even an attached HEAD cannot move a branch.
+func ResetEvaluator(ctx context.Context, dir, head string) error {
+	if _, err := Run(ctx, dir, "checkout", "--force", "--detach", head); err != nil {
+		return err
+	}
+	return CleanUntracked(ctx, dir)
 }

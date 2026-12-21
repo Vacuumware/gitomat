@@ -8,6 +8,7 @@ import (
 	"html"
 	"maps"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -133,6 +134,9 @@ func wantDashboardRuns(runs []app.RunSummary) []string {
 	var rows []string
 	for _, r := range runs {
 		row := fmt.Sprintf("%s %s %s %s → %s · %s", pathOf(r.RunID), r.RunID, r.State, short(r.BaseSHA), short(r.HeadSHA), utc(r.QueuedAt))
+		if (r.State == "changing" || r.State == "checking" || r.State == "running") && r.Step != "" {
+			row += " · " + r.Step
+		}
 		if r.Stale {
 			row += " · stale"
 		}
@@ -162,7 +166,7 @@ func (f *fixture) checkDashboard() app.StatusResult {
 		wantEqual(f.t, p.Project+" header", all(headerPattern, section), []string{p.Project + " " + p.Branch + " " + short(p.BranchSHA)})
 		wantEqual(f.t, p.Project+" runs", dashboardRuns(section), wantDashboardRuns(p.Runs))
 		unfinished, _, _ := strings.Cut(section, "Recently finished")
-		wantEqual(f.t, p.Project+" active runs", dashboardRuns(unfinished), wantDashboardRuns(active.Projects[i].Runs))
+		wantEqual(f.t, p.Project+" active runs", dashboardRuns(unfinished), wantDashboardRuns(slices.DeleteFunc(active.Projects[i].Runs, func(r app.RunSummary) bool { return r.State == runstate.Errored })))
 
 		var footnote []string
 		switch n := p.FailedWorktrees; n {
@@ -199,7 +203,7 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	checkFacts(f.t, body, d)
 
 	var worktree []string
-	if d.State == runstate.Failed && d.WorktreePresent {
+	if d.State == runstate.Errored && d.WorktreePresent {
 		worktree = []string{d.WorktreePath, d.WorktreeCleanup}
 	}
 	check("failed worktree", all(`<pre class="gm-code">(.*?)</pre>`, body), worktree)
@@ -236,15 +240,37 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	for _, r := range d.Reviews {
 		reviews = append(reviews, collapse(fmt.Sprintf("%s %s · round %d %s", r.Verdict, r.Step, r.Round, r.Summary)))
 	}
-	for _, v := range d.Findings {
-		reviews = append(reviews, collapse(fmt.Sprintf("%s %s:%d %s", v.Severity, v.File, v.Line, v.Message)))
+	var findings []string
+	for _, v := range d.Verdicts {
+		row := fmt.Sprintf("%s · round %d · %s %s", v.Step, v.Round, v.Evaluator, v.Outcome)
+		if v.Stale {
+			row += " stale"
+		}
+		reviews = append(reviews, collapse(row+" "+v.Summary))
+		for _, finding := range v.Findings {
+			row := finding.Severity + " " + finding.File
+			if finding.Line > 0 {
+				row += fmt.Sprintf(":%d", finding.Line)
+			}
+			findings = append(findings, collapse(row+" "+finding.Message))
+		}
 	}
-	check("reviews and findings", all(resultPattern, card(body, "Review")), reviews)
+	check("findings", all(`<div class="gm-finding">(.*?)</div>`, card(body, "Review")), findings)
+	check("reviews", all(resultPattern, card(body, "Review")), reviews)
+	var decisions []string
+	for _, e := range d.Decisions {
+		target := fmt.Sprint(e.Detail["outcome"])
+		if next, ok := e.Detail["next_step"]; ok {
+			target = fmt.Sprintf("%v · round %v", next, e.Detail["next_round"])
+		}
+		decisions = append(decisions, fmt.Sprintf("%s · round %d · %v → %s", e.Step, e.Round, e.Detail["rule"], target))
+	}
+	check("decisions", all("<p>(.*?)</p>", card(body, "Decision trace")), decisions)
 	check("artifacts", all(`<span>(.*?)</span>`, card(body, "Artifacts")), d.Artifacts)
 
 	for _, a := range d.Actions {
 		s := pathOf(runID) + "/" + a.Action
-		if a.Action != "stop" {
+		if a.Action != "stop" && a.Action != "resume" {
 			s += " " + d.HeadSHA
 		}
 		if a.Blocked != "" {
@@ -349,18 +375,18 @@ func TestStatusParity(t *testing.T) {
 	})
 
 	// Landing the revision of the first run makes the other waiting runs stale.
-	head := f.waitFor(firstRun, runstate.WaitingGate).HeadSHA
+	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
 	merged := cliData[app.RunChildResult](f, "run", "revise", "demo/"+firstRun, "--sha", head, "--comment", "Say goodbye.", "--actor", "alice").RunID
-	f.waitFor(failed, runstate.Failed)
-	f.waitFor(stale, runstate.WaitingGate)
-	clashHead := f.waitFor(conflicted, runstate.WaitingGate).HeadSHA
-	head = f.waitFor(merged, runstate.WaitingGate).HeadSHA
+	f.waitFor(failed, runstate.Errored)
+	f.waitFor(stale, runstate.Accepted)
+	clashHead := f.waitFor(conflicted, runstate.Accepted).HeadSHA
+	head = f.waitFor(merged, runstate.Accepted).HeadSHA
 	cliData[app.RunApproveResult](f, "run", "approve", "demo/"+merged, "--sha", head, "--actor", "alice")
 	if _, code := f.cli("run", "update", "demo/"+conflicted, "--sha", clashHead, "--actor", "alice"); code != app.CodeMergeConflict {
 		t.Fatalf("update = %q, want a merge conflict", code)
 	}
 	fresh := f.newRun("Write notes")
-	f.waitFor(fresh, runstate.WaitingGate)
+	f.waitFor(fresh, runstate.Accepted)
 	stopDaemon()
 	queued := f.newRun("Later")
 	gittest.WriteFile(t, f.st.ArtifactsDir("demo", fresh), "notes.txt", "notes")
@@ -375,16 +401,16 @@ func TestStatusParity(t *testing.T) {
 		holds     func(app.RunDetail) bool
 	}{
 		{"waiting", fresh, func(d app.RunDetail) bool {
-			return d.State == runstate.WaitingGate && !d.Stale && d.WorktreePresent && len(d.Artifacts) == 2
+			return d.State == runstate.Accepted && !d.Stale && !d.WorktreePresent && len(d.Artifacts) == 2
 		}},
 		{"stale", stale, func(d app.RunDetail) bool {
-			return d.State == runstate.WaitingGate && d.Stale && d.WorktreePresent && d.UpdateConflict == nil
+			return d.State == runstate.Accepted && d.Stale && !d.WorktreePresent && d.UpdateConflict == nil
 		}},
 		{"update conflict", conflicted, func(d app.RunDetail) bool {
-			return d.State == runstate.WaitingGate && d.Stale && d.UpdateConflict != nil && len(d.UpdateConflict.ConflictFiles) == 1
+			return d.State == runstate.Accepted && d.Stale && d.UpdateConflict != nil && len(d.UpdateConflict.ConflictFiles) == 1
 		}},
 		{"failed", failed, func(d app.RunDetail) bool {
-			return d.State == runstate.Failed && d.WorktreePresent && d.WorktreeCleanup != ""
+			return d.State == runstate.Errored && d.WorktreePresent && d.WorktreeCleanup != ""
 		}},
 		{"merged", merged, func(d app.RunDetail) bool {
 			return d.State == runstate.Merged && d.MergedSHA != "" && !d.WorktreePresent
@@ -425,7 +451,7 @@ func actOnFreshGate(t *testing.T, branchFile, actor string, act func(f *fixture,
 	t.Helper()
 	f := newFixture(t)
 	stopDaemon := f.startDaemon(writeFeature)
-	head := f.waitFor(firstRun, runstate.WaitingGate).HeadSHA
+	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
 	stopDaemon()
 	if branchFile != "" {
 		f.commit(branchFile, "changed on main\n")
@@ -557,5 +583,79 @@ func TestActionParity(t *testing.T) {
 				t.Errorf("events differ\nweb:\n%s\nCLI:\n%s", strings.Join(viaWeb.events, "\n"), strings.Join(viaCLI.events, "\n"))
 			}
 		})
+	}
+}
+
+func TestHistoricalParity(t *testing.T) {
+	f := newFixture(t)
+	head := f.status(firstRun).HeadSHA
+	lock, err := f.st.LockRun("demo", firstRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	if err := os.WriteFile(f.st.WorkflowSnapshotPath("demo", firstRun), []byte("---\nschema_version: 1\n---\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []runstate.Event{{Event: runstate.RunStarted}, {Event: runstate.GateWaiting, CommitSHA: head, HeadSHA: head}} {
+		e.Project, e.TicketID, e.RunID = "demo", "ticket-001", firstRun
+		if _, _, err := f.st.AppendEvent("demo", firstRun, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := f.checkRunPage(firstRun)
+	if d.State != runstate.WaitingGate || len(d.Actions) != 0 {
+		t.Fatal(d)
+	}
+}
+
+func TestReviewParity(t *testing.T) {
+	f := workflowFixture(t, `---
+schema_version: 2
+name: default
+steps:
+  - name: inspect
+    check:
+      - {id: test, run: ["false"]}
+      - {id: review, runner: claude}
+---
+
+## review
+Inspect.
+`)
+	f.startDaemon(writeFeature)
+	f.waitFor(firstRun, runstate.Rejected)
+	f.checkRunPage(firstRun)
+	page := f.page(firstRunPath)
+	wantContains(t, page, "2 evaluators · 2 findings", "no_on_reject")
+	for _, bad := range []string{"/merge", "/revise", "waiting_gate", "role=\"alert\""} {
+		if strings.Contains(page, bad) {
+			t.Error(bad)
+		}
+	}
+}
+
+func TestStaleVerdictParity(t *testing.T) {
+	f := workflowFixture(t, `---
+schema_version: 2
+name: default
+max_rounds: 2
+steps:
+  - {name: implement, change: {runner: codex}}
+  - {name: test, check: [{run: ["false"]}], on_reject: implement}
+---
+
+## implement
+Write.
+`)
+	round := 0
+	f.startDaemon(func(req runner.Request) error {
+		round++
+		return os.WriteFile(req.Worktree+"/feature.txt", []byte(fmt.Sprint(round)), 0644)
+	})
+	f.waitFor(firstRun, runstate.Rejected)
+	d := f.checkRunPage(firstRun)
+	if len(d.Verdicts) != 2 || !d.Verdicts[0].Stale || d.Verdicts[1].Stale {
+		t.Fatal(d.Verdicts)
 	}
 }

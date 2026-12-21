@@ -62,7 +62,7 @@ type CheckDecision struct {
 // DecideCheck applies the first matching decision rule to the outcomes of the
 // check at stepIdx on headSHA. An evaluator without a pass or fail outcome
 // counts as an error, so an incomplete group is never accepted.
-func DecideCheck(wf WorkflowV2, stepIdx, round int, headSHA string, outcomes []EvalOutcome) CheckDecision {
+func DecideCheck(wf Workflow, stepIdx, round int, headSHA string, outcomes []EvalOutcome) CheckDecision {
 	step := wf.Steps[stepIdx]
 	settled, rejected := groupResult(step.Check, outcomes)
 	switch {
@@ -83,7 +83,7 @@ func DecideCheck(wf WorkflowV2, stepIdx, round int, headSHA string, outcomes []E
 	}
 	return CheckDecision{
 		Rule: RuleLoopBack, NextRound: round + 1, Feedback: slices.Clone(outcomes),
-		NextStep: slices.IndexFunc(wf.Steps, func(s StepV2) bool { return s.Name == step.OnReject }),
+		NextStep: slices.IndexFunc(wf.Steps, func(s Step) bool { return s.Name == step.OnReject }),
 	}
 }
 
