@@ -86,6 +86,9 @@ Separating execution, ticket occupancy, and finality prevents ended runs from lo
 - **Ended (non-busy, actionable if eligible)**: `accepted`, `rejected`, `unchecked`, `errored`
 - **Final** (replay cut-off, append refusal): `merged`, `cancelled` (legacy v0.1: `failed`)
 
+### Idempotent Step-1 Entry for ALL Runs
+Every run (`gm run new`, `gm run revise`, and `gm run update`) **always starts at step 1 (`steps[0]`)**. There is no `start_step`, no `--step` flag, and no step-skipping machinery anywhere in Go. Additional context (`revise` comment + findings, or `update` notice) is passed to the first `change` step; a `change` step that needs no edits makes zero changes, keeps `head_sha` unchanged, and advances straight to the checks.
+
 ### Fixed 5-Rule Decision Core (`workflow.DecideCheck`)
 Pure function invoked when all evaluators in a `check` group settle on pinned revision `R` at `(round, step_index)`:
 1. **`any_error`**: Any evaluator outcome is `error` → end run as `errored`.
@@ -103,14 +106,14 @@ Pure function invoked when all evaluators in a `check` group settle on pinned re
 
 | Event | Required Payload | Resulting State | Cursor / State Update | Worktree |
 |---|---|---|---|---|
-| `run_queued` | `base_sha`, `head_sha`, `detail.workflow`, optional `detail.start_step` | `queued` | `round=1`, `step=start_step`, `head=head_sha` | none |
+| `run_queued` | `base_sha`, `head_sha`, `detail.workflow`, optional `parent_run_id`/`parent_kind`/`detail.initial_context` | `queued` | `round=1`, `step_index=0` (always step 1), `head=head_sha`, optional `pending_feedback=initial_context` | none |
 | `change_started` | `step`, `round`, `commit_sha` | `changing` | `step`, `round` | active |
-| `change_finished` | `step`, `round`, `head_sha` | `changing` | `head=head_sha`, consume `pending_feedback`, advance to `step+1` | active |
+| `change_finished` | `step`, `round`, `head_sha` | `changing` | `head=head_sha`, consume `pending_feedback`, advance to `step_index+1` | active |
 | `evaluator_started` | `step`, `round`, `commit_sha`, `runner`/`cmd`, `detail.evaluator`, `detail.attempt` | `checking` | `step`, `round` | active |
 | `evaluator_finished` | `step`, `round`, `commit_sha`, `detail.evaluator`, `detail.outcome` (`pass`/`fail`/`error`), verdict/summary/findings | `checking` | record reusable verdict if `pass`/`fail` for `(round, step, commit_sha)` | active |
 | `decision` | `step`, `round`, `commit_sha`, `detail.rule`, `detail.next_step`/`detail.next_round` OR `detail.outcome`, optional `detail.feedback` | `checking` (if advancing/looping) or `accepted`/`rejected`/`errored` | atomic transition: sets `accepted_sha` on `all_accepted`, sets `pending_feedback` + `(next_step, next_round)` on `loop_back`, or ends run | remove on `accepted`/`rejected`; keep on `errored` |
 | `run_ended` | `detail.outcome` (`accepted`/`unchecked`/`errored`), optional `reason`, `message` | `accepted`/`unchecked`/`errored` | emitted only when ending outside `decision` (end-of-steps after `change`, `change` error, `workflow_invalid`, `interrupted`) | remove on `accepted`/`unchecked`; keep on `errored` |
-| `run_resumed` | `actor` | `queued` | preserves cursor (`next_step`, `round`, `head_sha`, `pending_feedback`, reusable `pass`/`fail` verdicts) | recreated cleanly at `head_sha` on claim |
+| `run_resumed` | `actor` | `queued` | preserves cursor (`step_index`, `round`, `head_sha`, `pending_feedback`, reusable `pass`/`fail` verdicts) | recreated cleanly at `head_sha` on claim |
 | `land_requested` | `actor`, `commit_sha`, `detail.expected_branch_sha`, `detail.squash_sha` | `landing` | saves `pre_landing_status` (`accepted`/`unchecked`) | none |
 | `land_blocked` | `reason` | restores `pre_landing_status` | — | none |
 | `merged` | `commit_sha`, `merged_sha` | `merged` (final) | `merged_sha` | removed |
@@ -144,8 +147,8 @@ All eligibility lives in pure Go (`internal/gate`), shared by CLI and web UI:
 | Action | CLI | Eligible States | Preconditions | Effect |
 |---|---|---|---|---|
 | **Merge** | `gm run merge <ref> --sha <sha>` (alias: `gm run approve`) | `accepted`, `unchecked` | `head_sha != base_sha`, `sha` matches `head_sha`, `branch_sha == base_sha`, archived ref matches, no dirty repo | Lands one squash commit onto target branch (preserving `v0.1` landing & crash reconciliation) → `merged` |
-| **Revise** | `gm run revise <ref> --sha <sha> --comment <text> [--step <change>]` | `accepted`, `rejected`, `unchecked`, `errored` | No busy sibling run for ticket; workflow has ≥1 `change` step (`--step` required if >1); non-empty comment | Creates linked child run from `head_sha` with original `base_sha`, fresh budget, appends comment to frozen brief, attaches latest rejecting findings if any; marks parent `cancelled` (`superseded`) |
-| **Update** | `gm run update <ref> --sha <sha>` | `accepted`, `unchecked` | No busy sibling run; `head_sha != base_sha`; `branch_sha != base_sha` (stale); workflow unchanged; at least one `check` step exists after the last `change` step | Merges candidate onto latest branch tip, spawns child run starting at first `check` after last `change`; marks parent `cancelled` (`superseded`) |
+| **Revise** | `gm run revise <ref> --sha <sha> --comment <text>` | `accepted`, `rejected`, `unchecked`, `errored` | No busy sibling run for ticket; workflow has ≥1 `change` step; non-empty comment | Creates linked child run starting at step 1 from `head_sha` with original `base_sha`, fresh budget, appends comment to frozen brief, passes comment + latest rejecting findings as initial context to the first `change` step; marks parent `cancelled` (`superseded`) |
+| **Update** | `gm run update <ref> --sha <sha>` | `accepted`, `unchecked` | No busy sibling run; `head_sha != base_sha`; `branch_sha != base_sha` (stale); workflow unchanged | Merges/rebases candidate onto latest branch tip (recording `update_conflict` if conflicted); creates linked child run starting at step 1 on the updated commit with explicit update context telling the first `change` step the prior candidate is already updated onto the new base and to make no edits unless needed to adapt; marks parent `cancelled` (`superseded`) |
 | **Resume** | `gm run resume <ref>` | `errored` (except `workflow_invalid`) | No busy sibling run for ticket | Appends `run_resumed`, re-queues the SAME run preserving cursor & reusable verdicts |
 | **Stop** | `gm run stop <ref>` | Any non-final state except `landing` (idempotent on `cancelled`) | — | Stops worker if running, removes worktree, appends `run_stopped` → `cancelled` |
 
@@ -155,7 +158,7 @@ All eligibility lives in pure Go (`internal/gate`), shared by CLI and web UI:
 - `gm workflow explain <project> <workflow> [--json]`: prints resolved plan (steps, kinds, evaluators with resolved runner/model/timeout, `on_reject`, `max_rounds`, and the 5-rule decision core).
 - `gm run merge <project>/<run-id> --sha <sha> [--actor <name>]` (with `gm run approve` kept as an alias).
 - `gm run resume <project>/<run-id> [--actor <name>]`.
-- `gm run revise` adds optional `--step <name>`.
+- `gm run revise <project>/<run-id> --sha <sha> --comment <text> [--actor <name>]` (always starts at step 1; no `--step`).
 - `gm status` and `gm status <project>/<run-id> [--log]`: display v2 states/outcomes, evaluator verdicts (marking `stale` whenever `commit_sha != head_sha`), and decision trace entries.
 
 ### Web UI (Zero-JS, Shared Data Path)
@@ -168,4 +171,4 @@ All eligibility lives in pure Go (`internal/gate`), shared by CLI and web UI:
 - Run detail page:
   - For `rejected` runs, lead calmly with evaluator/finding counts (e.g. `2 evaluators · 5 findings`), not an error banner.
   - Show evaluator verdicts with `stale` indicator when `commit_sha != head_sha`, plus decision trace.
-  - Render ONLY eligible/relevant actions from `internal/gate`: `Merge` (POST `/merge`) only when `head_sha != base_sha`; `Revise` (with `<select name="step">` when workflow has >1 `change` steps); `Resume` (POST `/resume`) when `errored`; `Update` when stale and trailing check exists; `Stop` when stoppable. Pure review runs (`head_sha == base_sha`) show zero merge buttons and zero fake gates.
+  - Render ONLY eligible/relevant actions from `internal/gate`: `Merge` (POST `/merge`) only when `head_sha != base_sha`; `Revise` when workflow has ≥1 `change` step; `Resume` (POST `/resume`) when `errored`; `Update` when stale and `head_sha != base_sha`; `Stop` when stoppable. Pure review runs (`head_sha == base_sha`) show zero merge buttons and zero fake gates.
