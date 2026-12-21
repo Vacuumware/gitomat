@@ -99,7 +99,7 @@ func TestRunNewAndStopCLI(t *testing.T) {
 	}
 }
 
-func TestNotifyFailureIsLoggedToStderr(t *testing.T) {
+func TestCLINeverRunsNotifyCommand(t *testing.T) {
 	h := newRunHarness(t)
 	path := filepath.Join(h.state, "config.yaml")
 	config, err := os.ReadFile(path)
@@ -112,7 +112,7 @@ func TestNotifyFailureIsLoggedToStderr(t *testing.T) {
 	}
 	h.run("run", "new", "demo/001")
 	r := h.run("run", "stop", "demo/001-001", "--json")
-	if r.code != 0 || r.data(t)["state"] != "cancelled" || r.stderr != "gm: notify demo/001-001 cancelled: exit status 1\n" {
+	if r.code != 0 || r.data(t)["state"] != "cancelled" || r.stderr != "" {
 		t.Fatalf("exit %d %s %q", r.code, r.stdout, r.stderr)
 	}
 }

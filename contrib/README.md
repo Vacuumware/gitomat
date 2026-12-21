@@ -24,9 +24,10 @@ stdin:
 `WEBHOOK_SECRET` (`X-Signature-256: sha256=<hex HMAC-SHA256>`). It needs `curl`
 and `openssl`.
 
-Both `gm up` and short-lived commands such as `gm run merge` send notifications,
-so set the variables in a small wrapper instead of in one shell. Keep it private
-(`chmod 700`), because it holds the secret:
+Notifications are sent by the running `gm up` daemon, within about one poll
+interval (default 1s) of the change, so set the variables in a small wrapper
+instead of in one shell. Keep it private (`chmod 700`), because it holds the
+secret:
 
 ```sh
 #!/bin/sh
@@ -51,7 +52,8 @@ echo '{"state":"accepted"}' | /home/me/bin/gm-notify
 - Delivery is best-effort: one attempt, no retries, no queue. The Web UI and
   `gm status` remain the source of truth.
 - A command that fails or times out never affects the run. `gm` logs one line
-  with the exit status to stderr (of `gm up`, or of the CLI command) and discards
-  the command's own output.
-- `gm` waits for the command while it holds the run's locks. Keep the command and
-  its timeout short, and do not change runs or tickets from it.
+  with the exit status to the `gm up` log and discards the command's own output.
+- The command runs in the background and never delays commands or runs. Do not
+  change runs or tickets from it.
+- Nothing is sent while `gm up` is stopped; changes made meanwhile are not
+  notified later.

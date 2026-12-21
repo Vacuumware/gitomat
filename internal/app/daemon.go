@@ -43,6 +43,7 @@ type Daemon struct {
 	// active holds the runs a goroutine of this daemon is executing.
 	active   map[string]bool
 	problems map[string]string
+	notifier *notifier
 }
 
 // StartDaemon acquires daemon.lock and reconciles every project, marking runs
@@ -73,6 +74,7 @@ func StartDaemon(ctx context.Context, st *store.Store, getenv func(string) strin
 		active:   map[string]bool{},
 		problems: map[string]string{},
 	}
+	d.notifier = newNotifier(d.logf)
 	d.reconcileAll(ctx, cfg, true)
 	return d, nil
 }
@@ -115,9 +117,11 @@ func acquireDaemonLock(st *store.Store) (*store.Lock, error) {
 func (d *Daemon) Close() error { return d.lock.Release() }
 
 // Run polls the state directory and executes queued runs until ctx is
-// cancelled. It then kills running steps and waits for them to exit; their
-// runs are marked interrupted by the next StartDaemon.
+// cancelled. It then kills running steps and waits for them and for the
+// notifications in flight to exit; their runs are marked interrupted by the
+// next StartDaemon.
 func (d *Daemon) Run(ctx context.Context) {
+	defer d.notifier.wait()
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	ticker := time.NewTicker(d.opts.PollInterval)
@@ -171,8 +175,8 @@ func (d *Daemon) schedule(ctx context.Context, wg *sync.WaitGroup) {
 	}
 }
 
-// reconcileAll reconciles every project and returns the schedulable runs of
-// all of them, oldest first.
+// reconcileAll reconciles every project, sends the notifications its runs
+// call for, and returns the schedulable runs of all of them, oldest first.
 func (d *Daemon) reconcileAll(ctx context.Context, cfg *store.Config, startup bool) []*run {
 	var queued []*run
 	for name := range cfg.Projects {
@@ -181,11 +185,13 @@ func (d *Daemon) reconcileAll(ctx context.Context, cfg *store.Config, startup bo
 		if err != nil {
 			continue
 		}
-		queued = append(queued, d.reconcileProject(ctx, name, startup)...)
+		runs, q, failed := d.reconcileProject(ctx, name, startup)
 		l.Release()
 		if ctx.Err() != nil {
 			return nil
 		}
+		d.notifier.observe(name, runs, failed, cfg.Notify)
+		queued = append(queued, q...)
 	}
 	slices.SortFunc(queued, func(a, b *run) int {
 		if c := a.queued().TS.Compare(b.queued().TS); c != 0 {
@@ -197,18 +203,19 @@ func (d *Daemon) reconcileAll(ctx context.Context, cfg *store.Config, startup bo
 }
 
 // reconcileProject reconciles one project, reports its problems, and returns
-// its schedulable runs. A queued run whose parent could not be read or
-// repaired is left out, because the parent may not be superseded yet. The
-// caller holds project.lock.
-func (d *Daemon) reconcileProject(ctx context.Context, project string, startup bool) []*run {
+// its readable runs, of those its schedulable runs, and its problems by run ID
+// ("" for the whole project). A queued run whose parent could not be read or
+// repaired is not schedulable, because the parent may not be superseded yet.
+// The caller holds project.lock.
+func (d *Daemon) reconcileProject(ctx context.Context, project string, startup bool) (runs, queued []*run, failed map[string]error) {
 	runs, problems := reconcile(ctx, d.st, d.getenv, project, reconcileOptions{
 		startup:    startup,
 		childAlive: func(runID string) bool { return d.isActive(project, runID) },
 	})
 	if ctx.Err() != nil {
-		return nil
+		return nil, nil, nil
 	}
-	failed := map[string]error{}
+	failed = map[string]error{}
 	for _, p := range problems {
 		failed[p.runID] = p.err
 	}
@@ -218,7 +225,6 @@ func (d *Daemon) reconcileProject(ctx context.Context, project string, startup b
 			d.report("run "+runHandle(project, id), err)
 		}
 	}
-	var queued []*run
 	for _, r := range runs {
 		if failed[r.id] == nil {
 			d.report("run "+r.handle(), nil)
@@ -228,7 +234,7 @@ func (d *Daemon) reconcileProject(ctx context.Context, project string, startup b
 			queued = append(queued, r)
 		}
 	}
-	return queued
+	return runs, queued, failed
 }
 
 // claim reserves a queued run under project.lock → run.lock. The
@@ -242,7 +248,7 @@ func (d *Daemon) claim(ctx context.Context, project, runID string) (*execution, 
 		return nil, err
 	}
 	defer l.Release()
-	queued := d.reconcileProject(ctx, project, false)
+	_, queued, _ := d.reconcileProject(ctx, project, false)
 	i := slices.IndexFunc(queued, func(r *run) bool { return r.id == runID })
 	if i < 0 {
 		return nil, nil
@@ -332,4 +338,11 @@ func (d *Daemon) report(key string, err error) {
 		d.problems[key] = msg
 		fmt.Fprintf(d.opts.Log, "gm: %s: %s\n", key, msg)
 	}
+}
+
+// logf writes to the daemon log, which notification goroutines share.
+func (d *Daemon) logf(format string, args ...any) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	fmt.Fprintf(d.opts.Log, format, args...)
 }

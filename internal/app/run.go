@@ -48,19 +48,15 @@ func loadRun(st *store.Store, project, runID string) (*run, error) {
 	return &run{st: st, project: project, id: runID, events: events, state: state}, nil
 }
 
-// append writes one event for the run, advances its state, and notifies the
-// operator if the status changed. The caller holds the run's run.lock.
+// append writes one event for the run and advances its state. The caller
+// holds the run's run.lock.
 func (r *run) append(e runstate.Event) error {
 	e.Project, e.TicketID, e.RunID = r.project, r.ticketID(), r.id
 	e, state, err := r.st.AppendEvent(r.project, r.id, e)
 	if err != nil {
 		return runLogError(err)
 	}
-	changed := state.Status != r.state.Status
 	r.events, r.state = append(r.events, e), state
-	if changed {
-		r.notify(e)
-	}
 	return nil
 }
 
