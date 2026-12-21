@@ -122,6 +122,8 @@ a.gm-lineage{color:var(--text-link);font-size:var(--type-body-md-size)}
 .gm-file summary,.gm-review summary{min-height:48px;padding:var(--space-3);cursor:pointer}
 .gm-review summary{font-weight:700}
 .gm-review[open] summary{border-bottom:var(--border-hair)}
+.gm-earlier{margin-top:var(--space-6);border-top:var(--border-heavy)}
+.gm-review .gm-earlier summary{padding:var(--space-3) 0;border-bottom:none}
 
 /* Verdicts and findings. Rules separate them instead of indentation, which
    leaves the text the full width of a phone. */

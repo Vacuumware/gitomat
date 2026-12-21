@@ -18,18 +18,20 @@ import (
 )
 
 var templateFuncs = template.FuncMap{
-	"ticketPath": ticketPath,
-	"runPath":    runPath,
-	"runNumber":  ids.RunNumber,
-	"short":      shortSHA,
-	"utc":        func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
-	"message":    errorMessage,
-	"stylesheet": func() string { return stylesheetPath },
-	"stateBadge": stateBadge,
-	"phaseTitle": func(phase string) string { return phaseTitles[phase] },
-	"actionForm": func(action string) actionForm { return actionForms[action] },
-	"markdown":   markdown.Render,
-	"agentText":  agentText,
+	"ticketPath":   ticketPath,
+	"runPath":      runPath,
+	"runNumber":    ids.RunNumber,
+	"short":        shortSHA,
+	"utc":          func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+	"message":      errorMessage,
+	"stylesheet":   func() string { return stylesheetPath },
+	"stateBadge":   stateBadge,
+	"outcomeClass": func(outcome string) string { return outcomeClasses[outcome] },
+	"phaseTitle":   func(phase string) string { return phaseTitles[phase] },
+	"actionForm":   func(action string) actionForm { return actionForms[action] },
+	"markdown":     markdown.Render,
+	"agentText":    agentText,
+	"trim":         strings.TrimSpace,
 }
 
 func shortSHA(sha string) string { return sha[:min(7, len(sha))] }
@@ -81,6 +83,14 @@ func stateBadge(label string) badge {
 		return b
 	}
 	return badge{Label: label}
+}
+
+// outcomeClasses maps evaluator outcomes to badge modifiers. Any other outcome
+// has the plain grey badge.
+var outcomeClasses = map[string]string{
+	workflow.Pass:  "sb-badge--ok",
+	workflow.Fail:  "sb-badge--attention",
+	workflow.Error: "sb-badge--error",
 }
 
 type actionForm struct {
@@ -335,6 +345,17 @@ func newRunPage(d app.RunDetail, errCode string) *runPage {
 // TicketHandle is the short display form of the ticket's qualified ID.
 func (p *runPage) TicketHandle() string {
 	return ids.Ref{Project: p.Project, ID: p.TicketID}.Handle()
+}
+
+// EarlierRounds counts the distinct rounds with verdicts on earlier commits.
+func (p *runPage) EarlierRounds() int {
+	rounds := map[int]bool{}
+	for _, v := range p.Verdicts {
+		if v.Stale {
+			rounds[v.Round] = true
+		}
+	}
+	return len(rounds)
 }
 
 func (p *runPage) setDiff(diff app.RunDiffResult) {

@@ -312,12 +312,16 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 		reviews = append(reviews, collapse(fmt.Sprintf("%s %s Round %d %s", r.Step, r.Verdict, r.Round, r.Summary)))
 	}
 	var findings []string
+	var current, earlier []app.EvaluatorVerdict
 	for _, v := range d.Verdicts {
-		row := v.Evaluator + " " + v.Outcome
 		if v.Stale {
-			row += " stale"
+			earlier = append(earlier, v)
+		} else {
+			current = append(current, v)
 		}
-		reviews = append(reviews, collapse(fmt.Sprintf("%s Step %s · round %d %s", row, v.Step, v.Round, v.Summary)))
+	}
+	for _, v := range slices.Concat(current, earlier) {
+		reviews = append(reviews, collapse(fmt.Sprintf("%s %s Step %s · round %d %s", v.Evaluator, v.Outcome, v.Step, v.Round, v.Summary)))
 		for _, finding := range v.Findings {
 			row := finding.Severity + " " + finding.File
 			if finding.Line > 0 {
@@ -326,7 +330,7 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 			findings = append(findings, collapse(row+" "+finding.Message))
 		}
 	}
-	review := regexp.MustCompile(`(?s)<details class="sb-card gm-review"( open)?>\s*<summary>(.*?)</summary>(.*?)</details>`).FindStringSubmatch(body)
+	review := regexp.MustCompile(`(?s)<details class="sb-card gm-review"( open)?>\s*<summary>(.*?)</summary>(.*?)</details>\s*<section`).FindStringSubmatch(body)
 	if review == nil {
 		f.t.Fatalf("%s: no review block in\n%s", runID, body)
 	}

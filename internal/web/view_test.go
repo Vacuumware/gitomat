@@ -136,6 +136,95 @@ func TestOnlyAgentTextIsRendered(t *testing.T) {
 	}
 }
 
+// reviewBlock renders the run page of d and returns its Review block.
+func reviewBlock(t *testing.T, d app.RunDetail) string {
+	t.Helper()
+	var page strings.Builder
+	if err := templates.ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(page.String(), "<script") {
+		t.Error("page has a script")
+	}
+	_, block, found := strings.Cut(page.String(), `<details class="sb-card gm-review"`)
+	block, _, closed := strings.Cut(block, `<section`)
+	if !found || !closed {
+		t.Fatalf("no review block in\n%s", page.String())
+	}
+	return block
+}
+
+func TestReviewShowsCurrentResultsFirst(t *testing.T) {
+	old := []verdict.Finding{{Severity: "major", Message: "old finding"}}
+	block := reviewBlock(t, app.RunDetail{Verdicts: []app.EvaluatorVerdict{
+		{Evaluator: "old-a", Round: 1, Outcome: workflow.Fail, Stale: true, Findings: old},
+		{Evaluator: "old-b", Round: 1, Outcome: workflow.Pass, Stale: true},
+		{Evaluator: "old-c", Round: 2, Outcome: workflow.Error, Stale: true},
+		{Evaluator: "new-a", Round: 3, Outcome: workflow.Pass},
+		{Evaluator: "new-b", Round: 3, Outcome: workflow.Fail, Findings: []verdict.Finding{{Severity: "major", Message: "new finding"}}},
+		{Evaluator: "new-c", Round: 3, Outcome: workflow.Error},
+		{Evaluator: "new-d", Round: 3, Outcome: "other"},
+	}})
+	rest := block
+	for _, part := range []string{
+		`new-a <span class="sb-badge sb-badge--ok">pass</span>`,
+		`new-b <span class="sb-badge sb-badge--attention">fail</span>`, "new finding",
+		`new-c <span class="sb-badge sb-badge--error">error</span>`,
+		`new-d <span class="sb-badge">other</span>`,
+		`<details class="gm-earlier">`, "<summary>Earlier rounds (2)</summary>",
+		`old-a <span class="sb-badge">fail</span>`, "old finding",
+		`old-b <span class="sb-badge">pass</span>`,
+		`old-c <span class="sb-badge">error</span>`,
+		"</details>", "</details>",
+	} {
+		_, after, ok := strings.Cut(rest, part)
+		if !ok {
+			t.Fatalf("%q is missing or out of order in\n%s", part, block)
+		}
+		rest = after
+	}
+	if strings.Contains(block, "stale") {
+		t.Errorf("review block has a stale marker:\n%s", block)
+	}
+}
+
+func TestReviewWithoutEarlierRounds(t *testing.T) {
+	block := reviewBlock(t, app.RunDetail{Verdicts: []app.EvaluatorVerdict{{Evaluator: "test", Outcome: workflow.Pass}}})
+	if strings.Contains(block, "gm-earlier") {
+		t.Errorf("review block has earlier rounds:\n%s", block)
+	}
+}
+
+func TestBlankSummaryIsOmitted(t *testing.T) {
+	for _, summary := range []string{"", " \n\t"} {
+		block := reviewBlock(t, app.RunDetail{
+			Verdicts: []app.EvaluatorVerdict{
+				{Evaluator: "command", Outcome: workflow.Pass, Summary: summary},
+				{Evaluator: "agent", Runner: "claude", Outcome: workflow.Pass, Summary: summary},
+				{Evaluator: "earlier", Outcome: workflow.Pass, Summary: summary, Stale: true},
+			},
+			Reviews: []app.Review{{Verdict: "pass", Summary: summary}},
+		})
+		for _, element := range []string{`class="gm-text"`, `class="gm-md"`} {
+			if strings.Contains(block, element) {
+				t.Errorf("summary %q renders %s in\n%s", summary, element, block)
+			}
+		}
+	}
+}
+
+func TestLegacyReviewBadges(t *testing.T) {
+	for outcome, want := range map[string]string{
+		"pass": `<span class="sb-badge sb-badge--ok">pass</span>`,
+		"fail": `<span class="sb-badge sb-badge--attention">fail</span>`,
+	} {
+		block := reviewBlock(t, app.RunDetail{Reviews: []app.Review{{Verdict: outcome}}})
+		if !strings.Contains(block, want) {
+			t.Errorf("review block lacks %s in\n%s", want, block)
+		}
+	}
+}
+
 // TestStateBadges checks the words and colours of the pages, and that the
 // labels shared with the CLI keep theirs.
 func TestStateBadges(t *testing.T) {

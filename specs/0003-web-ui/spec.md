@@ -144,7 +144,7 @@ No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket li
 1. **Header**: ticket title, ticket handle as a link to the ticket page, run handle, state badge, and lineage or forward link.
 2. **Notices**: error, stale, and update conflict (see below). A `rejected` run still leads calmly with its evaluator and finding counts.
 3. **Facts**, including the raw reason code. The message of a failed run is in its notice instead.
-4. **Review**: verdicts with their findings and `stale` markers, in a `<details>` element. Its summary line counts the findings on the current commit, for example `Review · 2 findings`. It is open for a `rejected` run and collapsed for every other. Each verdict is headed by its evaluator and outcome. Lines and space separate verdicts and findings; findings are not indented, so their text has the full width of a phone.
+4. **Review**: verdicts with their findings, in a `<details>` element. Its summary line counts the findings on the current commit, for example `Review · 2 findings`. It is open for a `rejected` run and collapsed for every other. Verdicts on the current commit come first. Each is headed by its evaluator and outcome, with a green badge for `pass`, amber for `fail`, red for `error`, and plain grey for any other outcome. Verdicts on earlier commits follow in one collapsed `Earlier rounds (N)` `<details>` element, where N counts their distinct round numbers; it is left out if there are none. Their outcome badges are plain grey, and there are no `stale` markers. A blank evaluator summary is omitted. Lines and space separate verdicts and findings; findings are not indented, so their text has the full width of a phone.
 5. **Checks**.
 6. **Diff**. Each file that can be previewed (§6) has a **Preview** link.
 7. **Artifacts**, if any.
@@ -240,7 +240,7 @@ All tests use temporary state directories, local repositories, and fake runners,
 - **Run page**: section order with actions last and no jump link, ticket link in the header, and no frozen ticket, decision trace, or worktree path, even if the recorded message contains one.
 - **Notices**: failure text by reason and offered actions, and stale text with and without Update.
 - **State badges**: web label and colour of every state, and unchanged shared labels.
-- **Review block**: open for `rejected` and closed otherwise, with the finding count in its summary.
+- **Review block**: open for `rejected` and closed otherwise, with the finding count in its summary; current results first with coloured outcome badges, earlier rounds collapsed with plain badges and no `stale` marker, and blank summaries omitted.
 - **Page loads**: immutable stylesheet at its hashed address, redirect from `/static/style.css`, 404 for an old hash; gzip only when accepted, with the same content and security headers as the plain response, and never for images or `diff.patch`.
 - **Markdown safety**: raw HTML and `<script>`; `javascript:`, `data:`, relative, mixed-case, and entity-encoded link targets; autolinks; images; aligned tables without inline styles; text over the size limit; command output left unrendered.
 - **Preview**: added and changed `.md` files; 404 for unchanged, deleted, non-Markdown, symlinked, and `../` paths.

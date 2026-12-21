@@ -40,25 +40,17 @@
 <details class="sb-card gm-review"{{if eq .State "rejected"}} open{{end}}>
 <summary>Review · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</summary>
 <div class="sb-card__body">
-{{range .Verdicts}}{{$agent := agentText .}}
-<div class="gm-verdict">
-<div class="gm-result">
-<h3 class="gm-verdict__title">{{.Evaluator}} <span class="sb-badge">{{.Outcome}}</span>{{if .Stale}} <span class="sb-badge sb-badge--attention">stale</span>{{end}}</h3>
-<p class="gm-note">Step {{.Step}} · round {{.Round}}</p>
-{{if $agent}}<div class="gm-md">{{markdown .Summary}}</div>{{else}}<p class="gm-text">{{.Summary}}</p>{{end}}
-</div>
-{{range .Findings}}<div class="gm-finding">
-{{template "finding-head" .}}
-{{if $agent}}<div class="gm-md">{{markdown .Message}}</div>{{else}}<p class="gm-text">{{.Message}}</p>{{end}}
-</div>
-{{end}}</div>
-{{end}}
+{{range .Verdicts}}{{if not .Stale}}{{template "verdict" .}}{{end}}{{end}}
+{{with .EarlierRounds}}<details class="gm-earlier">
+<summary>Earlier rounds ({{.}})</summary>
+{{range $.Verdicts}}{{if .Stale}}{{template "verdict" .}}{{end}}{{end}}
+</details>{{end}}
 {{range .Reviews}}
 <div class="gm-verdict">
 <div class="gm-result">
-<h3 class="gm-verdict__title">{{.Step}} <span class="sb-badge {{if eq .Verdict "pass"}}sb-badge--ok{{else}}sb-badge--error{{end}}">{{.Verdict}}</span></h3>
+<h3 class="gm-verdict__title">{{.Step}} <span class="sb-badge{{with outcomeClass .Verdict}} {{.}}{{end}}">{{.Verdict}}</span></h3>
 <p class="gm-note">Round {{.Round}}</p>
-<div class="gm-md">{{markdown .Summary}}</div>
+{{if trim .Summary}}<div class="gm-md">{{markdown .Summary}}</div>{{end}}
 </div>
 </div>
 {{end}}
@@ -121,4 +113,17 @@
 </section>
 {{end}}
 {{template "foot"}}
+{{define "verdict"}}{{$agent := agentText .}}
+<div class="gm-verdict">
+<div class="gm-result">
+<h3 class="gm-verdict__title">{{.Evaluator}} <span class="sb-badge{{if not .Stale}}{{with outcomeClass .Outcome}} {{.}}{{end}}{{end}}">{{.Outcome}}</span></h3>
+<p class="gm-note">Step {{.Step}} · round {{.Round}}</p>
+{{if trim .Summary}}{{if $agent}}<div class="gm-md">{{markdown .Summary}}</div>{{else}}<p class="gm-text">{{.Summary}}</p>{{end}}{{end}}
+</div>
+{{range .Findings}}<div class="gm-finding">
+{{template "finding-head" .}}
+{{if $agent}}<div class="gm-md">{{markdown .Message}}</div>{{else}}<p class="gm-text">{{.Message}}</p>{{end}}
+</div>
+{{end}}</div>
+{{end}}
 {{define "finding-head"}}<p class="gm-finding__head"><span class="sb-tag">{{.Severity}}</span>{{if .File}} <span class="sb-mono">{{.File}}{{if .Line}}:{{.Line}}{{end}}</span>{{end}}</p>{{end}}
