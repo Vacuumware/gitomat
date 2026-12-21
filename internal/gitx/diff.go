@@ -51,13 +51,71 @@ func DiffChanges(ctx context.Context, repo, base, head string) ([]Change, error)
 	return changes, nil
 }
 
-// FilePatch is the unified diff of one changed file.
+// FilePatch is the unified diff of one changed file. Added and Deleted count
+// its changed lines and are zero for a binary file.
 type FilePatch struct {
-	Path  string `json:"path"`
-	Patch string `json:"patch"`
+	Path    string `json:"path"`
+	Added   int    `json:"added"`
+	Deleted int    `json:"deleted"`
+	Patch   string `json:"patch"`
 }
 
 const patchHeader = "diff --git "
+
+// LineKind classifies a line of a unified diff.
+type LineKind string
+
+const (
+	LineMeta    LineKind = "meta"
+	LineHunk    LineKind = "hunk"
+	LineContext LineKind = "ctx"
+	LineAdded   LineKind = "add"
+	LineDeleted LineKind = "del"
+)
+
+// PatchLine is one line of a unified diff, including its line terminator.
+type PatchLine struct {
+	Kind LineKind
+	Text string
+}
+
+// Lines splits the patch into classified lines. File headers such as
+// "--- a/x" look like changes, so only lines inside a hunk count as such.
+func (p FilePatch) Lines() []PatchLine {
+	var lines []PatchLine
+	inHunk := false
+	for text := range strings.Lines(p.Patch) {
+		kind := LineMeta
+		switch {
+		case strings.HasPrefix(text, patchHeader):
+			inHunk = false
+		case strings.HasPrefix(text, "@@ "):
+			kind, inHunk = LineHunk, true
+		case !inHunk || text[0] == '\\':
+		case text[0] == '+':
+			kind = LineAdded
+		case text[0] == '-':
+			kind = LineDeleted
+		default:
+			kind = LineContext
+		}
+		lines = append(lines, PatchLine{Kind: kind, Text: text})
+	}
+	return lines
+}
+
+func newFilePatch(path, patch string) FilePatch {
+	p := FilePatch{Path: path, Patch: patch}
+	for _, l := range p.Lines() {
+		switch l.Kind {
+		case LineAdded:
+			p.Added++
+		case LineDeleted:
+			p.Deleted++
+		}
+	}
+	return p
+}
 
 // DiffFiles returns the diff between commits base and head split by file.
 // Paths come from the raw diff, which lists files in the same order, because
@@ -82,7 +140,7 @@ func DiffFiles(ctx context.Context, repo, base, head string) ([]FilePatch, error
 		if len(patches) < n {
 			return nil, fmt.Errorf("git diff has no patch for %s", c.Path)
 		}
-		files = append(files, FilePatch{Path: c.Path, Patch: strings.Join(patches[:n], "")})
+		files = append(files, newFilePatch(c.Path, strings.Join(patches[:n], "")))
 		patches = patches[n:]
 	}
 	if len(patches) > 0 {

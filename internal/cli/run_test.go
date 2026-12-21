@@ -182,6 +182,9 @@ func TestUpRunsTicketToGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET / = %d", resp.StatusCode)
+	}
 	if r := h.run("up", "--listen", "127.0.0.1:0", "--json"); r.code != 1 || r.errorCode(t) != app.CodeDaemonRunning {
 		t.Fatalf("second gm up: exit %d %s", r.code, r.stdout)
 	}
@@ -190,6 +193,43 @@ func TestUpRunsTicketToGate(t *testing.T) {
 	if code, rest := stop(); code != 0 || rest != "" {
 		t.Fatalf("exit %d, extra stdout %q", code, rest)
 	}
+}
+
+func TestUpServesWebpage(t *testing.T) {
+	h := newRunHarness(t)
+	h.env["GM_ALLOWED_ORIGIN"] = "https://gitomat.example"
+	ready, stop := h.startUp("echo feature > feature.txt", passingReview)
+	defer stop()
+	h.run("run", "new", "demo/ticket-001")
+	head, _ := h.waitRun("ticket-001-run-001", "waiting_gate")["head_sha"].(string)
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	const runPath = "/projects/demo/runs/ticket-001-run-001"
+	approve := func(origin string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, "http://"+ready.Listen+runPath+"/approve", strings.NewReader("sha="+head))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", origin)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode, resp.Header.Get("Location")
+	}
+	if code, _ := approve("https://evil.example"); code != http.StatusForbidden {
+		t.Errorf("foreign origin: status %d", code)
+	}
+	// The second approval repeats the first and succeeds as idempotent.
+	for _, origin := range []string{"https://gitomat.example", "http://" + ready.Listen} {
+		if code, loc := approve(origin); code != http.StatusSeeOther || loc != runPath {
+			t.Errorf("origin %s: status %d, redirect %q", origin, code, loc)
+		}
+	}
+	h.waitRun("ticket-001-run-001", "merged")
 }
 
 // TestAssistantLoop is the CLI loop of intent success criterion 2.

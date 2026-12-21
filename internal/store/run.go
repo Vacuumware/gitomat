@@ -15,6 +15,8 @@ import (
 // ErrRunExists is returned by CreateRunDir when the run ID is already taken.
 var ErrRunExists = errors.New("run directory already exists")
 
+const artifactsName = "artifacts"
+
 func (s *Store) EventsPath(project, runID string) string {
 	return filepath.Join(s.RunDir(project, runID), "events.jsonl")
 }
@@ -28,7 +30,42 @@ func (s *Store) StepsDir(project, runID string) string {
 	return filepath.Join(s.RunDir(project, runID), "steps")
 }
 func (s *Store) ArtifactsDir(project, runID string) string {
-	return filepath.Join(s.RunDir(project, runID), "artifacts")
+	return filepath.Join(s.RunDir(project, runID), artifactsName)
+}
+
+// OpenArtifacts opens the run's artifacts directory for access confined to it.
+// Agents can write there, so they may have replaced the directory itself with
+// a symlink; anything but a real directory yields an error matching
+// os.ErrNotExist.
+func (s *Store) OpenArtifacts(project, runID string) (*os.Root, error) {
+	run, err := os.OpenRoot(s.RunDir(project, runID))
+	if err != nil {
+		return nil, err
+	}
+	defer run.Close()
+	entry, err := run.Lstat(artifactsName)
+	if err != nil {
+		return nil, err
+	}
+	notDir := &os.PathError{Op: "open", Path: s.ArtifactsDir(project, runID), Err: os.ErrNotExist}
+	if !entry.IsDir() {
+		return nil, notDir
+	}
+	dir, err := run.OpenRoot(artifactsName)
+	if err != nil {
+		return nil, err
+	}
+	// OpenRoot follows symlinks inside the run directory, so a directory
+	// swapped after Lstat is only detectable by comparing what was opened.
+	opened, err := dir.Stat(".")
+	if err == nil && !os.SameFile(entry, opened) {
+		err = notDir
+	}
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	return dir, nil
 }
 
 // WorktreePath is where the run's detached-HEAD worktree of the registered

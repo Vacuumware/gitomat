@@ -1,0 +1,19 @@
+{{define "head"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.}} · Gitomat</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="sb-navbar"><a class="sb-navbar__brand gm-brand" href="/">Gitomat</a></header>
+<main class="gm-main">
+{{end}}
+
+{{define "foot"}}</main>
+</body>
+</html>
+{{end}}
+
+{{define "state"}}<span class="sb-badge {{badge .}}">{{.}}</span>{{end}}

@@ -1,0 +1,14 @@
+{{template "head" .TicketID}}
+<h1 class="sb-headline-md">{{.Title}}</h1>
+<p class="sb-mono">{{.Project}}/{{.TicketID}}{{if .Deleted}} <span class="sb-badge">deleted</span>{{end}}</p>
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">Ticket</h2></div>
+<div class="sb-card__body">
+<dl class="gm-facts">
+<dt>Workflow</dt><dd>{{.Workflow}}</dd>
+<dt>Created</dt><dd>{{utc .CreatedAt}} by {{.CreatedBy}}</dd>
+</dl>
+{{if .Body}}<div class="gm-text">{{.Body}}</div>{{else}}<p>No description.</p>{{end}}
+</div>
+</section>
+{{template "foot"}}

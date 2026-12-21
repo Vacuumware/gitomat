@@ -14,6 +14,7 @@ import (
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/runner"
 	"github.com/vacuumware/gitomat/internal/store"
+	"github.com/vacuumware/gitomat/internal/web"
 )
 
 // upResult is the readiness payload of `gm up`.
@@ -30,7 +31,7 @@ func runUp(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	addr, err := listenAddress(inv, st)
+	settings, err := upSettings(inv, st)
 	if err != nil {
 		return output{}, err
 	}
@@ -43,13 +44,19 @@ func runUp(inv *invocation) (output, error) {
 	}
 	defer d.Close()
 
-	ln, err := net.Listen("tcp", addr)
+	ln, err := net.Listen("tcp", settings.Listen)
 	if err != nil {
-		return output{}, app.Errorf(app.CodeIO, "listen on %s: %v", addr, err)
+		return output{}, app.Errorf(app.CodeIO, "listen on %s: %v", settings.Listen, err)
 	}
-	// The listener serves no pages: every path is a 404.
 	srv := &http.Server{
-		Handler:           http.NotFoundHandler(),
+		Handler: web.Handler(st, inv.getenv, web.Options{
+			// The bound address differs from the configured one for port 0 and
+			// for "localhost"; a browser may use either.
+			Listen:        []string{settings.Listen, ln.Addr().String()},
+			AllowedOrigin: settings.AllowedOrigin,
+			Wake:          d.Wake,
+			Log:           inv.stderr,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -77,14 +84,21 @@ func runUp(inv *invocation) (output, error) {
 	return out, nil
 }
 
-// listenAddress returns --listen, else GM_LISTEN, else config.listen.
-func listenAddress(inv *invocation, st *store.Store) (string, error) {
-	if addr, ok := inv.args.value("listen"); ok {
+// upSettings returns the effective settings. The listen address is --listen,
+// else GM_LISTEN, else config.listen.
+func upSettings(inv *invocation, st *store.Store) (store.Settings, error) {
+	addr, override := inv.args.value("listen")
+	if override {
 		if err := store.ValidateListen(addr); err != nil {
-			return "", app.Errorf(app.CodeValidation, "--listen: %v", err)
+			return store.Settings{}, app.Errorf(app.CodeValidation, "--listen: %v", err)
 		}
-		return addr, nil
 	}
 	_, settings, err := app.LoadSettings(st, inv.getenv)
-	return settings.Listen, err
+	if err != nil {
+		return store.Settings{}, err
+	}
+	if override {
+		settings.Listen = addr
+	}
+	return settings, nil
 }

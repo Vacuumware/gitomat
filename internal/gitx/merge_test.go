@@ -81,8 +81,12 @@ func TestDiffFiles(t *testing.T) {
 	want := map[string]string{
 		"VISION.md": "+README.md", "bin.dat": "Binary files", "docs/guide.md": "-guide", "é.txt": "+diff --git a/fake b/fake",
 	}
+	counts := map[string][2]int{"VISION.md": {1, 1}, "docs/guide.md": {0, 1}, "é.txt": {1, 0}}
 	var joined string
 	for _, f := range files {
+		if got := [2]int{f.Added, f.Deleted}; got != counts[f.Path] {
+			t.Errorf("%s: added and deleted = %v, want %v", f.Path, got, counts[f.Path])
+		}
 		if want[f.Path] == "" || !strings.HasPrefix(f.Patch, "diff --git ") || !strings.Contains(f.Patch, want[f.Path]) {
 			t.Errorf("%s: %q", f.Path, f.Patch)
 		}
@@ -97,5 +101,29 @@ func TestDiffFiles(t *testing.T) {
 	}
 	if files, err := gitx.DiffFiles(context.Background(), repo, base, base); err != nil || files == nil || len(files) != 0 {
 		t.Errorf("empty diff = %v, %v", files, err)
+	}
+}
+
+func TestPatchLinesTellsHeadersFromContent(t *testing.T) {
+	repo, _ := protectedRepo(t)
+	gittest.WriteFile(t, repo, "q.sql", "-- old\nkeep\n")
+	base := commitAll(t, repo)
+	gittest.WriteFile(t, repo, "q.sql", "++ new\nkeep")
+	head := commitAll(t, repo)
+	files, err := gitx.DiffFiles(context.Background(), repo, base, head)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files = %+v, %v", files, err)
+	}
+	var got []string
+	for _, l := range files[0].Lines() {
+		if l.Kind != gitx.LineMeta && l.Kind != gitx.LineHunk {
+			got = append(got, string(l.Kind)+" "+l.Text)
+		}
+	}
+	if want := []string{"del --- old\n", "del -keep\n", "add +++ new\n", "add +keep\n"}; !slices.Equal(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
+	if files[0].Added != 2 || files[0].Deleted != 2 {
+		t.Fatalf("added %d, deleted %d", files[0].Added, files[0].Deleted)
 	}
 }

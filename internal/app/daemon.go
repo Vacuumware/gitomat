@@ -132,6 +132,14 @@ func (d *Daemon) Run(ctx context.Context) {
 	}
 }
 
+// Wake makes Run poll the state directory now instead of at the next tick.
+func (d *Daemon) Wake() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
 // schedule reconciles every project and claims queued runs in FIFO order
 // while step slots are free. A claimed run starts out holding its slot.
 func (d *Daemon) schedule(ctx context.Context, wg *sync.WaitGroup) {
@@ -158,10 +166,7 @@ func (d *Daemon) schedule(ctx context.Context, wg *sync.WaitGroup) {
 			defer wg.Done()
 			e.execute(ctx)
 			d.setActive(r, false)
-			select {
-			case d.wake <- struct{}{}:
-			default:
-			}
+			d.Wake()
 		}()
 	}
 }

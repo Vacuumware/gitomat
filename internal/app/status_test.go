@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -166,6 +167,13 @@ func TestRunStatusDiffAndLog(t *testing.T) {
 	if !slices.Equal(d.Artifacts, []string{"shot.png"}) || d.UpdateConflict != nil || !d.WorktreePresent || d.HeadSHA != r.state.CandidateSHA {
 		t.Fatalf("detail = %+v", d)
 	}
+	if d.Title != "Add feature" || d.Body != "The ticket body." || d.WorktreeCleanup != "" ||
+		!slices.Equal(d.Reviews, []Review{{Step: "review", Round: 2, Verdict: "pass", Summary: "Good."}}) {
+		t.Fatalf("detail = %+v", d)
+	}
+	if want := []Check{{Name: "test", Round: 2, Passed: true}, {Name: GuardsCheck, Passed: true}}; !reflect.DeepEqual(d.Checks, want) {
+		t.Fatalf("checks = %+v, want %+v", d.Checks, want)
+	}
 	diff, err := RunDiff(context.Background(), f.st, f.getenv, "demo/"+testRun)
 	if err != nil || len(diff.Files) != 2 || diff.Files[0].Path != "a.txt" || !strings.Contains(diff.Files[1].Patch, "+++ b/b.txt") {
 		t.Fatalf("diff = %+v, %v", diff, err)
@@ -173,5 +181,74 @@ func TestRunStatusDiffAndLog(t *testing.T) {
 	log, err := RunLog(f.st, "demo/"+testRun)
 	if err != nil || len(log.Events) != len(r.events) || log.Events[0].Event != runstate.RunQueued {
 		t.Fatalf("log = %+v, %v", log, err)
+	}
+}
+
+func TestRunStatusOfFailedChecks(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, workflowWithCmd(`["false"]`))
+	r := f.execute(fakes(writes(t, "a.txt", "content\n"), say(passVerdict)))
+	wantFailed(t, r, runstate.RoundsExhausted)
+	d := f.runStatus(testRun)
+	i := slices.IndexFunc(d.Checks, func(c Check) bool { return c.Name == "test" })
+	if i < 0 || d.Checks[i].Passed || d.Checks[i].Round != 2 || d.Checks[i].Reason != runstate.CheckFailed ||
+		d.Checks[i].Message != "step test exited with status 1" {
+		t.Fatalf("checks = %+v", d.Checks)
+	}
+	if len(d.Actions) != 0 || d.WorktreeCleanup != "git -C "+f.repo+" worktree remove --force "+d.WorktreePath {
+		t.Fatalf("detail = %+v", d)
+	}
+}
+
+func TestRunStatusListsProtectedPaths(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	r := f.execute(fakes(writes(t, ".gitomat/evil.md", "x\n"), say(passVerdict)))
+	wantFailed(t, r, runstate.ProtectedPath)
+	checks := f.runStatus(testRun).Checks
+	if len(checks) != 1 || checks[0].Name != GuardsCheck || checks[0].Passed || checks[0].Reason != runstate.ProtectedPath ||
+		!slices.Equal(checks[0].Paths, []string{".gitomat/evil.md"}) {
+		t.Fatalf("checks = %+v", checks)
+	}
+}
+
+func TestRunStatusActions(t *testing.T) {
+	t.Parallel()
+	f, _ := waitingFixture(t)
+	want := func(runID string, opts ...ActionOption) {
+		t.Helper()
+		if got := f.runStatus(runID).Actions; !slices.Equal(got, opts) {
+			t.Fatalf("actions of %s = %+v, want %+v", runID, got, opts)
+		}
+	}
+	want(testRun, ActionOption{Action: "approve"}, ActionOption{Action: "revise"},
+		ActionOption{Action: "update", Blocked: CodeNotStale}, ActionOption{Action: "stop"})
+
+	f.commitOnMain("x.txt", "x\n")
+	want(testRun, ActionOption{Action: "approve", Blocked: CodeStaleBranch}, ActionOption{Action: "revise"},
+		ActionOption{Action: "update"}, ActionOption{Action: "stop"})
+
+	f.commitOnMain(".gitomat/workflows/default.md", workflowWithCmd(`["false"]`))
+	want(testRun, ActionOption{Action: "approve", Blocked: CodeStaleBranch}, ActionOption{Action: "revise"},
+		ActionOption{Action: "update", Blocked: CodeWorkflowChanged}, ActionOption{Action: "stop"})
+
+	queued := f.runNew(f.newTicket("Queued"))
+	want(queued, ActionOption{Action: "stop"})
+	if _, err := f.stop(queued); err != nil {
+		t.Fatal(err)
+	}
+	want(queued)
+}
+
+func TestShellQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"/home/me/repo-1.x": "/home/me/repo-1.x",
+		"/my repo":          "'/my repo'",
+		"/it's;$x":          `'/it'\''s;$x'`,
+		"":                  "''",
+	} {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
+		}
 	}
 }

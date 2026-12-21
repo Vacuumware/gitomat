@@ -1,0 +1,270 @@
+// Package web serves the phone webpage (spec §7): server-rendered HTML without
+// JavaScript over the same app functions the CLI uses.
+package web
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"errors"
+	"html/template"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/vacuumware/gitomat/internal/app"
+	"github.com/vacuumware/gitomat/internal/gate"
+	"github.com/vacuumware/gitomat/internal/ids"
+	"github.com/vacuumware/gitomat/internal/store"
+)
+
+const (
+	actor       = "web"
+	maxPostBody = 1 << 20
+	shaLength   = 40
+
+	contentSecurityPolicy = "default-src 'none'; img-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'"
+)
+
+var (
+	//go:embed s-bahn.css
+	sbahnCSS []byte
+	//go:embed gm.css
+	gmCSS []byte
+	//go:embed templates/*.html
+	templateFS embed.FS
+
+	stylesheet = bytes.Join([][]byte{sbahnCSS, gmCSS}, []byte("\n"))
+	templates  = template.Must(template.New("").Funcs(templateFuncs).ParseFS(templateFS, "templates/*.html"))
+)
+
+// Options configures Handler. Listen holds the host:port addresses the server
+// is reached at and AllowedOrigin the optional public origin; POST requests
+// from any other origin are refused. Wake, if set, is called after an action
+// so the daemon notices it at once. Log receives errors whose details the page
+// does not show.
+type Options struct {
+	Listen        []string
+	AllowedOrigin string
+	Wake          func()
+	Log           io.Writer
+}
+
+type server struct {
+	st      *store.Store
+	getenv  func(string) string
+	origins map[string]bool
+	wake    func()
+	log     *log.Logger
+}
+
+// Handler returns the webpage of the state directory st.
+func Handler(st *store.Store, getenv func(string) string, opts Options) http.Handler {
+	s := &server{st: st, getenv: getenv, origins: map[string]bool{}, wake: opts.Wake}
+	for _, addr := range opts.Listen {
+		s.origins[originOf("http://"+addr)] = true
+	}
+	s.origins[originOf(opts.AllowedOrigin)] = true
+	delete(s.origins, "")
+	if s.wake == nil {
+		s.wake = func() {}
+	}
+	if opts.Log == nil {
+		opts.Log = io.Discard
+	}
+	s.log = log.New(opts.Log, "gm: web: ", 0)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.dashboard)
+	mux.HandleFunc("GET /static/style.css", serveStylesheet)
+	mux.HandleFunc("GET /projects/{project}/runs/{run}", s.withRun(s.runPage))
+	mux.HandleFunc("GET /projects/{project}/runs/{run}/diff.patch", s.withRun(s.diffPatch))
+	mux.HandleFunc("GET /projects/{project}/runs/{run}/artifacts/{file}", s.withRun(s.artifact))
+	mux.HandleFunc("GET /projects/{project}/tickets/{ticket}", s.ticketPage)
+	for name, act := range map[string]actionFunc{
+		gate.Approve: s.approve, gate.Revise: s.revise, gate.Update: s.update, gate.Stop: s.stop,
+	} {
+		mux.HandleFunc("POST /projects/{project}/runs/{run}/"+name, s.withRun(s.action(act)))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func serveStylesheet(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Write(stylesheet)
+}
+
+// withRun validates the project and run IDs of the route.
+func (s *server) withRun(next func(http.ResponseWriter, *http.Request, ids.Ref)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ref := ids.Ref{Project: r.PathValue("project"), ID: r.PathValue("run")}
+		if !ids.ValidProject(ref.Project) || !ids.ValidRun(ref.ID) {
+			http.Error(w, "invalid project or run ID", http.StatusBadRequest)
+			return
+		}
+		next(w, r, ref)
+	}
+}
+
+func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
+	res, err := app.Status(r.Context(), s.st, s.getenv, "", true)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.render(w, http.StatusOK, "dashboard.html", newDashboard(res))
+}
+
+func (s *server) runPage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
+	detail, err := app.RunStatus(r.Context(), s.st, s.getenv, ref.String())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	page := newRunPage(detail, r.URL.Query().Get("err"))
+	// The rest of the page stays useful when the repo can no longer be diffed.
+	if diff, err := app.RunDiff(r.Context(), s.st, s.getenv, ref.String()); err != nil {
+		s.log.Printf("diff %s: %v", ref, err)
+	} else {
+		page.setDiff(diff)
+	}
+	s.render(w, http.StatusOK, "run.html", page)
+}
+
+func (s *server) diffPatch(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
+	res, err := app.RunDiff(r.Context(), s.st, s.getenv, ref.String())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	for _, f := range res.Files {
+		io.WriteString(w, f.Patch)
+	}
+}
+
+func (s *server) ticketPage(w http.ResponseWriter, r *http.Request) {
+	ref := ids.Ref{Project: r.PathValue("project"), ID: r.PathValue("ticket")}
+	if !ids.ValidProject(ref.Project) || !ids.ValidTicket(ref.ID) {
+		http.Error(w, "invalid project or ticket ID", http.StatusBadRequest)
+		return
+	}
+	t, err := app.TicketShow(s.st, ref.String())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.render(w, http.StatusOK, "ticket.html", t)
+}
+
+// actionFunc performs an operator action and returns the ID of the run to
+// show next.
+type actionFunc func(ctx context.Context, req app.ActionRequest, runID string) (string, error)
+
+func (s *server) approve(ctx context.Context, req app.ActionRequest, runID string) (string, error) {
+	_, err := app.RunApprove(ctx, s.st, s.getenv, req)
+	return runID, err
+}
+
+func (s *server) revise(ctx context.Context, req app.ActionRequest, _ string) (string, error) {
+	res, err := app.RunRevise(ctx, s.st, s.getenv, req)
+	return res.RunID, err
+}
+
+func (s *server) update(ctx context.Context, req app.ActionRequest, _ string) (string, error) {
+	res, err := app.RunUpdate(ctx, s.st, s.getenv, req)
+	return res.RunID, err
+}
+
+func (s *server) stop(ctx context.Context, req app.ActionRequest, runID string) (string, error) {
+	_, err := app.RunStop(ctx, s.st, s.getenv, req.Run, req.Actor)
+	return runID, err
+}
+
+// action wraps an operator action in the POST checks and the redirect to the
+// resulting run page.
+func (s *server) action(act actionFunc) func(http.ResponseWriter, *http.Request, ids.Ref) {
+	return func(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
+		if !s.sameOrigin(r) || !isForm(r) {
+			http.Error(w, "cross-site or non-form request refused; behind a proxy, set allowed_origin to the public URL", http.StatusForbidden)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxPostBody)
+		if err := r.ParseForm(); err != nil {
+			status := http.StatusBadRequest
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
+		req := app.ActionRequest{
+			Run: ref.String(), SHA: r.PostForm.Get("sha"), Actor: actor,
+			// Browsers submit textarea line breaks as CRLF.
+			Comment: strings.ReplaceAll(r.PostForm.Get("comment"), "\r\n", "\n"),
+		}
+		// The app functions accept the short SHAs an operator types; the forms
+		// always carry the full one.
+		if req.SHA != "" && len(req.SHA) != shaLength {
+			redirectToRun(w, r, ref, app.CodeUsage)
+			return
+		}
+		// A phone that disconnects must not interrupt a landing half-way.
+		next, err := act(context.WithoutCancel(r.Context()), req, ref.ID)
+		s.wake()
+		if err != nil {
+			s.log.Printf("%s: %v", r.URL.Path, err)
+			redirectToRun(w, r, ref, errorCode(err))
+			return
+		}
+		redirectToRun(w, r, ids.Ref{Project: ref.Project, ID: next}, "")
+	}
+}
+
+func redirectToRun(w http.ResponseWriter, r *http.Request, ref ids.Ref, code string) {
+	target := runPath(ref.Project, ref.ID)
+	if code != "" {
+		target += "?err=" + url.QueryEscape(code)
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+// render executes a template completely before writing, so a failure never
+// leaves half a page behind.
+func (s *server) render(w http.ResponseWriter, status int, name string, data any) {
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, name, data); err != nil {
+		s.log.Printf("render %s: %v", name, err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	buf.WriteTo(w)
+}
+
+// fail renders the error page of a read that failed.
+func (s *server) fail(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	if errorCode(err) == app.CodeNotFound {
+		status = http.StatusNotFound
+	} else {
+		s.log.Print(err)
+	}
+	s.render(w, status, "error.html", err.Error())
+}
+
+func errorCode(err error) string {
+	var appErr *app.Error
+	if errors.As(err, &appErr) {
+		return appErr.Code
+	}
+	return app.CodeIO
+}

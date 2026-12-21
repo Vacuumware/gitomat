@@ -26,8 +26,8 @@ type ActionRequest struct {
 	Comment string
 }
 
-// gateAction is an action in progress on a run whose project.lock and
-// run.lock are held.
+// gateAction evaluates and performs actions on a run. Performing one requires
+// the run's project.lock and run.lock.
 type gateAction struct {
 	st      *store.Store
 	getenv  func(string) string
@@ -35,9 +35,10 @@ type gateAction struct {
 	run     *run
 	project store.Project
 	repo    string
-	// branchSHA is the target branch tip the action was checked against. It
-	// is only set for a run that is waiting at its gate.
-	branchSHA string
+	// branchSHA is the target branch tip the action is checked against and
+	// archivedSHA the commit the run's archived ref points to. They are only
+	// set for a run that is waiting at its gate.
+	branchSHA, archivedSHA string
 }
 
 // beginAction locks the run named by req. The caller must call the returned
@@ -61,22 +62,13 @@ func beginAction(ctx context.Context, st *store.Store, getenv func(string) strin
 // check decides whether the action is allowed and reports whether it repeats
 // one that already took effect.
 func (a *gateAction) check(ctx context.Context, action string) (idempotent bool, err error) {
-	req := gate.Request{Action: action, SHA: a.req.SHA, Comment: a.req.Comment}
-	if a.run.state.Status == runstate.WaitingGate {
-		if req.ArchivedSHA, err = gitx.RefSHA(ctx, a.repo, gitx.ArchivedRef(a.run.id)); err != nil {
-			return false, Errorf(CodeIO, "%v", err)
-		}
-		if a.branchSHA, err = branchTip(ctx, a.repo, a.run.project, a.project); err != nil {
-			return false, err
-		}
-		req.BranchSHA = a.branchSHA
-		if action == gate.Update {
-			if req.WorkflowChanged, err = a.workflowChanged(ctx); err != nil {
-				return false, err
-			}
-		}
+	if err := a.loadRefs(ctx); err != nil {
+		return false, err
 	}
-	d := gate.Check(a.run.state, req)
+	d, err := a.decide(ctx, action)
+	if err != nil {
+		return false, err
+	}
 	if d.Code == CodeStaleBranch {
 		return false, staleBranch(a.project.Branch, a.branchSHA)
 	}
@@ -84,6 +76,59 @@ func (a *gateAction) check(ctx context.Context, action string) (idempotent bool,
 		return false, decisionError(d.Code, action, a.run)
 	}
 	return d.Idempotent, nil
+}
+
+// loadRefs reads the refs the gate rules compare a waiting run against.
+func (a *gateAction) loadRefs(ctx context.Context) (err error) {
+	if a.run.state.Status != runstate.WaitingGate {
+		return nil
+	}
+	if a.archivedSHA, err = gitx.RefSHA(ctx, a.repo, gitx.ArchivedRef(a.run.id)); err != nil {
+		return Errorf(CodeIO, "%v", err)
+	}
+	a.branchSHA, err = branchTip(ctx, a.repo, a.run.project, a.project)
+	return err
+}
+
+// decide applies the gate rules. The caller has called loadRefs.
+func (a *gateAction) decide(ctx context.Context, action string) (gate.Decision, error) {
+	req := gate.Request{
+		Action: action, SHA: a.req.SHA, Comment: a.req.Comment,
+		ArchivedSHA: a.archivedSHA, BranchSHA: a.branchSHA,
+	}
+	if action == gate.Update && a.run.state.Stale(a.branchSHA) {
+		var err error
+		if req.WorkflowChanged, err = a.workflowChanged(ctx); err != nil {
+			return gate.Decision{}, err
+		}
+	}
+	return gate.Check(a.run.state, req), nil
+}
+
+// ActionOption is an operator action offered on a run. Blocked is the error
+// code the action would currently fail with, or "" if it can be taken.
+type ActionOption struct {
+	Action  string `json:"action"`
+	Blocked string `json:"blocked,omitempty"`
+}
+
+// options lists the actions offered on the run: all of them while it waits at
+// its gate, and otherwise only those its state allows. The caller has called
+// loadRefs.
+func (a *gateAction) options(ctx context.Context) ([]ActionOption, error) {
+	// Stand-ins for the candidate and comment the operator will supply.
+	a.req.SHA, a.req.Comment = a.run.state.CandidateSHA, "-"
+	opts := []ActionOption{}
+	for _, action := range []string{gate.Approve, gate.Revise, gate.Update, gate.Stop} {
+		d, err := a.decide(ctx, action)
+		if err != nil {
+			return nil, err
+		}
+		if a.run.state.Status == runstate.WaitingGate || d == (gate.Decision{}) {
+			opts = append(opts, ActionOption{Action: action, Blocked: d.Code})
+		}
+	}
+	return opts, nil
 }
 
 // workflowChanged reports whether the target branch no longer has the exact
@@ -171,16 +216,9 @@ func RunApprove(ctx context.Context, st *store.Store, getenv func(string) string
 // land records and performs the landing. The caller holds branch.lock.
 func (a *gateAction) land(ctx context.Context) error {
 	r := a.run
-	ticketPath := a.st.TicketSnapshotPath(r.project, r.id)
-	data, err := os.ReadFile(ticketPath)
+	ticket, err := r.frozenTicket()
 	if err != nil {
-		return Errorf(CodeIO, "%v", err)
-	}
-	// The snapshot is always named ticket.md, but tickets are validated
-	// against a file name that carries their ID.
-	ticket, err := store.DecodeTicket(r.ticketID()+".md", data)
-	if err != nil {
-		return Errorf(CodeValidation, "%s: %v", ticketPath, err)
+		return err
 	}
 
 	_, err = Land(ctx, a.st, a.getenv, LandRequest{

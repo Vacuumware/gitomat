@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
+	"io/fs"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -165,13 +166,44 @@ type Conflict struct {
 	ArchivedRef     string   `json:"archived_ref"`
 }
 
-// RunDetail is the payload of `gm status <project>/<run-id>`. Findings are
-// those of the reviews of the current head.
+// GuardsCheck names the result of gm's own guards, such as protected paths and
+// ancestry. It contains a space, so it never equals a step ID.
+const GuardsCheck = "gm guards"
+
+// Check is the latest result of an exec step or of the guards. Reason,
+// Message, and Paths describe a failure.
+type Check struct {
+	Name    string   `json:"name"`
+	Round   int      `json:"round,omitempty"`
+	Passed  bool     `json:"passed"`
+	Reason  string   `json:"reason,omitempty"`
+	Message string   `json:"message,omitempty"`
+	Paths   []string `json:"paths,omitempty"`
+}
+
+// Review is the latest verdict of a review step.
+type Review struct {
+	Step    string `json:"step"`
+	Round   int    `json:"round"`
+	Verdict string `json:"verdict"`
+	Summary string `json:"summary"`
+}
+
+// RunDetail is the payload of `gm status <project>/<run-id>`. Title and Body
+// are those of the frozen ticket. Checks, Reviews, and Findings belong to the
+// current head. WorktreeCleanup is the command that removes the kept worktree
+// of a failed run.
 type RunDetail struct {
 	RunSummary
-	Findings       []verdict.Finding `json:"findings"`
-	UpdateConflict *Conflict         `json:"update_conflict"`
-	Artifacts      []string          `json:"artifacts"`
+	Title           string            `json:"title"`
+	Body            string            `json:"body"`
+	Actions         []ActionOption    `json:"actions"`
+	Checks          []Check           `json:"checks"`
+	Reviews         []Review          `json:"reviews"`
+	Findings        []verdict.Finding `json:"findings"`
+	UpdateConflict  *Conflict         `json:"update_conflict"`
+	Artifacts       []string          `json:"artifacts"`
+	WorktreeCleanup string            `json:"worktree_cleanup,omitempty"`
 }
 
 // RunStatus reports one run in detail.
@@ -180,25 +212,36 @@ func RunStatus(ctx context.Context, st *store.Store, getenv func(string) string,
 	if err != nil {
 		return RunDetail{}, err
 	}
-	branchSHA := ""
-	// Only a waiting run can be stale; any other stays viewable even when its
-	// repo or target branch is gone.
-	if r.state.Status == runstate.WaitingGate {
-		p, repo, err := projectRepo(st, getenv, r.project)
-		if err != nil {
-			return RunDetail{}, err
-		}
-		if branchSHA, err = branchTip(ctx, repo, r.project, p); err != nil {
-			return RunDetail{}, err
-		}
-	}
-	summary, err := summarize(r, branchSHA)
+	p, repo, err := projectRepo(st, getenv, r.project)
 	if err != nil {
 		return RunDetail{}, err
 	}
-	res := RunDetail{RunSummary: summary}
-	if res.Findings, err = findings(r); err != nil {
+	// Refs are only read for a waiting run; any other stays viewable even when
+	// its repo or target branch is gone.
+	a := &gateAction{st: st, getenv: getenv, run: r, project: p, repo: repo}
+	if err := a.loadRefs(ctx); err != nil {
 		return RunDetail{}, err
+	}
+	summary, err := summarize(r, a.branchSHA)
+	if err != nil {
+		return RunDetail{}, err
+	}
+	ticket, err := r.frozenTicket()
+	if err != nil {
+		return RunDetail{}, err
+	}
+	res := RunDetail{RunSummary: summary, Title: ticket.Title, Body: ticket.Body}
+	if res.Actions, err = a.options(ctx); err != nil {
+		return RunDetail{}, err
+	}
+	if res.Checks, err = checks(r); err != nil {
+		return RunDetail{}, err
+	}
+	if res.Reviews, res.Findings, err = reviews(r); err != nil {
+		return RunDetail{}, err
+	}
+	if res.State == runstate.Failed && res.WorktreePresent {
+		res.WorktreeCleanup = "git -C " + shellQuote(repo) + " worktree remove --force " + shellQuote(res.WorktreePath)
 	}
 	if e, ok := lastEvent(r, runstate.UpdateConflict); ok {
 		res.UpdateConflict = &Conflict{
@@ -208,15 +251,57 @@ func RunStatus(ctx context.Context, st *store.Store, getenv func(string) string,
 			return RunDetail{}, err
 		}
 	}
-	if res.Artifacts, err = artifacts(st.ArtifactsDir(r.project, r.id)); err != nil {
+	if res.Artifacts, err = artifacts(st, r); err != nil {
 		return RunDetail{}, Errorf(CodeIO, "%v", err)
 	}
 	return res, nil
 }
 
-// findings collects the findings of the latest verdict of each review step on
-// the run's current head.
-func findings(r *run) ([]verdict.Finding, error) {
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9/._+,:@-]+$`)
+
+// shellQuote quotes s for a POSIX shell unless it is safe as it is.
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// checks collects the latest result of each check on the run's current head.
+// A result is dropped once its step runs again.
+func checks(r *run) ([]Check, error) {
+	res := []Check{}
+	head := ""
+	for _, e := range r.events {
+		if e.HeadSHA != "" && e.HeadSHA != head {
+			head, res = e.HeadSHA, []Check{}
+		}
+		c := Check{Name: e.Step, Round: e.Round, Reason: e.Reason, Message: detailString(e, "message")}
+		switch e.Event {
+		case runstate.CheckPassed, runstate.CheckFailed:
+			c.Name, c.Passed = GuardsCheck, e.Event == runstate.CheckPassed
+			if err := decodeDetail(r, e, "paths", &c.Paths); err != nil {
+				return nil, err
+			}
+		case runstate.StepStarted, runstate.StepFinished, runstate.StepFailed:
+			if e.StepType != "exec" {
+				continue
+			}
+			c.Passed = e.Event == runstate.StepFinished
+		default:
+			continue
+		}
+		res = slices.DeleteFunc(res, func(old Check) bool { return old.Name == c.Name })
+		if e.Event != runstate.StepStarted {
+			res = append(res, c)
+		}
+	}
+	return res, nil
+}
+
+// reviews collects the latest verdict of each review step on the run's
+// current head and the findings of all of them.
+func reviews(r *run) ([]Review, []verdict.Finding, error) {
 	latest := map[string]runstate.Event{}
 	var steps []string
 	for _, e := range r.events {
@@ -228,15 +313,17 @@ func findings(r *run) ([]verdict.Finding, error) {
 		}
 		latest[e.Step] = e
 	}
-	all := []verdict.Finding{}
+	res, all := []Review{}, []verdict.Finding{}
 	for _, step := range steps {
+		e := latest[step]
 		var found []verdict.Finding
-		if err := decodeDetail(r, latest[step], "findings", &found); err != nil {
-			return nil, err
+		if err := decodeDetail(r, e, "findings", &found); err != nil {
+			return nil, nil, err
 		}
+		res = append(res, Review{Step: step, Round: e.Round, Verdict: detailString(e, "verdict"), Summary: detailString(e, "summary")})
 		all = append(all, found...)
 	}
-	return all, nil
+	return res, all, nil
 }
 
 // decodeDetail converts the generic JSON value of a detail field into out.
@@ -251,11 +338,20 @@ func decodeDetail(r *run, e runstate.Event, key string, out any) error {
 	return nil
 }
 
-// artifacts lists the regular files directly inside dir.
-func artifacts(dir string) ([]string, error) {
+// artifacts lists the regular files directly inside the run's artifacts
+// directory.
+func artifacts(st *store.Store, r *run) ([]string, error) {
 	names := []string{}
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	dir, err := st.OpenArtifacts(r.project, r.id)
+	if errors.Is(err, fs.ErrNotExist) {
+		return names, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
 		return nil, err
 	}
 	for _, e := range entries {

@@ -1,0 +1,23 @@
+{{template "head" "Projects"}}
+{{range .}}
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">{{.Project}}</h2><span class="sb-card__meta">{{.Branch}} {{short .BranchSHA}}</span></div>
+{{range .Problems}}<p class="gm-notice gm-notice--error">{{.}}</p>
+{{end}}
+{{range .Groups}}
+<h3 class="sb-label-bold gm-group">{{.Title}}</h3>
+<ul class="gm-runs">
+{{range .Runs}}<li><a class="gm-run" href="{{runPath .Project .RunID}}">
+<span class="gm-run__id">{{.RunID}}</span> {{template "state" .State}}
+<span class="gm-run__note">{{short .BaseSHA}} → {{short .HeadSHA}} · {{utc .QueuedAt}}{{if .Stale}} · stale{{end}}{{if eq .State "running"}}{{with .Step}} · {{.}}{{end}}{{end}}{{with .SupersededBy}} · superseded by {{.}}{{else}}{{with .Reason}} · {{.}}{{end}}{{end}}</span>
+</a></li>
+{{end}}</ul>
+{{else}}
+<p class="gm-empty">No runs yet.</p>
+{{end}}
+{{with .FailedWorktrees}}<p class="gm-footnote">{{.}} failed worktree{{if gt . 1}}s{{end}} on disk</p>{{end}}
+</section>
+{{else}}
+<p>No projects yet. Register one with <code>gm init</code>.</p>
+{{end}}
+{{template "foot"}}

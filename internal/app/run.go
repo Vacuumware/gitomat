@@ -55,6 +55,22 @@ func (r *run) append(e runstate.Event) error {
 	return nil
 }
 
+// frozenTicket reads the ticket snapshot the run was queued with.
+func (r *run) frozenTicket() (store.Ticket, error) {
+	path := r.st.TicketSnapshotPath(r.project, r.id)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return store.Ticket{}, Errorf(CodeIO, "%v", err)
+	}
+	// The snapshot is always named ticket.md, but tickets are validated
+	// against a file name that carries their ID.
+	ticket, err := store.DecodeTicket(r.ticketID()+".md", data)
+	if err != nil {
+		return store.Ticket{}, Errorf(CodeValidation, "%s: %v", path, err)
+	}
+	return ticket, nil
+}
+
 func runLogError(err error) error {
 	if errors.Is(err, store.ErrCorruptLog) {
 		return Errorf(CodeCorruptLog, "%v", err)

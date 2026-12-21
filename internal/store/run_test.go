@@ -47,6 +47,44 @@ func TestCreateRunDir(t *testing.T) {
 	}
 }
 
+func TestOpenArtifacts(t *testing.T) {
+	const runID = "ticket-001-run-001"
+	s := New(t.TempDir(), env())
+	if err := s.CreateRunDir("demo", runID); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := s.OpenArtifacts("demo", runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir.Close()
+
+	path := s.ArtifactsDir("demo", runID)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenArtifacts("demo", runID); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing directory: err = %v, want ErrNotExist", err)
+	}
+	for _, target := range []string{t.TempDir(), "steps"} {
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.OpenArtifacts("demo", runID); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("symlink to %s: err = %v, want ErrNotExist", target, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenArtifacts("demo", runID); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("regular file: err = %v, want ErrNotExist", err)
+	}
+}
+
 func TestWorktreePresent(t *testing.T) {
 	s := New(t.TempDir(), env())
 	if ok, err := s.WorktreePresent("demo", "ticket-001-run-001"); err != nil || ok {
