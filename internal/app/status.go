@@ -608,8 +608,30 @@ func openRun(st *store.Store, ref string) (*run, error) {
 	return r, nil
 }
 
-// ProjectNames returns the names of every registered project in order.
-func ProjectNames(st *store.Store) ([]string, error) { return projectNames(st, "") }
+// ProjectHead is a registered project with the tip of its target branch.
+// BranchSHA is "" if the branch cannot be read.
+type ProjectHead struct {
+	Project, Branch, BranchSHA string
+}
+
+// ProjectHeads returns every registered project in name order.
+func ProjectHeads(ctx context.Context, st *store.Store, getenv func(string) string) ([]ProjectHead, error) {
+	names, err := projectNames(st, "")
+	if err != nil {
+		return nil, err
+	}
+	var heads []ProjectHead
+	for _, name := range names {
+		p, repo, err := projectRepo(st, getenv, name)
+		if err != nil {
+			return nil, err
+		}
+		// One broken repo must not hide the other projects.
+		sha, _ := branchTip(ctx, repo, name, p)
+		heads = append(heads, ProjectHead{Project: name, Branch: p.Branch, BranchSHA: sha})
+	}
+	return heads, nil
+}
 
 // projectNames returns project if it is registered, or the names of every
 // registered project in order when it is empty.

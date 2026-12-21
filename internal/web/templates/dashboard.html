@@ -1,8 +1,13 @@
 {{template "head" .Title}}
 {{if .Projects}}
-<nav class="gm-pills" aria-label="Projects">
-{{range .Pills}}<a class="gm-pill" href="{{.Path}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
-{{end}}</nav>
+<details class="gm-switcher">
+<summary><span class="gm-switcher__text">{{.Selected}}</span> <span class="gm-switcher__marker" aria-hidden="true">▾</span></summary>
+<nav aria-label="Projects">
+<ul class="gm-list">
+{{range .Projects}}<li><a class="gm-switcher__row" href="{{.Path}}"{{if .Current}} aria-current="page"{{end}}><span class="gm-switcher__text">{{.Label}}</span>{{with .Head}} <span class="gm-switcher__text gm-switcher__head">{{.}}</span>{{end}}</a></li>
+{{end}}</ul>
+</nav>
+</details>
 <nav class="gm-tabs" aria-label="Ticket state">
 {{range .Tabs}}<a class="gm-tab" href="{{.Path}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
 {{end}}</nav>
@@ -26,9 +31,6 @@
 </section>
 {{else}}<p>No {{.Tab}} tickets.</p>
 {{end}}
-<footer>
-{{range .Projects}}<p class="gm-footnote">{{.Project}} · {{.Branch}} {{short .BranchSHA}}{{with .FailedWorktrees}} · {{.}} failed worktree{{if gt . 1}}s{{end}} on disk{{end}}</p>
-{{end}}</footer>
 {{else}}
 <p>No projects yet. Register one with <code>gm init</code>.</p>
 {{end}}

@@ -202,7 +202,9 @@ func (f *fixture) pageWithStatus(target string, status int) string {
 	lower := strings.ToLower(body)
 	for _, banned := range []string{
 		"<script", "javascript:", "onclick", "onsubmit", "refresh", "data-theme", "manifest", "http://", "https://",
-		"breadcrumb", "gm-crumbs", "go to actions", ">stop</button>",
+		"breadcrumb", "gm-crumbs", "go to actions", "jump to actions", ">stop</button>",
+		"needs review", "gm-pill", "<footer", "on disk", "failed worktree", "decision trace",
+		"gm-frozen", "ticket as given to this run",
 	} {
 		if strings.Contains(lower, banned) {
 			f.t.Errorf("GET %s contains %q", target, banned)
@@ -247,15 +249,11 @@ func TestPhoneLoop(t *testing.T) {
 	f.startDaemon(writeFeature)
 	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
 
-	body := f.page("/")
-	wantContains(t, body, "Needs you", `href="`+firstRunPath+`"`)
-	if strings.Contains(body, "on disk") {
-		t.Error("the ticket list mentions failed worktrees although there are none")
-	}
+	wantContains(t, f.page("/"), "Needs you", `href="`+firstRunPath+`"`)
 
-	body = f.page(firstRunPath)
+	body := f.page(firstRunPath)
 	wantContains(t, body,
-		"Add &lt;feature&gt;", "The ticket body.", base[:7]+" → "+head[:7],
+		"Add &lt;feature&gt;", `href="`+firstTicketPath+`">demo/001</a>`, base[:7]+" → "+head[:7],
 		"review", "Looks fine.", "feature.txt:1", "Odd &lt;wording&gt;.",
 		`<span class="gm-diff__add">&#43;hello &lt;world&gt;`,
 		`<textarea class="sb-input__control gm-comment" name="comment"`)
@@ -268,9 +266,7 @@ func TestPhoneLoop(t *testing.T) {
 	if n := strings.Count(body, `<input type="hidden" name="sha" value="`+head+`">`); n != 2 {
 		t.Errorf("%d hidden full SHAs, want 2", n)
 	}
-	if strings.Contains(body, "Stale:") {
-		t.Error("a fresh run is shown as stale")
-	}
+	wantMissing(t, body, "The ticket body.", "Target branch moved")
 
 	rec := f.get(firstRunPath + "/diff.patch")
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" ||
@@ -337,7 +333,8 @@ func TestStaleRunAndUpdateConflict(t *testing.T) {
 		t.Fatalf("approve redirects to %s", loc)
 	}
 	body := f.page(loc)
-	wantContains(t, body, "Stale:", updateForm, "Use Update &amp; re-check.")
+	wantContains(t, body, "Target branch moved since this run started. Tap Update &amp; re-check to rebase and re-check.",
+		updateForm, "Use Update &amp; re-check.")
 	if strings.Contains(body, mergeForm) || strings.Contains(body, "Update conflict") {
 		t.Errorf("stale run must offer update and have no conflict yet:\n%s", body)
 	}
@@ -362,18 +359,42 @@ func TestStaleRunAndUpdateConflict(t *testing.T) {
 	}
 }
 
-func TestFailedRunShowsWorktreeCleanup(t *testing.T) {
+func TestInterruptedRunExplainsItself(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	stop := f.startDaemon(func(runner.Request) error { return errors.New("usage limit") })
+	lock, err := f.st.LockRun("demo", firstRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = f.st.AppendEvent("demo", firstRun, runstate.Event{
+		Event: runstate.ChangeStarted, Project: "demo", TicketID: "ticket-001", RunID: firstRun,
+		Step: "implement", Round: 1, CommitSHA: f.status(firstRun).HeadSHA,
+	})
+	lock.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Starting the daemon marks the run that its predecessor left executing.
+	f.startDaemon(writeFeature)
+	f.waitFor(firstRun, runstate.Errored)
+	wantContains(t, f.page(firstRunPath), "Interrupted when the gm service restarted. Tap Resume to pick up where it left off.",
+		`action="`+firstRunPath+`/resume"`)
+}
+
+func TestFailedRunExplainsItself(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	stop := f.startDaemon(func(req runner.Request) error { return errors.New("usage limit in " + req.Worktree) })
 	f.waitFor(firstRun, runstate.Errored)
 	wt := f.st.WorktreePath("demo", firstRun)
 	body := f.page(firstRunPath)
-	wantContains(t, body, "runner_error", "usage limit", wt, "git -C "+f.repo+" worktree remove --force "+wt)
-	if !strings.Contains(body, "/resume") {
-		t.Error("missing resume action")
+	wantContains(t, body, "A step could not finish because of an error. Tap Resume to try again, or Comment &amp; revise to",
+		"usage limit in (worktree)", "runner_error", `action="`+firstRunPath+`/resume"`)
+	wantMissing(t, body, wt, "worktree remove")
+	if d := f.status(firstRun); !strings.Contains(d.Message, wt) || !strings.Contains(d.WorktreeCleanup, wt) {
+		t.Errorf("the run detail of the CLI lacks the worktree path: %+v", d)
 	}
-	wantContains(t, f.page("/"), "Needs you", `<span class="sb-badge sb-badge--error">error</span>`, "1 failed worktree on disk")
+	wantContains(t, f.page("/"), "Needs you", `<span class="sb-badge sb-badge--error">error</span>`)
 	stop()
 	if loc := f.post(firstRunPath+"/resume", url.Values{}); loc != firstRunPath {
 		t.Fatal(loc)

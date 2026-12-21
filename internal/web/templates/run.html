@@ -1,9 +1,13 @@
 {{template "head" .Handle}}
 {{$path := runPath .Project .RunID}}
 <h1 class="sb-headline-md">{{.Title}}</h1>
-<p class="gm-meta"><span class="sb-mono">{{.Handle}}</span> {{template "state" .Label}} {{template "lineage" .}}</p>
+<p class="gm-meta"><a class="gm-tap" href="{{ticketPath .Project .TicketID}}">{{.TicketHandle}}</a> <span class="sb-mono">{{.Handle}}</span> {{template "state" .Label}} {{template "lineage" .}}</p>
 {{with .Error}}<p class="gm-notice gm-notice--error" role="alert">{{.}}</p>{{end}}
-{{if .Stale}}<p class="gm-notice gm-notice--attention">Stale: the target branch has moved since this run started.</p>{{end}}
+{{with .FailureNotice}}<div class="gm-notice gm-notice--error">
+<p>{{.}}</p>
+{{with $.Message}}<p class="gm-text gm-notice__detail">{{.}}</p>
+{{end}}</div>{{end}}
+{{if .Stale}}<p class="gm-notice gm-notice--attention">{{.StaleNotice}}</p>{{end}}
 
 {{with .UpdateConflict}}
 <section class="sb-card">
@@ -17,21 +21,6 @@
 {{end}}
 {{if eq .State "rejected"}}<p>{{.EvaluatorCount}} evaluator{{if ne .EvaluatorCount 1}}s{{end}} · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</p>{{end}}
 
-{{if .Actions}}
-<section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Actions</h2></div>
-<div class="sb-card__body gm-actions">
-{{range .Actions}}{{$form := actionForm .Action}}<form method="post" action="{{$path}}/{{.Action}}">
-{{if and (ne .Action "stop") (ne .Action "resume")}}<input type="hidden" name="sha" value="{{$.HeadSHA}}">
-{{end}}{{if eq .Action "revise"}}<label class="sb-field"><span class="sb-field__label">Comment</span>
-<span class="sb-input"><textarea class="sb-input__control gm-comment" name="comment" rows="4" required></textarea></span></label>
-{{end}}<button class="sb-btn sb-btn--block gm-btn {{$form.Button}}" type="submit"{{if .Blocked}} disabled{{end}}>{{$form.Label}}</button>
-{{with .Blocked}}<p class="sb-field__msg">{{message .}}</p>
-{{end}}</form>
-{{end}}</div>
-</section>
-{{end}}
-
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Run</h2></div>
 <div class="sb-card__body">
@@ -39,7 +28,6 @@
 <dt>Commits</dt><dd class="sb-mono">{{short .BaseSHA}} → {{short .HeadSHA}}</dd>
 {{with .MergedSHA}}<dt>Merged as</dt><dd class="sb-mono">{{short .}}</dd>{{end}}
 {{with .Reason}}<dt>Reason</dt><dd>{{.}}</dd>{{end}}
-{{with .Message}}<dt>Message</dt><dd class="gm-text">{{.}}</dd>{{end}}
 {{with .SupersededBy}}<dt>Superseded by</dt><dd><a href="{{runPath $.Project .}}">{{runNumber .}}</a></dd>{{end}}
 {{with .ParentRunID}}<dt>Parent run</dt><dd><a href="{{runPath $.Project .}}">{{runNumber .}}</a></dd>{{end}}
 {{with .Step}}<dt>Step</dt><dd>{{.}}</dd>{{end}}
@@ -53,20 +41,25 @@
 <summary>Review · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</summary>
 <div class="sb-card__body">
 {{range .Verdicts}}{{$agent := agentText .}}
+<div class="gm-verdict">
 <div class="gm-result">
-<p>{{.Step}} · round {{.Round}} · {{.Evaluator}} <span class="sb-badge">{{.Outcome}}</span>{{if .Stale}} <span class="sb-badge sb-badge--attention">stale</span>{{end}}</p>
+<h3 class="gm-verdict__title">{{.Evaluator}} <span class="sb-badge">{{.Outcome}}</span>{{if .Stale}} <span class="sb-badge sb-badge--attention">stale</span>{{end}}</h3>
+<p class="gm-note">Step {{.Step}} · round {{.Round}}</p>
 {{if $agent}}<div class="gm-md">{{markdown .Summary}}</div>{{else}}<p class="gm-text">{{.Summary}}</p>{{end}}
 </div>
 {{range .Findings}}<div class="gm-finding">
 {{template "finding-head" .}}
 {{if $agent}}<div class="gm-md">{{markdown .Message}}</div>{{else}}<p class="gm-text">{{.Message}}</p>{{end}}
 </div>
-{{end}}
+{{end}}</div>
 {{end}}
 {{range .Reviews}}
+<div class="gm-verdict">
 <div class="gm-result">
-<p><span class="sb-badge {{if eq .Verdict "pass"}}sb-badge--ok{{else}}sb-badge--error{{end}}">{{.Verdict}}</span> {{.Step}} · round {{.Round}}</p>
+<h3 class="gm-verdict__title">{{.Step}} <span class="sb-badge {{if eq .Verdict "pass"}}sb-badge--ok{{else}}sb-badge--error{{end}}">{{.Verdict}}</span></h3>
+<p class="gm-note">Round {{.Round}}</p>
 <div class="gm-md">{{markdown .Summary}}</div>
+</div>
 </div>
 {{end}}
 {{if not .Verdicts}}{{range .Findings}}<div class="gm-finding">
@@ -89,14 +82,6 @@
 {{else}}No results for the current commit.{{end}}
 </div>
 </section>
-{{with .Decisions}}
-<section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Decision trace</h2></div>
-<div class="sb-card__body">
-{{range .}}<p>{{.Step}} · round {{.Round}} · {{.Detail.rule}} → {{if .Detail.next_step}}{{.Detail.next_step}} · round {{.Detail.next_round}}{{else}}{{.Detail.outcome}}{{end}}</p>{{end}}
-</div>
-</section>
-{{end}}
 
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Diff</h2>{{if .DiffAvailable}}<span class="sb-card__meta">{{len .Diff.Files}} file{{if ne (len .Diff.Files) 1}}s{{end}} <span class="gm-added">+{{.Added}}</span> <span class="gm-deleted">−{{.Deleted}}</span></span>{{end}}</div>
@@ -120,21 +105,20 @@
 {{end}}{{end}}</div>
 </section>
 {{end}}
-{{if .WorktreeCleanup}}
+
+{{if .Actions}}
 <section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Failed worktree</h2></div>
-<div class="sb-card__body">
-<p>The worktree is kept for inspection at</p>
-<pre class="gm-code">{{.WorktreePath}}</pre>
-<p>Remove it with</p>
-<pre class="gm-code">{{.WorktreeCleanup}}</pre>
-</div>
+<div class="sb-card__header"><h2 class="sb-card__title">Actions</h2></div>
+<div class="sb-card__body gm-actions">
+{{range .Actions}}{{$form := actionForm .Action}}<form method="post" action="{{$path}}/{{.Action}}">
+{{if and (ne .Action "stop") (ne .Action "resume")}}<input type="hidden" name="sha" value="{{$.HeadSHA}}">
+{{end}}{{if eq .Action "revise"}}<label class="sb-field"><span class="sb-field__label">Comment</span>
+<span class="sb-input"><textarea class="sb-input__control gm-comment" name="comment" rows="4" required></textarea></span></label>
+{{end}}<button class="sb-btn sb-btn--block gm-btn {{$form.Button}}" type="submit"{{if .Blocked}} disabled{{end}}>{{$form.Label}}</button>
+{{with .Blocked}}<p class="sb-field__msg">{{message .}}</p>
+{{end}}</form>
+{{end}}</div>
 </section>
 {{end}}
-
-<details class="sb-card gm-frozen">
-<summary>Ticket as given to this run</summary>
-<div class="sb-card__body">{{if .Body}}<div class="gm-md">{{markdown .Body}}</div>{{else}}No description.{{end}}</div>
-</details>
 {{template "foot"}}
-{{define "finding-head"}}<p><span class="sb-tag">{{.Severity}}</span>{{if .File}} <span class="sb-mono">{{.File}}{{if .Line}}:{{.Line}}{{end}}</span>{{end}}</p>{{end}}
+{{define "finding-head"}}<p class="gm-finding__head"><span class="sb-tag">{{.Severity}}</span>{{if .File}} <span class="sb-mono">{{.File}}{{if .Line}}:{{.Line}}{{end}}</span>{{end}}</p>{{end}}

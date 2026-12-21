@@ -50,7 +50,7 @@ func TestStylesheet(t *testing.T) {
 	if !strings.HasPrefix(css, string(vendored)) {
 		t.Error("the stylesheet does not start with the unchanged s-bahn.css")
 	}
-	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add", ".gm-pill", ".gm-tab",
+	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add", ".gm-switcher", ".gm-tab",
 		".gm-nested", ".gm-lineage", ".gm-md", ".gm-badge--queued{background:var(--blue-tint)", ".gm-review summary")
 	wantMissing(t, css, "http://", "https://", "gm-crumbs")
 }

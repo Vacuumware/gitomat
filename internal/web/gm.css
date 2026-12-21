@@ -28,23 +28,38 @@
 }
 .gm-main .gm-notice--attention{border-left-color:var(--status-pending)}
 .gm-main .gm-notice--error{border-left-color:var(--status-error)}
+.gm-main .gm-notice > :last-child{margin-bottom:0}
+.gm-notice__detail{color:var(--text-muted)}
 
 .gm-facts{display:grid;grid-template-columns:auto 1fr;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-3)}
 .gm-facts dt{color:var(--text-muted)}
 .gm-facts dd{margin:0;min-width:0}
 .gm-result + .gm-result{margin-top:var(--space-3);padding-top:var(--space-3);border-top:var(--border-hair)}
 
-/* Project pills and tabs */
-.gm-pills{display:flex;flex-wrap:wrap;gap:var(--space-2)}
-.gm-pill,.gm-tab{
+/* Project switcher. Each text stays on one line, whatever its length. */
+.gm-switcher{border:var(--border-solid);background:var(--surface-card)}
+.gm-switcher summary,.gm-switcher__row{
+  display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);
+  min-height:48px;padding:var(--space-2) var(--space-3);
+}
+.gm-switcher summary{font-weight:700;cursor:pointer;list-style:none}
+.gm-switcher summary::-webkit-details-marker{display:none}
+.gm-switcher summary:focus-visible,.gm-switcher__row:focus-visible{outline-offset:-2px}
+.gm-switcher__text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gm-switcher__head{color:var(--text-muted);font-size:var(--type-label-sm-size)}
+.gm-switcher__marker{flex:none}
+.gm-switcher[open] .gm-switcher__marker{transform:rotate(180deg)}
+.gm-switcher__row{border-top:var(--border-hair);text-decoration:none}
+.gm-switcher__row[aria-current]{font-weight:700;box-shadow:inset 4px 0 0 var(--status-running)}
+
+/* Tabs */
+.gm-tabs{display:grid;grid-template-columns:1fr 1fr}
+.gm-tab{
   display:inline-flex;align-items:center;justify-content:center;
   min-width:48px;max-width:100%;min-height:48px;padding:var(--space-2) var(--space-4);
-  border:var(--border-solid);background:var(--surface-card);
+  border:var(--border-solid);background:var(--surface-header);color:var(--text-muted);
   font-weight:700;text-decoration:none;
 }
-.gm-pill[aria-current],.gm-pill[aria-current]:hover{background:var(--action-primary);color:var(--on-action-primary)}
-.gm-tabs{display:grid;grid-template-columns:1fr 1fr}
-.gm-tab{background:var(--surface-header);color:var(--text-muted)}
 .gm-tab + .gm-tab{border-left:none}
 .gm-tab[aria-current],.gm-tab[aria-current]:hover{
   background:var(--surface-card);color:var(--text-link);box-shadow:inset 0 -4px 0 var(--status-running);
@@ -104,8 +119,21 @@ a.gm-lineage{color:var(--text-link);font-size:var(--type-body-md-size)}
 .gm-artifacts img{width:100%;height:130px;object-fit:contain;background:var(--surface-inset);border:var(--border-hair)}
 
 /* Collapsible blocks */
-.gm-file summary,.gm-review summary,.gm-frozen summary{min-height:48px;padding:var(--space-3);cursor:pointer}
-.gm-review summary,.gm-frozen summary{font-weight:700}
+.gm-file summary,.gm-review summary{min-height:48px;padding:var(--space-3);cursor:pointer}
+.gm-review summary{font-weight:700}
+.gm-review[open] summary{border-bottom:var(--border-hair)}
+
+/* Verdicts and findings. Rules separate them instead of indentation, which
+   leaves the text the full width of a phone. */
+.gm-verdict + .gm-verdict{margin-top:var(--space-6);padding-top:var(--space-6);border-top:var(--border-heavy)}
+.gm-verdict__title{
+  display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0 0 var(--space-1);color:var(--text-strong);
+  font:700 var(--type-body-lg-size)/var(--type-body-lg-line) var(--font-core);
+}
+.gm-main .gm-verdict .gm-note{margin-bottom:var(--space-3)}
+.gm-finding{margin-top:var(--space-4);padding-top:var(--space-4);border-top:var(--border-hair)}
+.gm-finding__head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.gm-finding .sb-tag{font-size:var(--type-body-md-size);font-weight:700}
 
 /* Diffs */
 .gm-added{color:var(--status-ok)}
@@ -129,4 +157,3 @@ a.gm-lineage{color:var(--text-link);font-size:var(--type-body-md-size)}
 .gm-actions form{display:flex;flex-direction:column;gap:var(--space-2)}
 /* iOS zooms into inputs whose text is smaller than 16px. */
 .gm-comment{font-size:16px;resize:vertical}
-.gm-finding { padding-inline-start: 1rem; border-inline-start: 2px solid currentColor; }

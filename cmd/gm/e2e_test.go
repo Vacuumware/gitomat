@@ -534,8 +534,11 @@ Check readability.
 			f.t.Fatal(d.Actions)
 		}
 	}
+	if len(d.Decisions) == 0 || d.Decisions[len(d.Decisions)-1].Detail["rule"] != workflows.RuleAllAccepted {
+		f.t.Fatal(d.Decisions)
+	}
 	page, sha := f.page("/projects/demo/runs/" + firstRun)
-	if sha != "" || strings.Contains(page, "/merge") || !strings.Contains(page, "all_accepted") {
+	if sha != "" || strings.Contains(page, "/merge") || !strings.Contains(page, "ready to merge") {
 		f.t.Fatal(page)
 	}
 	counts := map[string]int{}

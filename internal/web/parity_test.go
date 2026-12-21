@@ -20,7 +20,6 @@ import (
 	"github.com/vacuumware/gitomat/internal/cli"
 	"github.com/vacuumware/gitomat/internal/gittest"
 	"github.com/vacuumware/gitomat/internal/ids"
-	"github.com/vacuumware/gitomat/internal/markdown"
 	"github.com/vacuumware/gitomat/internal/runner"
 	"github.com/vacuumware/gitomat/internal/runstate"
 )
@@ -177,7 +176,7 @@ func wantListedTickets(tickets []app.TicketDetail) []string {
 
 // webLabels holds the state labels that the pages word differently from the CLI.
 var webLabels = map[string]string{
-	"accepted": "ready to merge", "rejected": "review failed", "unchecked": "needs review",
+	"accepted": "ready to merge", "rejected": "review failed", "unchecked": "review needed",
 	"errored": "error", "changing": "working", "checking": "reviewing",
 }
 
@@ -194,7 +193,7 @@ func runText(r app.RunSummary) string {
 }
 
 // checkTicketLists compares the ticket lists of all projects and of each one
-// with gm ticket list --json, and their footers with gm status --json.
+// with gm ticket list --json, and their project switcher with gm status --json.
 func (f *fixture) checkTicketLists() app.TicketListResult {
 	f.t.Helper()
 	everything := cliData[app.TicketListResult](f, "ticket", "list")
@@ -202,20 +201,12 @@ func (f *fixture) checkTicketLists() app.TicketListResult {
 	if len(status.Projects) != len(everything.Projects) {
 		f.t.Fatalf("%d projects in status, %d in ticket list", len(status.Projects), len(everything.Projects))
 	}
-	footers := map[string]string{}
+	choices := []string{"All projects"}
 	for _, p := range status.Projects {
-		footer := p.Project + " · " + p.Branch + " " + short(p.BranchSHA)
-		switch n := p.FailedWorktrees; n {
-		case 0:
-		case 1:
-			footer += " · 1 failed worktree on disk"
-		default:
-			footer += fmt.Sprintf(" · %d failed worktrees on disk", n)
-		}
-		footers[p.Project] = footer
+		choices = append(choices, p.Project+" "+p.Branch+" @ "+short(p.BranchSHA))
 	}
 
-	check := func(path string, list app.TicketListResult) {
+	check := func(path, selected string, list app.TicketListResult) {
 		f.t.Helper()
 		var open, closed []app.TicketDetail
 		for _, t := range list.Tickets {
@@ -225,21 +216,18 @@ func (f *fixture) checkTicketLists() app.TicketListResult {
 				open = append(open, t)
 			}
 		}
-		var wantFooters []string
-		for _, p := range list.Projects {
-			wantFooters = append(wantFooters, footers[p.Project])
-		}
 		tabs := []string{fmt.Sprintf("Open (%d)", len(open)), fmt.Sprintf("Closed (%d)", len(closed))}
 		for target, tickets := range map[string][]app.TicketDetail{path: open, path + "?state=closed": closed} {
 			body := f.page(target)
 			wantEqual(f.t, target+" tabs", all(`<a class="gm-tab"[^>]*>(.*?)</a>`, body), tabs)
 			wantEqual(f.t, target+" tickets", listedTickets(body), wantListedTickets(tickets))
-			wantEqual(f.t, target+" footer", all(`<p class="gm-footnote">(.*?)</p>`, body), wantFooters)
+			wantEqual(f.t, target+" switcher", all(`<details class="gm-switcher">\s*<summary>(.*?)</summary>`, body), []string{selected + " ▾"})
+			wantEqual(f.t, target+" projects", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, body), choices)
 		}
 	}
-	check("/", everything)
+	check("/", "All projects", everything)
 	for _, p := range everything.Projects {
-		check("/projects/"+p.Project, cliData[app.TicketListResult](f, "ticket", "list", p.Project))
+		check("/projects/"+p.Project, p.Project+" · "+p.Branch+" @ "+short(p.BranchSHA), cliData[app.TicketListResult](f, "ticket", "list", p.Project))
 	}
 	return everything
 }
@@ -285,17 +273,17 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 
 	check("title", all(`<h1 class="sb-headline-md">(.*?)</h1>`, body), []string{collapse(d.Title)})
 	check("state", all(`<p class="gm-meta">(.*?)</p>`, body),
-		[]string{collapse(strings.Join([]string{d.Handle(), webLabel(d.Label()), d.Lineage(), d.Replacement()}, " "))})
-	if got := strings.Contains(body, "Stale: the target branch has moved"); got != d.Stale {
+		[]string{collapse(strings.Join([]string{ids.Ref{Project: d.Project, ID: d.TicketID}.Handle(), d.Handle(), webLabel(d.Label()), d.Lineage(), d.Replacement()}, " "))})
+	if got := strings.Contains(body, "Target branch moved since this run started."); got != d.Stale {
 		f.t.Errorf("%s: stale warning shown = %t, stale = %t", runID, got, d.Stale)
 	}
 	checkFacts(f.t, body, d)
-
-	var worktree []string
-	if d.State == runstate.Errored && d.WorktreePresent {
-		worktree = []string{d.WorktreePath, d.WorktreeCleanup}
+	var message []string
+	if d.Message != "" {
+		message = []string{collapse(d.Message)}
 	}
-	check("failed worktree", all(`<pre class="gm-code">(.*?)</pre>`, body), worktree)
+	check("failure message", all(`<p class="gm-text gm-notice__detail">(.*?)</p>`, body), message)
+	wantMissing(f.t, body, f.st.WorktreePath("demo", runID))
 
 	var conflict []string
 	if c := d.UpdateConflict; c != nil {
@@ -303,12 +291,6 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 		conflict = append(conflict, c.ArchivedRef)
 	}
 	check("update conflict", all(`<(?:span class="sb-card__meta"|li class="sb-mono"|code)>(.*?)</(?:span|li|code)>`, card(body, "Update conflict")), conflict)
-
-	ticket := "No description."
-	if d.Body != "" {
-		ticket = visible(string(markdown.Render(d.Body)))
-	}
-	check("frozen ticket", all(`<details class="sb-card gm-frozen">\s*<summary>.*?</summary>(.*?)</details>`, body), []string{ticket})
 
 	const resultPattern = `<div class="gm-result">(.*?)</div>`
 	var checks, reviews, actions []string
@@ -327,15 +309,15 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	}
 	check("checks", all(resultPattern, card(body, "Checks")), checks)
 	for _, r := range d.Reviews {
-		reviews = append(reviews, collapse(fmt.Sprintf("%s %s · round %d %s", r.Verdict, r.Step, r.Round, r.Summary)))
+		reviews = append(reviews, collapse(fmt.Sprintf("%s %s Round %d %s", r.Step, r.Verdict, r.Round, r.Summary)))
 	}
 	var findings []string
 	for _, v := range d.Verdicts {
-		row := fmt.Sprintf("%s · round %d · %s %s", v.Step, v.Round, v.Evaluator, v.Outcome)
+		row := v.Evaluator + " " + v.Outcome
 		if v.Stale {
 			row += " stale"
 		}
-		reviews = append(reviews, collapse(row+" "+v.Summary))
+		reviews = append(reviews, collapse(fmt.Sprintf("%s Step %s · round %d %s", row, v.Step, v.Round, v.Summary)))
 		for _, finding := range v.Findings {
 			row := finding.Severity + " " + finding.File
 			if finding.Line > 0 {
@@ -358,15 +340,6 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	check("review summary", []string{review[2]}, []string{fmt.Sprintf("Review · %d finding%s", len(d.Findings), plural)})
 	check("findings", all(`<div class="gm-finding">(.*?)</div>`, review[3]), findings)
 	check("reviews", all(resultPattern, review[3]), reviews)
-	var decisions []string
-	for _, e := range d.Decisions {
-		target := fmt.Sprint(e.Detail["outcome"])
-		if next, ok := e.Detail["next_step"]; ok {
-			target = fmt.Sprintf("%v · round %v", next, e.Detail["next_round"])
-		}
-		decisions = append(decisions, fmt.Sprintf("%s · round %d · %v → %s", e.Step, e.Round, e.Detail["rule"], target))
-	}
-	check("decisions", all("<p>(.*?)</p>", card(body, "Decision trace")), decisions)
 	check("artifacts", all(`<span>(.*?)</span>`, card(body, "Artifacts")), d.Artifacts)
 
 	for _, a := range d.Actions {
@@ -395,7 +368,6 @@ func checkFacts(t *testing.T, body string, d app.RunDetail) {
 	want := map[string]string{
 		"Commits":       short(d.BaseSHA) + " → " + short(d.HeadSHA),
 		"Reason":        d.Reason,
-		"Message":       collapse(d.Message),
 		"Superseded by": ids.RunNumber(d.SupersededBy),
 		"Parent run":    ids.RunNumber(d.ParentRunID),
 		"Step":          d.Step,
@@ -731,7 +703,7 @@ Inspect.
 	f.waitFor(firstRun, runstate.Rejected)
 	f.checkRunPage(firstRun)
 	page := f.page(firstRunPath)
-	wantContains(t, page, "2 evaluators · 2 findings", "no_on_reject")
+	wantContains(t, page, "2 evaluators · 2 findings")
 	for _, bad := range []string{"/merge", "/revise", "waiting_gate", "role=\"alert\""} {
 		if strings.Contains(page, bad) {
 			t.Error(bad)

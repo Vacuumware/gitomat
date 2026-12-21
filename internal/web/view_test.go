@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/vacuumware/gitomat/internal/app"
+	"github.com/vacuumware/gitomat/internal/gate"
 	"github.com/vacuumware/gitomat/internal/runstate"
 	"github.com/vacuumware/gitomat/internal/verdict"
 	"github.com/vacuumware/gitomat/internal/workflow"
@@ -39,7 +40,7 @@ func TestTicketListGroupsAndOrder(t *testing.T) {
 		openTab:   {"Needs you: b/002 a/1000 a/999 a/002 b/001", "In progress: b/003", "Not started: a/001"},
 		closedTab: {"Closed: b/004 a/004"},
 	} {
-		page := newTicketListPage([]string{"a", "b"}, "", tab, res)
+		page := newTicketListPage([]app.ProjectHead{{Project: "a"}, {Project: "b"}}, "", tab, res)
 		var got []string
 		listed := 0
 		for _, g := range page.Groups {
@@ -143,7 +144,7 @@ func TestStateBadges(t *testing.T) {
 	}{
 		{runstate.Accepted, "", "accepted", `<span class="sb-badge sb-badge--ok">ready to merge</span>`},
 		{runstate.Rejected, "", "rejected", `<span class="sb-badge sb-badge--attention">review failed</span>`},
-		{runstate.Unchecked, "", "unchecked", `<span class="sb-badge sb-badge--attention">needs review</span>`},
+		{runstate.Unchecked, "", "unchecked", `<span class="sb-badge sb-badge--attention">review needed</span>`},
 		{runstate.Errored, "", "errored", `<span class="sb-badge sb-badge--error">error</span>`},
 		{runstate.Changing, "", "changing", `<span class="sb-badge sb-badge--info">working</span>`},
 		{runstate.Checking, "", "checking", `<span class="sb-badge sb-badge--info">reviewing</span>`},
@@ -190,6 +191,112 @@ func TestReviewBlock(t *testing.T) {
 		}
 		if !strings.Contains(page.String(), c.want) {
 			t.Errorf("%s run with %d findings: missing %q in\n%s", c.state, c.findings, c.want, &page)
+		}
+	}
+}
+
+// pageOffering returns the page of a run that offers actions.
+func pageOffering(state, reason string, actions ...string) *runPage {
+	d := app.RunDetail{RunSummary: app.RunSummary{State: state, Reason: reason}}
+	for _, action := range actions {
+		d.Actions = append(d.Actions, app.ActionOption{Action: action})
+	}
+	return newRunPage(d, "")
+}
+
+func TestFailureNotice(t *testing.T) {
+	every := []string{gate.Revise, gate.Resume, gate.Stop}
+	for _, c := range []struct {
+		state, reason string
+		actions       []string
+		want          string
+	}{
+		{runstate.Errored, runstate.Interrupted, every,
+			"Interrupted when the gm service restarted. Tap Resume to pick up where it left off."},
+		{runstate.Errored, runstate.Interrupted, []string{gate.Stop},
+			"Interrupted when the gm service restarted. Tap Cancel to close this run."},
+		{runstate.Errored, runstate.RunnerError, every,
+			"A step could not finish because of an error. Tap Resume to try again, " +
+				"or Comment & revise to start a new run with your instructions, or Cancel to close this run."},
+		{runstate.Errored, runstate.Timeout, []string{gate.Resume, gate.Stop},
+			"A step ran longer than its time limit. Tap Resume to try again, or Cancel to close this run."},
+		{runstate.Errored, runstate.WorkflowInvalid, []string{gate.Stop},
+			"The workflow file of this run is invalid. Tap Cancel to close this run."},
+		{runstate.Errored, "new_reason", []string{gate.Stop},
+			"The run stopped because of an error. Tap Cancel to close this run."},
+		{runstate.Failed, runstate.RoundsExhausted, nil,
+			"The run used up all its rounds without passing review. No action is available for this run."},
+		{runstate.Failed, runstate.Interrupted, nil,
+			"Interrupted when the gm service restarted. No action is available for this run."},
+		{runstate.Rejected, "", every, ""},
+		{runstate.Cancelled, runstate.Stopped, nil, ""},
+	} {
+		if got := pageOffering(c.state, c.reason, c.actions...).FailureNotice(); got != c.want {
+			t.Errorf("%s run (%s) offering %v:\n got %q\nwant %q", c.state, c.reason, c.actions, got, c.want)
+		}
+	}
+}
+
+func TestStaleNotice(t *testing.T) {
+	const moved = "Target branch moved since this run started."
+	if got, want := pageOffering(runstate.Accepted, "", gate.Update).StaleNotice(), moved+" Tap Update & re-check to rebase and re-check."; got != want {
+		t.Errorf("with update: %q, want %q", got, want)
+	}
+	if got := pageOffering(runstate.Accepted, "", gate.Stop).StaleNotice(); got != moved {
+		t.Errorf("without update: %q, want %q", got, moved)
+	}
+}
+
+func TestHideWorktree(t *testing.T) {
+	const (
+		path = "/state/worktrees/ticket-001-run-001"
+		text = "in " + path + ": " + path + "/a.go:3"
+	)
+	d := app.RunDetail{
+		RunSummary: app.RunSummary{Message: text},
+		Checks:     []app.Check{{Message: text}},
+		Reviews:    []app.Review{{Summary: text}},
+		Findings:   []verdict.Finding{{Message: text}},
+		Verdicts:   []app.EvaluatorVerdict{{Summary: text, Findings: []verdict.Finding{{Message: text}}}},
+	}
+	hideWorktree(&d, path)
+	for _, got := range []string{
+		d.Message, d.Checks[0].Message, d.Reviews[0].Summary, d.Findings[0].Message,
+		d.Verdicts[0].Summary, d.Verdicts[0].Findings[0].Message,
+	} {
+		if want := "in (worktree): a.go:3"; got != want {
+			t.Errorf("text = %q, want %q", got, want)
+		}
+	}
+}
+
+// TestFindingFilesHideWorktree covers reviewers that name files by absolute
+// path, in both places where the run page shows findings.
+func TestFindingFilesHideWorktree(t *testing.T) {
+	const path = "/state/worktrees/ticket-001-run-001"
+	findings := func() []verdict.Finding {
+		return []verdict.Finding{
+			{Severity: "major", Message: "inside", File: path + "/docs/a.go", Line: 3},
+			{Severity: "major", Message: "root", File: path},
+			{Severity: "major", Message: "relative", File: "b.go"},
+		}
+	}
+	for name, d := range map[string]app.RunDetail{
+		"evaluator verdict": {Verdicts: []app.EvaluatorVerdict{{Evaluator: "review", Findings: findings()}}},
+		"v0.1 findings":     {Findings: findings()},
+	} {
+		hideWorktree(&d, path)
+		var page strings.Builder
+		if err := templates.ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(page.String(), path) {
+			t.Errorf("%s: page shows the worktree path", name)
+		}
+		for _, file := range []string{"docs/a.go:3", "(worktree)", "b.go"} {
+			if want := `<span class="sb-mono">` + file + `</span>`; !strings.Contains(page.String(), want) {
+				t.Errorf("%s: page lacks %s", name, want)
+			}
 		}
 	}
 }

@@ -147,7 +147,7 @@ func (s *server) ticketList(w http.ResponseWriter, r *http.Request, project stri
 		http.Error(w, "invalid state: must be open or closed", http.StatusBadRequest)
 		return
 	}
-	projects, err := app.ProjectNames(s.st)
+	projects, err := app.ProjectHeads(r.Context(), s.st, s.getenv)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -166,6 +166,7 @@ func (s *server) runPage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
 		s.fail(w, r, err)
 		return
 	}
+	hideWorktree(&detail, s.st.WorktreePath(ref.Project, ref.ID))
 	page := newRunPage(detail, r.URL.Query().Get("err"))
 	// The rest of the page stays useful when the repo can no longer be diffed.
 	if diff, err := app.RunDiff(r.Context(), s.st, s.getenv, ref.String()); err != nil {

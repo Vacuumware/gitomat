@@ -116,20 +116,24 @@ The two ticket lists take `?state=open` (the default) or `?state=closed`. Any ot
 
 ### Ticket list
 From top to bottom:
-1. **Project pills**: `All`, then every registered project by name. The current one is marked. A pill keeps the selected tab. Pills wrap onto more lines instead of scrolling sideways.
-2. **Tabs**: `Open (n) | Closed (n)`, counting the tickets of the current pill.
+1. **Project switcher**: a native `<details>` element.
+   - Closed, it is always one line, shortened with an ellipsis if needed: `All projects`, or `<project> · <branch> @ <short-sha>` for one project, with a `▾` marker.
+   - Open, it lists `All projects` first, then every registered project by name with its `<branch> @ <short-sha>` on the same row. The current choice is marked. A row keeps the selected tab.
+   - A project whose branch cannot be read stays in the list, without a SHA.
+2. **Tabs**: `Open (n) | Closed (n)`, counting the tickets of the current choice.
 3. **Problems** of the listed projects and tickets.
 4. **Tickets**:
    - **Open** has up to three headed groups: **Needs you**, **In progress**, **Not started**. Empty groups are left out. **(proposal)**
    - **Closed** is one list.
    - Within a group, the most recently updated ticket comes first. Equal times sort by project name, then by higher ticket number.
-5. **Project footer**, one line per listed project: name, branch, short branch SHA, and the failed worktree count when it is above zero.
+
+There is no footer.
 
 Each ticket shows its handle, title, and number of runs, and links to the ticket page. Nested below it are links to its open runs, or to its newest run if the ticket is closed, so the run waiting for a decision is one tap from the home page. A nested run shows its number, state label, lineage text, and `stale` if it is stale; while it is executing, it also shows the current step.
 
 Empty lists say so: `No open tickets.`, `No closed tickets.`, or, without any project, the existing `gm init` hint.
 
-No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket list, and its project pills lead to each project.
+No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket list, and its project switcher leads to each project. The run page links to its ticket.
 
 ### Ticket page
 1. Title, handle, phase, and a `deleted` badge if deleted. Problems, if any.
@@ -137,15 +141,20 @@ No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket li
 3. **Description**: workflow, creator, creation time, and the body.
 
 ### Run page
-1. Ticket title, run handle, state badge, and lineage or forward link.
-2. Error, stale, and update-conflict notices. A `rejected` run still leads calmly with its evaluator and finding counts.
-3. Actions, if any is available.
-4. Facts, as today.
-5. **Review**: verdicts with their findings and `stale` markers, in a `<details>` element. Its summary line counts the findings on the current commit, for example `Review · 2 findings`. It is open for a `rejected` run and collapsed for every other.
-6. Checks, then the decision trace.
-7. The diff. Each file that can be previewed (§6) has a **Preview** link.
-8. Artifacts, and the failed worktree with its cleanup command.
-9. The frozen ticket, collapsed in a `<details>` element. It can differ from the current ticket and includes revision comments. **(proposal)**
+1. **Header**: ticket title, ticket handle as a link to the ticket page, run handle, state badge, and lineage or forward link.
+2. **Notices**: error, stale, and update conflict (see below). A `rejected` run still leads calmly with its evaluator and finding counts.
+3. **Facts**, including the raw reason code. The message of a failed run is in its notice instead.
+4. **Review**: verdicts with their findings and `stale` markers, in a `<details>` element. Its summary line counts the findings on the current commit, for example `Review · 2 findings`. It is open for a `rejected` run and collapsed for every other. Each verdict is headed by its evaluator and outcome. Lines and space separate verdicts and findings; findings are not indented, so their text has the full width of a phone.
+5. **Checks**.
+6. **Diff**. Each file that can be previewed (§6) has a **Preview** link.
+7. **Artifacts**, if any.
+8. **Actions**, last, if any is available. No link jumps to them.
+
+The page does not show the frozen ticket, the decision trace, or the failed worktree. The CLI and the run's files still have them. No page shows a worktree path: where a message, summary, or finding (its text or its file name) on the run page contains the path of the run's worktree, the page writes `(worktree)`, and files inside it are shown relative to it.
+
+**Notices** are in plain English and name only actions that the page offers:
+- **Failed run** (`errored` or `failed`): what went wrong, derived from the reason, and what can be done, followed by the recorded message. A run interrupted by a restart says `Interrupted when the gm service restarted. Tap Resume to pick up where it left off.` Others name the offered ones of **Resume**, **Comment & revise**, and **Cancel**. An unknown reason gets a general sentence.
+- **Stale run**: `Target branch moved since this run started. Tap Update & re-check to rebase and re-check.` The second sentence is left out if Update is not offered.
 
 Only actions allowed by `internal/gate` are shown. Forms, hidden full SHAs, error codes, and redirects stay as they are. The stop button always reads **Cancel**, for running and for ended or rejected runs, and web messages say "cancel" too. Its route stays `…/stop`, and the CLI command stays `gm run stop`.
 
@@ -167,7 +176,7 @@ Markdown is rendered with `github.com/yuin/goldmark`. HC has approved it, and `A
 ### What is rendered
 | Text | Shown as |
 |---|---|
-| Ticket bodies, current and frozen | Markdown |
+| Ticket bodies | Markdown |
 | Summaries and finding messages from agent evaluators, including v0.1 reviews | Markdown |
 | Summaries and findings from command evaluators, or with outcome `error` | Preformatted plain text, because they hold test output or error messages |
 | Titles, file names, check messages, problems, and other fields | Plain text |
@@ -194,8 +203,8 @@ All of this text is untrusted. One small package, `internal/markdown`, holds the
 - **No JavaScript**: no `<script>`, inline event handlers, inline styles, or auto-refresh.
 - **Styles**: the vendored `s-bahn.css` stays unchanged. Additions go into `gm.css` and use its colour variables, so light and dark both follow `prefers-color-scheme`.
 - **Phone first**: one column from 360 px wide. The page itself never scrolls sideways; wide tables and code blocks scroll inside their own box.
-- **Tap targets**: pills, tabs, ticket and run rows, `<summary>` rows, and buttons are at least 48 px high.
-- **Accessibility**: pills and tabs are ordinary links inside a labelled `<nav>`, with `aria-current="page"` on the current one. Every state is written as text, never shown by colour alone. Keyboard focus stays visible. Headings inside rendered Markdown are styled smaller than the page's own.
+- **Tap targets**: the project switcher and its rows, tabs, ticket and run rows, `<summary>` rows, and buttons are at least 48 px high.
+- **Accessibility**: project rows and tabs are ordinary links inside a labelled `<nav>`, with `aria-current="page"` on the current one. The switcher is a native `<details>`, so its summary and rows can be reached and used by keyboard. Every state is written as text, never shown by colour alone. Keyboard focus stays visible. Headings inside rendered Markdown are styled smaller than the page's own.
 
 ### State badges
 The web UI maps the shared state label to plain English. CLI text and `--json` keep the shared label.
@@ -204,7 +213,7 @@ The web UI maps the shared state label to plain English. CLI text and `--json` k
 |---|---|---|
 | `accepted` | `ready to merge` | green |
 | `rejected` | `review failed` | amber |
-| `unchecked` | `needs review` | amber |
+| `unchecked` | `review needed` | amber |
 | `errored` | `error` | red |
 | `changing` | `working` | solid blue |
 | `checking` | `reviewing` | solid blue |
@@ -225,8 +234,11 @@ All tests use temporary state directories, local repositories, and fake runners,
 - **Phase rule** (`internal/runstate`), table-driven: no runs; each busy state; accepted and unchecked with and without changes; rejected; errored; only stopped; superseded parent with an open child; errored run next to a merged one, before and after it is stopped; new run after a merge; v0.1 `failed` and `waiting_gate`.
 - **Damaged files** (`internal/app`): invalid ticket file, missing ticket file with and without runs, corrupt log, unreadable branch. Other tickets stay listed.
 - **CLI output**: handles in tables, confirmations, and errors; `superseded` versus `cancelled`; lineage note; `PHASE` column; runs in `gm ticket show`; short and long arguments give the same result; existing `--json` fields keep their values.
-- **Web routes** (`httptest`): lists for all and one project, both tabs, pills keeping the tab, 400 for a bad `state`, 404 for an unknown project, existing run and ticket URLs, and no route for creating tickets or starting new runs.
-- **Web pages**: runs nested under the right ticket, groups and their order, closed tickets, tickets without runs, deleted tickets missing from lists but reachable, lineage and forward links, `superseded` label, exactly the allowed action forms, the `Cancel` label and no `Stop` button, no breadcrumbs, and actions above the review and diff.
+- **Web routes** (`httptest`): lists for all and one project, both tabs, project rows keeping the tab, 400 for a bad `state`, 404 for an unknown project, existing run and ticket URLs, and no route for creating tickets or starting new runs.
+- **Web pages**: runs nested under the right ticket, groups and their order, closed tickets, tickets without runs, deleted tickets missing from lists but reachable, lineage and forward links, `superseded` label, exactly the allowed action forms, the `Cancel` label and no `Stop` button, and no breadcrumbs.
+- **Project switcher**: closed text for all and one project, `All projects` first, branch and SHA of each project, current choice marked, an unreadable repo, and no pills or footer.
+- **Run page**: section order with actions last and no jump link, ticket link in the header, and no frozen ticket, decision trace, or worktree path, even if the recorded message contains one.
+- **Notices**: failure text by reason and offered actions, and stale text with and without Update.
 - **State badges**: web label and colour of every state, and unchanged shared labels.
 - **Review block**: open for `rejected` and closed otherwise, with the finding count in its summary.
 - **Page loads**: immutable stylesheet at its hashed address, redirect from `/static/style.css`, 404 for an old hash; gzip only when accepted, with the same content and security headers as the plain response, and never for images or `diff.patch`.
@@ -240,6 +252,5 @@ None of these blocks the work. They are built as written unless HC objects when 
 1. Short handles are accepted as CLI input; raw output such as `--log` keeps stored IDs (§1).
 2. A superseded run links forward to its replacement (§4).
 3. The Open tab has three groups (§5).
-4. The run page collapses the frozen ticket (§5).
 
 HC asked for the open/closed rule to be defined here, so §2 also deserves a look: a ticket closes only when every run is settled, and stopping it (**Cancel** in the web UI) is how a leftover run is settled.

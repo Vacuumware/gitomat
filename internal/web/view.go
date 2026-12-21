@@ -21,9 +21,7 @@ var templateFuncs = template.FuncMap{
 	"ticketPath": ticketPath,
 	"runPath":    runPath,
 	"runNumber":  ids.RunNumber,
-	"short": func(sha string) string {
-		return sha[:min(7, len(sha))]
-	},
+	"short":      shortSHA,
 	"utc":        func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
 	"message":    errorMessage,
 	"stylesheet": func() string { return stylesheetPath },
@@ -33,6 +31,8 @@ var templateFuncs = template.FuncMap{
 	"markdown":   markdown.Render,
 	"agentText":  agentText,
 }
+
+func shortSHA(sha string) string { return sha[:min(7, len(sha))] }
 
 // agentText reports whether an agent wrote the summary and findings of v. Those
 // of a command, or of an evaluator that failed, hold program output, which is
@@ -65,7 +65,7 @@ var stateBadges = map[string]badge{
 	runstate.Checking:    {"reviewing", "sb-badge--info"},
 	runstate.Accepted:    {"ready to merge", "sb-badge--ok"},
 	runstate.Rejected:    {"review failed", "sb-badge--attention"},
-	runstate.Unchecked:   {"needs review", "sb-badge--attention"},
+	runstate.Unchecked:   {"review needed", "sb-badge--attention"},
 	runstate.Errored:     {"error", "sb-badge--error"},
 	runstate.Landing:     {"landing", "sb-badge--info"},
 	runstate.Running:     {"running", "sb-badge--info"},
@@ -149,10 +149,17 @@ var phaseTitles = map[string]string{
 // unreadable is shown in place of the state of a run whose log cannot be read.
 const unreadable = "unreadable"
 
-// navLink is a project pill or a tab.
+// navLink is a project choice or a tab.
 type navLink struct {
 	Label, Path string
 	Current     bool
+}
+
+// projectChoice is a row of the project switcher. Head is the branch and
+// commit of the project, or "" for all projects.
+type projectChoice struct {
+	navLink
+	Head string
 }
 
 // ticketRow is a ticket as listed, with the runs that are nested below it.
@@ -168,27 +175,27 @@ type ticketGroup struct {
 }
 
 type ticketListPage struct {
-	Title       string
-	Pills, Tabs []navLink
-	Problems    []string
-	Groups      []ticketGroup
+	Title string
+	// Selected describes the current choice of Projects.
+	Selected string
+	// Projects is empty if no project is registered.
+	Projects []projectChoice
+	Tabs     []navLink
+	Problems []string
+	Groups   []ticketGroup
 	// Tab is the selected tab, openTab or closedTab.
-	Tab      string
-	Projects []app.TicketProject
+	Tab string
 }
 
 // newTicketListPage arranges the tickets of project, or of all projects if it
-// is empty, by what they need from the operator. projects names every
+// is empty, by what they need from the operator. projects holds every
 // registered project.
-func newTicketListPage(projects []string, project, tab string, res app.TicketListResult) ticketListPage {
-	p := ticketListPage{Title: "Tickets", Tab: tab, Projects: res.Projects}
+func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.TicketListResult) ticketListPage {
+	p := ticketListPage{Title: "Tickets", Tab: tab}
 	if project != "" {
 		p.Title = project
 	}
-	p.Pills = []navLink{{Label: "All", Path: listPath("", tab), Current: project == ""}}
-	for _, name := range projects {
-		p.Pills = append(p.Pills, navLink{Label: name, Path: listPath(name, tab), Current: name == project})
-	}
+	p.Selected, p.Projects = projectChoices(projects, project, tab)
 	for _, listed := range res.Projects {
 		p.Problems = append(p.Problems, listed.Problems...)
 	}
@@ -220,6 +227,28 @@ func newTicketListPage(projects []string, project, tab string, res app.TicketLis
 		}
 	}
 	return p
+}
+
+// projectChoices returns the rows of the project switcher and the text of the
+// selected one. Each row keeps the tab.
+func projectChoices(projects []app.ProjectHead, project, tab string) (selected string, choices []projectChoice) {
+	if len(projects) == 0 {
+		return "", nil
+	}
+	selected = "All projects"
+	choices = []projectChoice{{navLink: navLink{Label: selected, Path: listPath("", tab), Current: project == ""}}}
+	for _, p := range projects {
+		head := p.Branch
+		if p.BranchSHA != "" {
+			head += " @ " + shortSHA(p.BranchSHA)
+		}
+		current := p.Project == project
+		if current {
+			selected = p.Project + " · " + head
+		}
+		choices = append(choices, projectChoice{navLink{Label: p.Project, Path: listPath(p.Project, tab), Current: current}, head})
+	}
+	return selected, choices
 }
 
 // listPath returns the address of a ticket list. The open tab is the default
@@ -301,6 +330,11 @@ func newRunPage(d app.RunDetail, errCode string) *runPage {
 		p.Artifacts = append(p.Artifacts, a)
 	}
 	return p
+}
+
+// TicketHandle is the short display form of the ticket's qualified ID.
+func (p *runPage) TicketHandle() string {
+	return ids.Ref{Project: p.Project, ID: p.TicketID}.Handle()
 }
 
 func (p *runPage) setDiff(diff app.RunDiffResult) {

@@ -30,30 +30,54 @@ func TestTicketListNavigation(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	cliData[app.InitResult](f, "init", gittest.NewRepo(t, "other", "main"))
-	const current = ` aria-current="page"`
+	const (
+		current = ` aria-current="page"`
+		text    = `<span class="gm-switcher__text">`
+	)
+	head := "main @ " + short(gittest.Git(t, f.repo, "rev-parse", "main"))
 	for target, want := range map[string][]string{
 		"/": {
-			`href="/"` + current + `>All<`, `href="/projects/demo">demo<`, `href="/projects/other">other<`,
+			`<summary>` + text + `All projects</span>`,
+			`href="/"` + current + `>` + text + `All projects<`, `href="/projects/demo">` + text + `demo<`, `href="/projects/other">` + text + `other<`,
 			`href="/"` + current + `>Open (1)<`, `href="/?state=closed">Closed (0)<`,
 		},
 		"/?state=closed": {
-			`href="/?state=closed"` + current + `>All<`, `href="/projects/demo?state=closed">demo<`,
+			`href="/?state=closed"` + current + `>` + text + `All projects<`, `href="/projects/demo?state=closed">` + text + `demo<`,
 			`href="/">Open (1)<`, `href="/?state=closed"` + current + `>Closed (0)<`, "No closed tickets.",
 		},
 		"/projects/other": {
-			`href="/">All<`, `href="/projects/demo">demo<`, `href="/projects/other"` + current + `>other<`,
+			`<summary>` + text + `other · main @ `,
+			`href="/">` + text + `All projects<`, `href="/projects/demo">` + text + `demo<`, `href="/projects/other"` + current + `>` + text + `other<`,
 			`href="/projects/other"` + current + `>Open (0)<`, `href="/projects/other?state=closed">Closed (0)<`, "No open tickets.",
 		},
 		"/projects/demo?state=closed": {
-			`href="/projects/demo?state=closed"` + current + `>demo<`, `href="/projects/demo">Open (1)<`,
+			`<summary>` + text + `demo · ` + head + `</span>`,
+			`href="/projects/demo?state=closed"` + current + `>` + text + `demo<`, `href="/projects/demo">Open (1)<`,
 		},
 	} {
 		body := f.page(target)
 		wantContains(t, body, want...)
 		if n := strings.Count(body, current); n != 2 {
-			t.Errorf("GET %s marks %d links as current, want a pill and a tab", target, n)
+			t.Errorf("GET %s marks %d links as current, want a project and a tab", target, n)
+		}
+		if switcher, tabs := strings.Index(body, `<details class="gm-switcher">`), strings.Index(body, `<nav class="gm-tabs"`); switcher < 0 || switcher > tabs {
+			t.Errorf("GET %s has no closed project switcher above the tabs", target)
 		}
 	}
+}
+
+// TestSwitcherWithUnreadableRepo checks that a broken repo stays selectable and
+// does not hide the other projects.
+func TestSwitcherWithUnreadableRepo(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	other := gittest.NewRepo(t, "other", "main")
+	cliData[app.InitResult](f, "init", other)
+	if err := os.RemoveAll(other); err != nil {
+		t.Fatal(err)
+	}
+	wantEqual(t, "switcher", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, f.page("/projects/demo")),
+		[]string{"All projects", "demo main @ " + short(gittest.Git(t, f.repo, "rev-parse", "main")), "other main"})
 }
 
 func TestTicketListWithoutProjects(t *testing.T) {
@@ -166,10 +190,12 @@ Implement it.
 	body := f.page(firstRunPath)
 	at := 0
 	for _, part := range []string{
-		`<h1 class="sb-headline-md">Add &lt;feature&gt;</h1>`, "demo/001-001", ">review failed</span>", "1 evaluator · 1 finding",
-		">Actions</h2>", `action="` + firstRunPath + `/revise"`, `action="` + firstRunPath + `/stop"`, ">Cancel</button>",
+		`<h1 class="sb-headline-md">Add &lt;feature&gt;</h1>`, `href="` + firstTicketPath + `">demo/001</a>`,
+		"demo/001-001", ">review failed</span>", "1 evaluator · 1 finding",
 		">Run</h2>", `<details class="sb-card gm-review" open>`, "<summary>Review · 1 finding</summary>", ">Checks</h2>",
-		">Decision trace</h2>", ">Diff</h2>", ">Artifacts</h2>", `<details class="sb-card gm-frozen">`, "The ticket body.",
+		">Diff</h2>", ">Artifacts</h2>",
+		">Actions</h2>", `action="` + firstRunPath + `/revise"`, `action="` + firstRunPath + `/stop"`, ">Cancel</button>",
+		"</section>\n\n</main>",
 	} {
 		i := strings.Index(body[at:], part)
 		if i < 0 {
@@ -180,4 +206,5 @@ Implement it.
 	if n := strings.Count(body, "<form"); n != 2 {
 		t.Errorf("%d forms, want revise and stop", n)
 	}
+	wantMissing(t, body, "The ticket body.", `href="#`)
 }
