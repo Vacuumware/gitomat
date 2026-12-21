@@ -3,6 +3,8 @@ package runstate
 import (
 	"fmt"
 	"time"
+
+	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
 const (
@@ -68,16 +70,41 @@ type Event struct {
 	Detail       map[string]any `json:"detail,omitempty"`
 }
 
+// State is the replayed state of a run. The fields from V2 on are only
+// maintained for v2 runs.
 type State struct {
 	Status, Reason, SupersededBy              string
 	BaseSHA, HeadSHA, CandidateSHA, MergedSHA string
-	Step                                      string
-	Round, LastSeq                            int
+	// Step is the step last named by an event. StepIndex, not Step, says where
+	// a v2 run continues.
+	Step           string
+	Round, LastSeq int
+
+	// V2 is set by the first event that only v2 runs record, so a run that was
+	// never claimed does not have it yet.
+	V2 bool
+	// StepIndex is the step that is running or runs next. It equals the number
+	// of steps once all of them are done.
+	StepIndex int
+	// AcceptedSHA is the commit last accepted by a whole check group.
+	AcceptedSHA string
+	// PreLandingStatus is the status a blocked landing returns to.
+	PreLandingStatus string
+	// PendingFeedback is context for the next change step, kept until that
+	// step finishes.
+	PendingFeedback string
+	// CompletedVerdicts holds the pass and fail outcomes by evaluator ID for
+	// the current round, step, and head. Copies of a State share it, so it
+	// must not be modified.
+	CompletedVerdicts map[string]workflow.EvalOutcome
+	erroredEvaluators map[string]bool
+
+	// stepNames lists the names of the steps reached so far, by index.
+	stepNames []string
 }
 
-func (s State) Terminal() bool {
-	return s.Status == Failed || s.Status == Cancelled || s.Status == Merged
-}
+// Terminal is the v0.1 name of Final.
+func (s State) Terminal() bool { return s.Final() }
 
 func (s State) Stale(branch string) bool { return s.Status == WaitingGate && branch != s.BaseSHA }
 
@@ -94,10 +121,28 @@ func Replay(events []Event) (State, error) {
 	return s, nil
 }
 
+// Apply applies one event. It leaves s unchanged if the event is invalid or
+// the run is final.
 func (s *State) Apply(e Event) error {
 	if s.Terminal() {
 		return nil
 	}
+	next := *s
+	apply := next.applyV1
+	if s.V2 || v2Only(e.Event) {
+		apply = next.applyV2
+	}
+	if err := apply(e); err != nil {
+		return err
+	}
+	next.LastSeq = e.Seq
+	*s = next
+	return nil
+}
+
+// applyV1 applies v0.1 events, including those that a v2 run shares before its
+// first v2 event.
+func (s *State) applyV1(e Event) error {
 	next := transition(s.Status, e)
 	if next == "" {
 		return fmt.Errorf("invalid %s in %q (reason %q)", e.Event, s.Status, e.Reason)
@@ -107,6 +152,11 @@ func (s *State) Apply(e Event) error {
 	}
 	switch e.Event {
 	case RunQueued:
+		d, err := decodeDetail(e)
+		if err != nil {
+			return err
+		}
+		s.PendingFeedback = d.InitialContext
 		s.BaseSHA = e.BaseSHA
 		s.HeadSHA = e.HeadSHA
 		s.Round = 1
@@ -138,7 +188,6 @@ func (s *State) Apply(e Event) error {
 		s.Round = e.Round
 	}
 	s.Status = next
-	s.LastSeq = e.Seq
 	return nil
 }
 

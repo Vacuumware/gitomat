@@ -2,6 +2,7 @@ package runstate
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -43,7 +44,7 @@ func checkTerminal(t *testing.T, from, event, status, reason string) {
 		t.Fatal(e, s, err)
 	}
 	before := s
-	if err := s.Apply(Event{Event: Merged, MergedSHA: "x"}); err != nil || s != before {
+	if err := s.Apply(Event{Event: Merged, MergedSHA: "x"}); err != nil || !reflect.DeepEqual(s, before) {
 		t.Error(s, err)
 	}
 }
@@ -55,7 +56,7 @@ func TestInvalid(t *testing.T) {
 			s.CandidateSHA = "a"
 		}
 		before := s
-		if err := s.Apply(Event{Event: c[1], CommitSHA: "b", Reason: "bad"}); err == nil || s != before {
+		if err := s.Apply(Event{Event: c[1], CommitSHA: "b", Reason: "bad"}); err == nil || !reflect.DeepEqual(s, before) {
 			t.Error(c)
 		}
 	}
