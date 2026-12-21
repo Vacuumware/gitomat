@@ -39,20 +39,28 @@
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Review</h2></div>
 <div class="sb-card__body">
-{{range .Verdicts}}
+{{range .Verdicts}}{{$agent := agentText .}}
 <div class="gm-result">
 <p>{{.Step}} · round {{.Round}} · {{.Evaluator}} <span class="sb-badge">{{.Outcome}}</span>{{if .Stale}} <span class="sb-badge sb-badge--attention">stale</span>{{end}}</p>
-<p class="gm-text">{{.Summary}}</p>
+{{if $agent}}<div class="gm-md">{{markdown .Summary}}</div>{{else}}<p class="gm-text">{{.Summary}}</p>{{end}}
 </div>
-{{range .Findings}}{{template "finding" .}}{{end}}
+{{range .Findings}}<div class="gm-finding">
+{{template "finding-head" .}}
+{{if $agent}}<div class="gm-md">{{markdown .Message}}</div>{{else}}<p class="gm-text">{{.Message}}</p>{{end}}
+</div>
+{{end}}
 {{end}}
 {{range .Reviews}}
 <div class="gm-result">
 <p><span class="sb-badge {{if eq .Verdict "pass"}}sb-badge--ok{{else}}sb-badge--error{{end}}">{{.Verdict}}</span> {{.Step}} · round {{.Round}}</p>
-<p class="gm-text">{{.Summary}}</p>
+<div class="gm-md">{{markdown .Summary}}</div>
 </div>
 {{end}}
-{{if not .Verdicts}}{{range .Findings}}{{template "finding" .}}{{end}}{{end}}
+{{if not .Verdicts}}{{range .Findings}}<div class="gm-finding">
+{{template "finding-head" .}}
+<div class="gm-md">{{markdown .Message}}</div>
+</div>
+{{end}}{{end}}
 </div>
 </section>
 
@@ -83,7 +91,8 @@
 {{else if .Diff.Files}}
 {{range .Diff.Files}}<details class="gm-file">
 <summary><span class="gm-file__path">{{.Path}}</span> <span class="gm-file__stat"><span class="gm-added">+{{.Added}}</span> <span class="gm-deleted">−{{.Deleted}}</span></span></summary>
-<pre class="gm-diff">{{range .Lines}}<span class="gm-diff__{{.Kind}}">{{.Text}}</span>{{end}}</pre>
+{{if .IsMarkdown}}<p class="gm-preview"><a class="gm-tap" href="{{$path}}/preview?path={{.Path}}">Preview</a></p>
+{{end}}<pre class="gm-diff">{{range .Lines}}<span class="gm-diff__{{.Kind}}">{{.Text}}</span>{{end}}</pre>
 </details>
 {{end}}<p class="gm-footnote"><a class="gm-tap" href="{{$path}}/diff.patch">Full diff as text</a></p>
 {{else}}<p class="gm-empty">No changes.</p>
@@ -112,7 +121,7 @@
 
 <details class="sb-card gm-frozen">
 <summary>Ticket as given to this run</summary>
-<div class="sb-card__body">{{if .Body}}<div class="gm-text">{{.Body}}</div>{{else}}No description.{{end}}</div>
+<div class="sb-card__body">{{if .Body}}<div class="gm-md">{{markdown .Body}}</div>{{else}}No description.{{end}}</div>
 </details>
 
 {{if .Actions}}
@@ -130,9 +139,4 @@
 </section>
 {{end}}
 {{template "foot"}}
-{{define "finding"}}
-<div class="gm-finding">
-<p><span class="sb-tag">{{.Severity}}</span>{{if .File}} <span class="sb-mono">{{.File}}{{if .Line}}:{{.Line}}{{end}}</span>{{end}}</p>
-<p class="gm-text">{{.Message}}</p>
-</div>
-{{end}}
+{{define "finding-head"}}<p><span class="sb-tag">{{.Severity}}</span>{{if .File}} <span class="sb-mono">{{.File}}{{if .Line}}:{{.Line}}{{end}}</span>{{end}}</p>{{end}}

@@ -27,7 +27,7 @@
 <dt>Workflow</dt><dd>{{.Workflow}}</dd>
 <dt>Created</dt><dd>{{utc .CreatedAt}} by {{.CreatedBy}}</dd>
 </dl>{{end}}
-{{if .Body}}<div class="gm-text">{{.Body}}</div>{{else}}<p>No description.</p>{{end}}
+{{if .Body}}<div class="gm-md">{{markdown .Body}}</div>{{else}}<p>No description.</p>{{end}}
 </div>
 </section>
 {{template "foot"}}

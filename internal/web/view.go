@@ -12,7 +12,9 @@ import (
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/gate"
 	"github.com/vacuumware/gitomat/internal/ids"
+	"github.com/vacuumware/gitomat/internal/markdown"
 	"github.com/vacuumware/gitomat/internal/runstate"
+	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
 var templateFuncs = template.FuncMap{
@@ -29,6 +31,15 @@ var templateFuncs = template.FuncMap{
 	"badge":      func(label string) string { return stateBadges[label] },
 	"phaseTitle": func(phase string) string { return phaseTitles[phase] },
 	"actionForm": func(action string) actionForm { return actionForms[action] },
+	"markdown":   markdown.Render,
+	"agentText":  agentText,
+}
+
+// agentText reports whether an agent wrote the summary and findings of v. Those
+// of a command, or of an evaluator that failed, hold program output, which is
+// not Markdown.
+func agentText(v app.EvaluatorVerdict) bool {
+	return v.Runner != "" && v.Outcome != workflow.Error
 }
 
 func projectPath(project string) string { return "/projects/" + project }

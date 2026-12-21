@@ -69,6 +69,32 @@
 a.gm-lineage{color:var(--text-link);font-size:var(--type-body-md-size)}
 .gm-run-item > .gm-lineage{margin-left:var(--space-3)}
 
+/* Rendered Markdown. Headings stay smaller than the page's own, and wide tables
+   and code blocks scroll inside their own box. */
+.gm-md p,.gm-md ul,.gm-md ol,.gm-md pre,.gm-md table,.gm-md blockquote{margin:0 0 var(--space-3)}
+.gm-md ul,.gm-md ol{padding-left:var(--space-6)}
+.gm-md li > ul,.gm-md li > ol{margin-bottom:0}
+.gm-md h1,.gm-md h2,.gm-md h3,.gm-md h4,.gm-md h5,.gm-md h6{
+  margin:var(--space-4) 0 var(--space-2);color:var(--text-strong);
+  font:700 var(--type-body-md-size)/var(--type-body-md-line) var(--font-core);
+}
+.gm-md h1{font-size:var(--type-headline-sm-size);line-height:var(--type-headline-sm-line)}
+.gm-md h2{font-size:var(--type-body-lg-size);line-height:var(--type-body-lg-line)}
+.gm-md code{background:var(--surface-inset);font-family:var(--font-mono);font-size:var(--type-mono-data-size)}
+.gm-md pre{
+  padding:var(--space-2);overflow-x:auto;overflow-wrap:normal;
+  background:var(--surface-inset);border:var(--border-hair);
+  font:var(--type-mono-data-size)/var(--type-mono-data-line) var(--font-mono);
+}
+.gm-md pre.gm-text{overflow-wrap:anywhere}
+.gm-md table{display:block;max-width:100%;overflow-x:auto;overflow-wrap:normal;border-collapse:collapse}
+.gm-md th,.gm-md td{padding:var(--space-1) var(--space-2);border:var(--border-hair);vertical-align:top}
+.gm-md th{background:var(--surface-header);color:var(--text-strong)}
+.gm-md blockquote{padding-left:var(--space-3);border-left:4px solid var(--border-hairline);color:var(--text-muted)}
+.gm-md hr{margin:var(--space-4) 0;border:none;border-top:var(--border-hair)}
+.gm-md > :first-child{margin-top:0}
+.gm-md > :last-child{margin-bottom:0}
+
 /* Artifacts */
 .gm-artifacts{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:var(--space-3)}
 .gm-artifacts a{display:flex;flex-direction:column;gap:var(--space-1)}
@@ -82,6 +108,7 @@ a.gm-lineage{color:var(--text-link);font-size:var(--type-body-md-size)}
 .gm-frozen summary{font-weight:700}
 .gm-file__path{font-family:var(--font-mono);font-size:var(--type-mono-data-size)}
 .gm-file__stat{white-space:nowrap}
+.gm-main .gm-preview{margin:0;padding:0 var(--space-3)}
 .gm-diff{
   margin:0;border-top:var(--border-hair);white-space:pre-wrap;overflow-wrap:anywhere;
   font:var(--type-label-sm-size)/var(--type-mono-data-line) var(--font-mono);

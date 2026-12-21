@@ -3,8 +3,9 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
-
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -181,6 +182,66 @@ func TestRunStatusDiffAndLog(t *testing.T) {
 	log, err := RunLog(f.st, "demo/"+testRun)
 	if err != nil || len(log.Events) != len(r.events) || log.Events[0].Event != runstate.RunQueued {
 		t.Fatalf("log = %+v, %v", log, err)
+	}
+}
+
+func TestRunPreview(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	for _, name := range []string{"changed.md", "deleted.md", "unchanged.md", "replaced.md"} {
+		f.commitOnMain(name, "old\n")
+	}
+	r := f.execute(fakes(func(_ context.Context, req runner.Request) (runner.Result, error) {
+		for name, content := range map[string]string{
+			"changed.md": "# New\n", "docs/a & ü.md": "# Added\n", "notes.txt": "x\n", "UPPER.MD": "x\n",
+		} {
+			gittest.WriteFile(t, req.Worktree, name, content)
+		}
+		for _, name := range []string{"deleted.md", "replaced.md"} {
+			if err := os.Remove(filepath.Join(req.Worktree, name)); err != nil {
+				return runner.Result{}, err
+			}
+		}
+		for _, name := range []string{"link.md", "replaced.md"} {
+			if err := os.Symlink("unchanged.md", filepath.Join(req.Worktree, name)); err != nil {
+				return runner.Result{}, err
+			}
+		}
+		return runner.Result{}, nil
+	}, say(passVerdict)))
+	if r.state.Status != runstate.Accepted {
+		t.Fatalf("state = %+v", r.state)
+	}
+	// Neither the checkout nor a later commit may show through.
+	f.commitOnMain("changed.md", "later\n")
+
+	ctx := context.Background()
+	want := map[string]string{"changed.md": "# New\n", "docs/a & ü.md": "# Added\n"}
+	for name, text := range want {
+		got, err := RunPreview(ctx, f.st, f.getenv, "demo/"+testRun, name)
+		if err != nil || got != (RunPreviewResult{Project: "demo", TicketID: "ticket-001", RunID: testRun, Path: name, Text: text}) {
+			t.Errorf("preview of %s = %+v, %v", name, got, err)
+		}
+	}
+	for _, name := range []string{
+		"", "unchanged.md", "deleted.md", "notes.txt", "UPPER.MD", "link.md", "replaced.md", "missing.md", "docs",
+		"./changed.md", "docs/../changed.md", "../changed.md", "/changed.md", filepath.Join(f.repo, "changed.md"),
+	} {
+		_, err := RunPreview(ctx, f.st, f.getenv, "demo/"+testRun, name)
+		var appErr *Error
+		if !errors.As(err, &appErr) || appErr.Code != CodeNotFound {
+			t.Errorf("preview of %q: err = %v, want %s", name, err, CodeNotFound)
+		}
+	}
+
+	diff, err := RunDiff(ctx, f.st, f.getenv, "demo/"+testRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range diff.Files {
+		if _, previewed := want[file.Path]; file.IsMarkdown != previewed {
+			t.Errorf("%s: IsMarkdown = %t, want %t", file.Path, file.IsMarkdown, previewed)
+		}
 	}
 }
 

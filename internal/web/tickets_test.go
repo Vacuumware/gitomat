@@ -109,13 +109,13 @@ func TestLineage(t *testing.T) {
 func TestTicketsWithoutRunsAndDeletedTickets(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cliData[app.Ticket](f, "ticket", "new", "demo", "--title", "Later", "--body", "**Not** <b>rendered</b>", "--actor", "alice")
+	cliData[app.Ticket](f, "ticket", "new", "demo", "--title", "Later", "--body", "**Rendered** <b>text</b>", "--actor", "alice")
 	const (
 		path    = "/projects/demo/tickets/ticket-002"
 		command = "gm run new demo/ticket-002"
 	)
 	wantContains(t, f.page("/"), "Not started", `href="`+path+`"`, "demo/002 · 0 runs")
-	wantContains(t, f.page(path), "Not started", command, "**Not** &lt;b&gt;rendered&lt;/b&gt;")
+	wantContains(t, f.page(path), "Not started", command, "<strong>Rendered</strong> &lt;b&gt;text&lt;/b&gt;")
 
 	cliData[app.TicketDeleteResult](f, "ticket", "delete", "demo/ticket-002")
 	for _, target := range []string{"/", "/?state=closed", "/projects/demo", "/projects/demo?state=closed"} {

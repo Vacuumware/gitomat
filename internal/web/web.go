@@ -82,6 +82,7 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 	mux.HandleFunc("GET /projects/{project}", s.projectTickets)
 	mux.HandleFunc("GET /projects/{project}/runs/{run}", s.withRun(s.runPage))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/diff.patch", s.withRun(s.diffPatch))
+	mux.HandleFunc("GET /projects/{project}/runs/{run}/preview", s.withRun(s.previewPage))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/artifacts/{file}", s.withRun(s.artifact))
 	mux.HandleFunc("GET /projects/{project}/tickets/{ticket}", s.ticketPage)
 	for name, act := range map[string]actionFunc{
@@ -177,6 +178,15 @@ func (s *server) diffPatch(w http.ResponseWriter, r *http.Request, ref ids.Ref) 
 	for _, f := range res.Files {
 		io.WriteString(w, f.Patch)
 	}
+}
+
+func (s *server) previewPage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
+	res, err := app.RunPreview(r.Context(), s.st, s.getenv, ref.String(), r.URL.Query().Get("path"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.render(w, http.StatusOK, "preview.html", res)
 }
 
 func (s *server) ticketPage(w http.ResponseWriter, r *http.Request) {

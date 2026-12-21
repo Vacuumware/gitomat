@@ -8,6 +8,8 @@ import (
 
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/runstate"
+	"github.com/vacuumware/gitomat/internal/verdict"
+	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
 func TestTicketListGroupsAndOrder(t *testing.T) {
@@ -91,6 +93,45 @@ func TestNestedRuns(t *testing.T) {
 	ticket.Runs = nil
 	if got := nested(runstate.Closed); len(got) != 0 {
 		t.Errorf("ticket without readable runs nests %q", got)
+	}
+}
+
+// TestOnlyAgentTextIsRendered checks which summaries and findings of a run page
+// are Markdown.
+func TestOnlyAgentTextIsRendered(t *testing.T) {
+	findings := []verdict.Finding{{Severity: "nit", Message: "**message**"}}
+	const (
+		renderedSummary = `<div class="gm-md"><p><strong>summary</strong></p>`
+		renderedMessage = `<div class="gm-md"><p><strong>message</strong></p>`
+		plainSummary    = `<p class="gm-text">**summary**</p>`
+		plainMessage    = `<p class="gm-text">**message**</p>`
+	)
+	evaluator := func(runner, outcome string) app.RunDetail {
+		return app.RunDetail{Verdicts: []app.EvaluatorVerdict{
+			{Evaluator: "review", Runner: runner, Outcome: outcome, Summary: "**summary**", Findings: findings},
+		}}
+	}
+	for _, c := range []struct {
+		name   string
+		detail app.RunDetail
+		want   []string
+	}{
+		{"agent", evaluator("claude", workflow.Fail), []string{renderedSummary, renderedMessage}},
+		{"failed agent", evaluator("claude", workflow.Error), []string{plainSummary, plainMessage}},
+		{"command", evaluator("", workflow.Fail), []string{plainSummary, plainMessage}},
+		{"v0.1 review", app.RunDetail{
+			Reviews: []app.Review{{Verdict: "fail", Summary: "**summary**"}}, Findings: findings,
+		}, []string{renderedSummary, renderedMessage}},
+	} {
+		var page strings.Builder
+		if err := templates.ExecuteTemplate(&page, "run.html", newRunPage(c.detail, "")); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{renderedSummary, renderedMessage, plainSummary, plainMessage} {
+			if got, want := strings.Contains(page.String(), s), slices.Contains(c.want, s); got != want {
+				t.Errorf("%s: page contains %q = %t, want %t", c.name, s, got, want)
+			}
+		}
 	}
 }
 

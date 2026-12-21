@@ -24,6 +24,13 @@ type Change struct {
 	Status  string
 }
 
+// IsMarkdown reports whether the change leaves a regular .md file at head, as
+// opposed to deleting it or making it a symlink or submodule.
+func (c Change) IsMarkdown() bool {
+	regular := c.NewMode == "100644" || c.NewMode == "100755"
+	return regular && strings.HasSuffix(c.Path, ".md")
+}
+
 // DiffChanges lists the changes between commits base and head. Every diff
 // gm uses for a check passes --no-renames, so moving a file away shows up as
 // a deletion of its old path.
@@ -52,12 +59,14 @@ func DiffChanges(ctx context.Context, repo, base, head string) ([]Change, error)
 }
 
 // FilePatch is the unified diff of one changed file. Added and Deleted count
-// its changed lines and are zero for a binary file.
+// its changed lines and are zero for a binary file. IsMarkdown has the meaning
+// of Change.IsMarkdown.
 type FilePatch struct {
-	Path    string `json:"path"`
-	Added   int    `json:"added"`
-	Deleted int    `json:"deleted"`
-	Patch   string `json:"patch"`
+	Path       string `json:"path"`
+	Added      int    `json:"added"`
+	Deleted    int    `json:"deleted"`
+	Patch      string `json:"patch"`
+	IsMarkdown bool   `json:"-"`
 }
 
 const patchHeader = "diff --git "
@@ -104,8 +113,8 @@ func (p FilePatch) Lines() []PatchLine {
 	return lines
 }
 
-func newFilePatch(path, patch string) FilePatch {
-	p := FilePatch{Path: path, Patch: patch}
+func newFilePatch(c Change, patch string) FilePatch {
+	p := FilePatch{Path: c.Path, Patch: patch, IsMarkdown: c.IsMarkdown()}
 	for _, l := range p.Lines() {
 		switch l.Kind {
 		case LineAdded:
@@ -140,7 +149,7 @@ func DiffFiles(ctx context.Context, repo, base, head string) ([]FilePatch, error
 		if len(patches) < n {
 			return nil, fmt.Errorf("git diff has no patch for %s", c.Path)
 		}
-		files = append(files, newFilePatch(c.Path, strings.Join(patches[:n], "")))
+		files = append(files, newFilePatch(c, strings.Join(patches[:n], "")))
 		patches = patches[n:]
 	}
 	if len(patches) > 0 {
@@ -217,7 +226,7 @@ func treeSymlinks(ctx context.Context, repo, rev string) (map[string]string, err
 		if len(fields) != 3 || fields[0] != symlinkMode {
 			continue
 		}
-		target, err := Run(ctx, repo, "cat-file", "blob", fields[2])
+		target, err := Blob(ctx, repo, fields[2])
 		if err != nil {
 			return nil, err
 		}

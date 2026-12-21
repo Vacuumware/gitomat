@@ -25,6 +25,11 @@ func ShowFile(ctx context.Context, repo, rev, path string) ([]byte, error) {
 	return []byte(out), nil
 }
 
+// Blob returns the content of the blob object sha.
+func Blob(ctx context.Context, repo, sha string) (string, error) {
+	return Run(ctx, repo, "cat-file", "blob", sha)
+}
+
 // StatusSnapshot returns git status --porcelain listing every untracked file
 // individually, so any file a read-only step creates, modifies, or deletes
 // changes the snapshot.

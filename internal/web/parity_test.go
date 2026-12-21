@@ -20,6 +20,7 @@ import (
 	"github.com/vacuumware/gitomat/internal/cli"
 	"github.com/vacuumware/gitomat/internal/gittest"
 	"github.com/vacuumware/gitomat/internal/ids"
+	"github.com/vacuumware/gitomat/internal/markdown"
 	"github.com/vacuumware/gitomat/internal/runner"
 	"github.com/vacuumware/gitomat/internal/runstate"
 )
@@ -292,7 +293,7 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 
 	ticket := "No description."
 	if d.Body != "" {
-		ticket = collapse(d.Body)
+		ticket = visible(string(markdown.Render(d.Body)))
 	}
 	check("frozen ticket", all(`<details class="sb-card gm-frozen">\s*<summary>.*?</summary>(.*?)</details>`, body), []string{ticket})
 
@@ -413,7 +414,7 @@ func (f *fixture) checkDiff(runID, section string) {
 		want = append(want, fmt.Sprintf("%s +%d −%d\n%s", file.Path, file.Added, file.Deleted, file.Patch))
 	}
 	var got []string
-	filePattern := regexp.MustCompile(`(?s)<summary>(.*?)</summary>\s*<pre class="gm-diff">(.*?)</pre>`)
+	filePattern := regexp.MustCompile(`(?s)<summary>(.*?)</summary>\s*(?:<p class="gm-preview">.*?</p>\s*)?<pre class="gm-diff">(.*?)</pre>`)
 	for _, m := range filePattern.FindAllStringSubmatch(section, -1) {
 		got = append(got, visible(m[1])+"\n"+verbatim(m[2]))
 	}

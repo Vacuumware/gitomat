@@ -434,7 +434,7 @@ func TestStylesheet(t *testing.T) {
 	if !strings.HasPrefix(css, string(vendored)) {
 		t.Error("the stylesheet does not start with the unchanged s-bahn.css")
 	}
-	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add", ".gm-pill", ".gm-tab", ".gm-nested", ".gm-lineage")
+	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add", ".gm-pill", ".gm-tab", ".gm-nested", ".gm-lineage", ".gm-md")
 	if strings.Contains(css, "http://") || strings.Contains(css, "https://") {
 		t.Error("the stylesheet contains an external URL")
 	}
@@ -506,6 +506,9 @@ func TestRouting(t *testing.T) {
 		{"/projects/demo/runs/..%2F" + firstRun, http.StatusBadRequest},
 		{"/projects/demo/runs/run-001/diff.patch", http.StatusBadRequest},
 		{"/projects/demo/runs/run-001/artifacts/x.png", http.StatusBadRequest},
+		{"/projects/demo/runs/run-001/preview?path=README.md", http.StatusBadRequest},
+		{"/projects/demo/runs/ticket-001-run-009/preview?path=README.md", http.StatusNotFound},
+		{firstRunPath + "/preview", http.StatusNotFound},
 		{"/projects/demo/tickets/ticket-1", http.StatusBadRequest},
 		{"/projects/De%20mo/tickets/ticket-001", http.StatusBadRequest},
 		{"/projects/demo/runs/ticket-001-run-009", http.StatusNotFound},
