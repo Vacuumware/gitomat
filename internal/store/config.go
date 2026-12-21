@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/vacuumware/gitomat/internal/ids"
 	"github.com/vacuumware/gitomat/internal/protect"
+	"github.com/vacuumware/gitomat/internal/runstate"
 )
 
 const (
@@ -25,7 +27,17 @@ const (
 	DefaultKillGrace          = 10 * time.Second
 	DefaultMaxConcurrentSteps = 2
 	DefaultWorkflowName       = "default"
+	DefaultNotifyTimeout      = 10 * time.Second
 )
+
+// NotifyStates lists the run states notify.on accepts.
+var NotifyStates = []string{
+	runstate.Accepted, runstate.Unchecked, runstate.Rejected, runstate.Errored,
+	runstate.Merged, runstate.Cancelled,
+}
+
+// defaultNotifyOn is used when notify.on is omitted.
+var defaultNotifyOn = []string{runstate.Accepted, runstate.Unchecked, runstate.Rejected, runstate.Errored}
 
 // ErrNoConfig is returned by LoadConfig when config.yaml does not exist yet.
 var ErrNoConfig = errors.New("config.yaml does not exist")
@@ -49,6 +61,7 @@ type Config struct {
 	AllowedOrigin string             `yaml:"allowed_origin,omitempty"`
 	Defaults      Defaults           `yaml:"defaults,omitempty"`
 	Limits        Limits             `yaml:"limits,omitempty"`
+	Notify        Notify             `yaml:"notify,omitempty"`
 	Projects      map[string]Project `yaml:"projects,omitempty"`
 }
 
@@ -61,6 +74,30 @@ type Defaults struct {
 
 type Limits struct {
 	MaxConcurrentSteps *int `yaml:"max_concurrent_steps,omitempty"`
+}
+
+// Notify configures the command run when a run enters one of the On states.
+type Notify struct {
+	Command []string `yaml:"command,omitempty"`
+	On      []string `yaml:"on,omitempty"`
+	Timeout Duration `yaml:"timeout,omitempty"`
+}
+
+// Enabled reports whether Command is to be run for a run entering state.
+func (n Notify) Enabled(state string) bool {
+	on := n.On
+	if len(on) == 0 {
+		on = defaultNotifyOn
+	}
+	return len(n.Command) > 0 && slices.Contains(on, state)
+}
+
+// EffectiveTimeout returns the time limit of Command.
+func (n Notify) EffectiveTimeout() time.Duration {
+	if n.Timeout == 0 {
+		return DefaultNotifyTimeout
+	}
+	return time.Duration(n.Timeout)
 }
 
 type Project struct {
@@ -162,6 +199,9 @@ func (c *Config) Validate(getenv func(string) string) error {
 	if m := c.Limits.MaxConcurrentSteps; m != nil && *m < 1 {
 		return configErrorf("limits.max_concurrent_steps must be at least 1, got %d", *m)
 	}
+	if err := validateNotify(c.Notify); err != nil {
+		return err
+	}
 	for name, p := range c.Projects {
 		if err := validateProject(name, p); err != nil {
 			return err
@@ -169,6 +209,18 @@ func (c *Config) Validate(getenv func(string) string) error {
 	}
 	_, err := c.Settings(getenv)
 	return err
+}
+
+func validateNotify(n Notify) error {
+	if len(n.Command) > 0 && n.Command[0] == "" {
+		return configErrorf("notify.command must start with a non-empty program name")
+	}
+	for _, state := range n.On {
+		if !slices.Contains(NotifyStates, state) {
+			return configErrorf("notify.on: unknown state %q, must be one of %s", state, strings.Join(NotifyStates, ", "))
+		}
+	}
+	return nil
 }
 
 func validateProject(name string, p Project) error {
@@ -245,8 +297,10 @@ func validOriginPort(port string) bool {
 }
 
 // DecodeConfig strictly decodes config.yaml: unknown keys, wrong types,
-// non-integer scalars in integer fields, explicitly empty default_workflow
-// values, and multiple YAML documents are rejected. It does not run Validate.
+// non-integer scalars in integer fields, explicitly empty default_workflow,
+// notify.command, notify.on, and notify.timeout values, non-string elements in
+// those notify lists, merge keys that supply notify values, and multiple YAML
+// documents are rejected. It does not run Validate.
 func DecodeConfig(data []byte) (*Config, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -275,8 +329,10 @@ func DecodeConfig(data []byte) (*Config, error) {
 }
 
 // checkConfigScalars enforces what struct decoding cannot see: the YAML
-// decoder truncates floats such as 1.5 into int fields, and an explicit
-// default_workflow: "" is indistinguishable from an omitted one once decoded.
+// decoder truncates floats such as 1.5 into int fields, turns numbers and
+// booleans in string lists into strings and drops nulls from them, and an
+// explicitly empty default_workflow or notify value passes for an omitted one
+// once decoded.
 func checkConfigScalars(doc *yaml.Node) error {
 	root := resolveNode(doc)
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
@@ -292,6 +348,9 @@ func checkConfigScalars(doc *yaml.Node) error {
 			return err
 		}
 	}
+	if err := checkNotifyScalars(root); err != nil {
+		return err
+	}
 	projects := mappingValue(root, "projects")
 	if projects == nil || projects.Kind != yaml.MappingNode {
 		return nil
@@ -306,9 +365,44 @@ func checkConfigScalars(doc *yaml.Node) error {
 	return nil
 }
 
+// checkNotifyScalars rejects merge keys that supply notify values, because
+// mappingValue sees only the keys written directly in a mapping.
+func checkNotifyScalars(root *yaml.Node) error {
+	if mergesKey(root, "notify") {
+		return fmt.Errorf("line %d: notify must not be set through a merge key (<<)", mappingValue(root, "<<").Line)
+	}
+	notify := mappingValue(root, "notify")
+	if n := mappingValue(notify, "<<"); n != nil {
+		return fmt.Errorf("line %d: merge keys (<<) are not supported in notify", n.Line)
+	}
+	for _, key := range []string{"command", "on"} {
+		if n := mappingValue(notify, key); n != nil {
+			if err := requireStrings("notify."+key, n); err != nil {
+				return err
+			}
+		}
+	}
+	if n := mappingValue(notify, "timeout"); n != nil && n.ShortTag() == "!!null" {
+		return fmt.Errorf("line %d: notify.timeout must be a duration string like \"10s\" when set", n.Line)
+	}
+	return nil
+}
+
 func requireInt(field string, n *yaml.Node) error {
 	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!int" {
 		return fmt.Errorf("line %d: %s must be an integer, got %q", n.Line, field, n.Value)
+	}
+	return nil
+}
+
+func requireStrings(field string, n *yaml.Node) error {
+	if len(n.Content) == 0 {
+		return fmt.Errorf("line %d: %s must be a non-empty list when set", n.Line, field)
+	}
+	for _, item := range n.Content {
+		if v := resolveNode(item); v.Kind != yaml.ScalarNode || v.ShortTag() != "!!str" {
+			return fmt.Errorf("line %d: %s must contain only strings, got %q", item.Line, field, v.Value)
+		}
 	}
 	return nil
 }
@@ -326,6 +420,22 @@ func mappingValue(n *yaml.Node, key string) *yaml.Node {
 		}
 	}
 	return nil
+}
+
+// mergesKey reports whether a merge key (<<) in mapping n supplies key, directly
+// or through nested merges.
+func mergesKey(n *yaml.Node, key string) bool {
+	merged := mappingValue(n, "<<")
+	if merged == nil {
+		return false
+	}
+	sources := []*yaml.Node{merged}
+	if merged.Kind == yaml.SequenceNode {
+		sources = merged.Content
+	}
+	return slices.ContainsFunc(sources, func(source *yaml.Node) bool {
+		return mappingValue(source, key) != nil || mergesKey(source, key)
+	})
 }
 
 func resolveNode(n *yaml.Node) *yaml.Node {

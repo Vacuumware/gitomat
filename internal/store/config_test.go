@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -81,6 +83,116 @@ func TestMinimalConfigDefaults(t *testing.T) {
 	}
 	if got := c.Projects["demo"].Workflow(); got != "default" {
 		t.Fatalf("omitted default_workflow = %q, want default", got)
+	}
+}
+
+func TestNotifyConfig(t *testing.T) {
+	all := []string{"accepted", "unchecked", "rejected", "errored", "merged", "cancelled"}
+	cases := map[string]struct {
+		doc     string
+		enabled []string
+		timeout time.Duration
+	}{
+		"omitted":         {"", nil, 10 * time.Second},
+		"without command": {"notify:\n  on: [merged]\n", nil, 10 * time.Second},
+		"defaults":        {"notify:\n  command: [/bin/x]\n", all[:4], 10 * time.Second},
+		"quoted scalars":  {"notify:\n  command: [/bin/x, \"1\", 'true', \"null\"]\n", all[:4], 10 * time.Second},
+		"custom":          {"notify:\n  command: [/bin/x, \"\"]\n  on: [merged, cancelled]\n  timeout: 3s\n", all[4:], 3 * time.Second},
+	}
+	for name, tc := range cases {
+		c, err := DecodeConfig([]byte("schema_version: 1\n" + tc.doc))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if err := c.Validate(env()); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		var enabled []string
+		for _, state := range append([]string{"queued", "landing"}, all...) {
+			if c.Notify.Enabled(state) {
+				enabled = append(enabled, state)
+			}
+		}
+		if !slices.Equal(enabled, tc.enabled) || c.Notify.EffectiveTimeout() != tc.timeout {
+			t.Errorf("%s: enabled for %v with timeout %s", name, enabled, c.Notify.EffectiveTimeout())
+		}
+		data, err := EncodeConfig(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again, err := DecodeConfig(data); err != nil || !reflect.DeepEqual(again, c) {
+			t.Errorf("%s: round trip = %+v, %v\n%s", name, again, err, data)
+		}
+	}
+}
+
+func TestMergeKeysOutsideNotify(t *testing.T) {
+	const settings = `{listen: "127.0.0.1:9000", limits: {max_concurrent_steps: 3}}`
+	cases := map[string]struct {
+		doc    string
+		notify bool
+	}{
+		"mapping":     {"<<: " + settings + "\n", false},
+		"list":        {"<<: [" + settings + ", {defaults: {runner: claude}}]\n", false},
+		"nested":      {"<<: {<<: " + settings + "}\n", false},
+		"with notify": {"<<: " + settings + "\nnotify:\n  command: [/bin/x]\n", true},
+	}
+	for name, tc := range cases {
+		c, err := DecodeConfig([]byte("schema_version: 1\n" + tc.doc))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if err := c.Validate(env()); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if c.Listen != "127.0.0.1:9000" || c.Limits.MaxConcurrentSteps == nil || *c.Limits.MaxConcurrentSteps != 3 {
+			t.Errorf("%s: merged values are missing: %+v", name, c)
+		}
+		if c.Notify.Enabled("accepted") != tc.notify {
+			t.Errorf("%s: notify enabled = %v, want %v", name, !tc.notify, tc.notify)
+		}
+	}
+}
+
+func TestNotifyConfigRejects(t *testing.T) {
+	cases := map[string]struct{ doc, want string }{
+		"unknown state":       {"command: [x]\n  on: [accepted, landed]", `unknown state "landed"`},
+		"non-notifiable":      {"on: [queued]", `unknown state "queued"`},
+		"empty on":            {"command: [x]\n  on: []", "notify.on must be a non-empty list"},
+		"null on":             {"command: [x]\n  on:", "notify.on must be a non-empty list"},
+		"empty command":       {"command: []", "notify.command must be a non-empty list"},
+		"null command":        {"command:", "notify.command must be a non-empty list"},
+		"empty program":       {"command: [\"\", x]", "notify.command must start with"},
+		"null program":        {"command: [null, /bin/foo]", "notify.command must contain only strings"},
+		"null argument":       {"command: [x, ~]", "notify.command must contain only strings"},
+		"number argument":     {"command: [x, 1]", `notify.command must contain only strings, got "1"`},
+		"boolean argument":    {"command: [x, true]", `notify.command must contain only strings, got "true"`},
+		"aliased null":        {"command: [x, &n null, *n]", "notify.command must contain only strings"},
+		"null state":          {"command: [x]\n  on: [null]", "notify.on must contain only strings"},
+		"null among states":   {"command: [x]\n  on: [accepted, null]", "notify.on must contain only strings"},
+		"command as a string": {"command: x", "cannot unmarshal"},
+		"bad timeout":         {"timeout: soon", "invalid duration"},
+		"zero timeout":        {"timeout: 0s", "greater than zero"},
+		"negative timeout":    {"timeout: -1s", "greater than zero"},
+		"null timeout":        {"command: [x]\n  timeout:", "notify.timeout must be a duration string"},
+		"merged values":       {"<<: {command: [null, /bin/foo], on: []}", "merge keys (<<) are not supported"},
+		"merged list":         {"<<: [{command: [x]}, {timeout: null}]", "merge keys (<<) are not supported"},
+		"top-level merge":     {"timeout: 1s\n<<: {notify: {command: [null, /bin/foo]}}", "notify must not be set through a merge key"},
+		"top-level list":      {"timeout: 1s\n<<: [{listen: x}, {notify: {on: []}}]", "notify must not be set through a merge key"},
+		"nested merge":        {"timeout: 1s\n<<: {<<: {notify: {on: []}}}", "notify must not be set through a merge key"},
+		"unknown key":         {"retries: 3", "retries"},
+	}
+	for name, tc := range cases {
+		c, err := DecodeConfig([]byte("schema_version: 1\nnotify:\n  " + tc.doc + "\n"))
+		if err == nil {
+			err = c.Validate(env())
+		}
+		var ce *ConfigError
+		if !errors.As(err, &ce) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want a ConfigError with %q", name, err, tc.want)
+		}
 	}
 }
 

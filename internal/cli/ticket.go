@@ -17,6 +17,7 @@ func openStore(inv *invocation) (*store.Store, error) {
 	if err != nil {
 		return nil, app.Errorf(app.CodeIO, "resolve state directory: %v", err)
 	}
+	st.Log = inv.stderr
 	return st, nil
 }
 

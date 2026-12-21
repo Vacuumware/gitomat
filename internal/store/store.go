@@ -5,6 +5,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,14 +17,17 @@ const DefaultGitignore = "locks/\n*.lock\nworktrees/\n"
 
 // Store is a handle on a resolved state directory.
 type Store struct {
-	Root   string
+	Root string
+	// Log receives problems that do not fail the operation they occur in. New
+	// sets it to io.Discard.
+	Log    io.Writer
 	getenv func(string) string
 }
 
 // New returns a Store rooted at root. getenv supplies environment overrides
 // (GM_LISTEN, GM_ALLOWED_ORIGIN) used when validating config.yaml.
 func New(root string, getenv func(string) string) *Store {
-	return &Store{Root: root, getenv: getenv}
+	return &Store{Root: root, Log: io.Discard, getenv: getenv}
 }
 
 // Getenv uses the same environment as config validation.
