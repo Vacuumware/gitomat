@@ -74,3 +74,33 @@ func TestLastWritable(t *testing.T) {
 		t.Error("accepted workflow without writable agent")
 	}
 }
+
+func TestIncludePriorFindings(t *testing.T) {
+	for _, c := range []struct {
+		old, new string
+		want     bool
+	}{
+		{"readonly: true", "readonly: true, include_prior_findings: true", true},
+		{"readonly: true", "readonly: true, include_prior_findings: false", false},
+	} {
+		w, err := Parse("demo.md", []byte(strings.Replace(valid, c.old, c.new, 1)))
+		if err != nil || w.Steps[2].IncludePriorFindings != c.want {
+			t.Errorf("%q: %v", c.new, err)
+		}
+	}
+	if w, err := Parse("demo.md", []byte(valid)); err != nil || w.Steps[2].IncludePriorFindings {
+		t.Errorf("default must be false: %v", err)
+	}
+	for _, c := range [][2]string{
+		{"runner: codex", "runner: codex, include_prior_findings: true"},
+		{"runner: codex", "runner: codex, include_prior_findings: false"},
+		{"cmd: [go, test]", "cmd: [go, test], include_prior_findings: true"},
+		{"type: gate}", "type: gate, include_prior_findings: true}"},
+		{"readonly: true", "readonly: true, include_prior_findings: yes"},
+		{"readonly: true", "readonly: true, include_prior_findings: 'true'"},
+	} {
+		if _, err := Parse("demo.md", []byte(strings.Replace(valid, c[0], c[1], 1))); err == nil || !strings.Contains(err.Error(), "demo.md") {
+			t.Errorf("%q => %q: %v", c[0], c[1], err)
+		}
+	}
+}

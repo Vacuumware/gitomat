@@ -95,7 +95,7 @@ max_rounds: 3
 steps:
   - id: implement
     type: agent
-    runner: codex
+    runner: claude
     timeout: 30m
   - id: test
     type: exec
@@ -104,8 +104,9 @@ steps:
     on_fail: implement
   - id: review
     type: agent
-    runner: claude
+    runner: codex
     readonly: true
+    include_prior_findings: true
     timeout: 15m
     on_fail: implement
   - id: approve
@@ -113,10 +114,13 @@ steps:
 ---
 
 ## implement
-Implement the ticket cleanly and add tests.
+Implement the ticket cleanly, follow AGENTS.md, and add or update tests.
 
 ## review
-Review the diff for correctness, clarity, and adherence to AGENTS.md.
+Review the diff against the ticket and AGENTS.md.
+The `test` step has already run and passed; do not re-run the test suite.
+Fail only on genuine blockers: spec or contract violations, broken behavior, security issues, or missing tests for new logic. Do not fail on style nits or optional refactors.
+If prior-round findings are included, verify whether each was resolved and fail only if a prior blocker remains or the fix introduced a new blocker.
 ```
 
 Frontmatter fields (strict, `KnownFields(true)`):
@@ -125,13 +129,14 @@ Frontmatter fields (strict, `KnownFields(true)`):
 |---|---|---|
 | `schema_version` | workflow | required, `1` |
 | `name` | workflow | required, equals file name without `.md`, matches the workflow name regex |
-| `max_rounds` | workflow | required, ≥ 1; maximum total `on_fail` loop-back jumps allowed per run |
+| `max_rounds` | workflow | required, ≥ 1; maximum total attempts per run, counting the first attempt (so at most `max_rounds - 1` `on_fail` loop-back jumps) |
 | `steps` | workflow | required, non-empty ordered list |
 | `id` | all | required, unique, matches step ID regex |
 | `type` | all | required: `agent` \| `exec` \| `gate` |
 | `runner` | agent | optional; falls back to `defaults.runner` |
 | `model` | agent | optional; falls back to `defaults.model` |
 | `readonly` | agent | optional bool, default false. `true` = review step: runs read-only and must return a strict JSON verdict |
+| `include_prior_findings` | readonly agent | optional bool, default false. `true` = on later rounds, the review prompt includes this step's verdict from its previous attempt (§4.4). Rejected on any other step |
 | `cmd` | exec | required for `exec`: non-empty argv array of strings, run directly (never via a shell) |
 | `timeout` | agent, exec | optional Go duration; falls back to `defaults.step_timeout` |
 | `on_fail` | exec, readonly agent | optional; ID of an earlier writable `agent` step |
@@ -391,10 +396,11 @@ Read-only agent steps must produce a single JSON object (the final message) matc
 - `pass` with any `blocker` finding is treated as `fail`.
 - A harness that reports failure (non-zero exit, Claude `is_error: true` or `subtype != "success"`) is `runner_error` even if the message looks like a verdict.
 - Invalid JSON, schema error, ambiguous keys, non-zero exit, or timeout: **fail closed immediately** (`invalid_verdict`, `runner_error`, or `timeout`) — no silent automatic retry.
-- `fail`: if `on_fail` is set and `loop_backs_taken < max_rounds`, increment `round`, append `loop_back`, and jump to `on_fail`; otherwise fail with `rounds_exhausted` (or `check_failed` if no `on_fail`).
+- `fail`: if `on_fail` is set and `round < max_rounds`, increment `round`, append `loop_back`, and jump to `on_fail`; otherwise fail with `rounds_exhausted` (or `check_failed` if no `on_fail`). `max_rounds` counts total attempts: `max_rounds: 1` never loops back, and `max_rounds: 3` allows 3 attempts (2 loop-backs).
 - **Loop-back failure context**: when jumping via `on_fail`, the prompt envelope for the target writable agent step includes a `## Prior Failure Context` section containing:
   - For `exec`: failing step ID, command, exit code, and the last 4 KiB of combined stderr/stdout.
   - For `readonly` review: failing step ID, `summary`, and the structured `findings` list.
+- **Prior review findings**: a `readonly` review step with `include_prior_findings: true` whose own earlier attempt in this run returned a verdict gets a `## Prior Review Findings` section (step ID, round, verdict, `summary`, and `findings` of that previous attempt) before the diffs. With the default `false`, review prompts stay fresh on every round.
 - **Reviewer prompt**: includes the ticket, full diff `base_sha..head_sha`, incremental diff `parent_head..head_sha` for `revise` runs, and `parent_base..base_sha` summary for `update` runs.
 
 ### 4.5 Gate preconditions
@@ -516,7 +522,7 @@ type Result struct {
 3. Run context (`run_id`, `base_sha`, `head_sha`, `GM_ARTIFACTS_DIR`).
 4. Revision comment + `actor` (if `revise`).
 5. Prior failure context (if `loop_back` via `on_fail`, §4.4).
-6. Diffs (for `readonly` review steps, §4.4) and strict JSON verdict format instructions.
+6. Prior review findings (for `readonly` review steps with `include_prior_findings: true` that have an earlier verdict in this run, §4.4), then diffs (for `readonly` review steps, §4.4) and strict JSON verdict format instructions.
 
 ### 5.3 Day-one harnesses (verified on target VM)
 

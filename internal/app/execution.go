@@ -51,6 +51,13 @@ type execution struct {
 	passed map[string]string
 	// failureContext describes the failure that looped back to the next step.
 	failureContext string
+	// priorReviews maps a review step to the verdict of its latest attempt.
+	priorReviews map[string]priorReview
+}
+
+type priorReview struct {
+	round   int
+	verdict verdict.Verdict
 }
 
 // execute runs steps until the run waits at its gate, fails, or is stopped.
@@ -500,6 +507,10 @@ func (e *execution) finishReview(s *stepRun) error {
 	if err := store.WriteJSON(e.stepFile(s, "verdict.json"), v); err != nil {
 		return err
 	}
+	if e.priorReviews == nil {
+		e.priorReviews = map[string]priorReview{}
+	}
+	e.priorReviews[s.ID] = priorReview{e.round, v}
 	reviewed := s.event(runstate.ReviewVerdict, e.round)
 	reviewed.CommitSHA = e.head
 	reviewed.Detail = map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": v.Findings}
@@ -525,10 +536,10 @@ func (e *execution) loopBack(s *stepRun, reason, msg, failureContext string, bef
 	events := append(before, failed)
 
 	var failure *stepFailure
-	switch loopsTaken := e.round - 1; {
+	switch {
 	case s.OnFail == "":
 		failure = failf(reason, "%s", msg)
-	case loopsTaken >= e.wf.MaxRounds:
+	case e.round >= e.wf.MaxRounds:
 		failure = failf(runstate.RoundsExhausted, "%s; max_rounds (%d) exhausted", msg, e.wf.MaxRounds)
 	default:
 		events = append(events, runstate.Event{

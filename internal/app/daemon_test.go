@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -318,8 +319,85 @@ func TestBlockerExhaustsRounds(t *testing.T) {
 			loops++
 		}
 	}
-	if loops != 2 || r.state.Round != 3 {
+	// max_rounds: 2 allows 2 attempts, so 1 loop-back.
+	if loops != 1 || r.state.Round != 2 {
 		t.Fatalf("loops = %d, round = %d", loops, r.state.Round)
+	}
+}
+
+// TestMaxRoundsCountsAttempts checks that max_rounds: N allows N attempts in
+// total: max_rounds: 1 never loops back, and max_rounds: 3 loops back twice.
+func TestMaxRoundsCountsAttempts(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ maxRounds, wantLoops int }{{1, 0}, {3, 2}} {
+		t.Run(strconv.Itoa(c.maxRounds), func(t *testing.T) {
+			t.Parallel()
+			wf := strings.Replace(workflowWithCmd(`["true"]`), "max_rounds: 2", "max_rounds: "+strconv.Itoa(c.maxRounds), 1)
+			f := newRunFixture(t, wf)
+			attempts := 0
+			r := f.execute(fakes(writes(t, "a", "x"), func(context.Context, runner.Request) (runner.Result, error) {
+				attempts++
+				return runner.Result{FinalMessage: `{"verdict":"fail","summary":"s","findings":[]}`}, nil
+			}))
+			wantFailed(t, r, runstate.RoundsExhausted)
+			loops := 0
+			for _, e := range r.events {
+				if e.Event == runstate.LoopBack {
+					loops++
+				}
+			}
+			if attempts != c.maxRounds || loops != c.wantLoops || r.state.Round != c.maxRounds {
+				t.Fatalf("attempts = %d, loops = %d, round = %d", attempts, loops, r.state.Round)
+			}
+		})
+	}
+}
+
+// TestIncludePriorFindings checks that a review step with
+// include_prior_findings: true sees its previous verdict from round 2 on,
+// while the default keeps every review prompt fresh.
+func TestIncludePriorFindings(t *testing.T) {
+	t.Parallel()
+	for _, include := range []bool{true, false} {
+		t.Run(strconv.FormatBool(include), func(t *testing.T) {
+			t.Parallel()
+			wf := strings.Replace(workflowWithCmd(`["true"]`), "max_rounds: 2", "max_rounds: 3", 1)
+			if include {
+				wf = strings.Replace(wf, "readonly: true", "readonly: true\n    include_prior_findings: true", 1)
+			}
+			f := newRunFixture(t, wf)
+			reviews := 0
+			r := f.execute(fakes(writes(t, "a", "x"), func(context.Context, runner.Request) (runner.Result, error) {
+				reviews++
+				if reviews < 3 {
+					return runner.Result{FinalMessage: fmt.Sprintf(`{"verdict":"fail","summary":"Round %d needs work.","findings":[{"severity":"major","message":"finding of round %d"}]}`, reviews, reviews)}, nil
+				}
+				return runner.Result{FinalMessage: passVerdict}, nil
+			}))
+			if r.state.Status != runstate.WaitingGate {
+				t.Fatalf("state = %+v\nevents = %v", r.state, eventNames(r))
+			}
+			r1 := f.stepFile(testRun, "review-r1.prompt.md")
+			if strings.Contains(r1, "Prior Review Findings") {
+				t.Errorf("round 1 review prompt contains prior findings:\n%s", r1)
+			}
+			for round, want := range map[int]string{2: "finding of round 1", 3: "finding of round 2"} {
+				prompt := f.stepFile(testRun, "review-r"+strconv.Itoa(round)+".prompt.md")
+				has := strings.Contains(prompt, "## Prior Review Findings")
+				if has != include {
+					t.Errorf("round %d: prior findings present = %v, want %v\n%s", round, has, include, prompt)
+				}
+				if include && (!strings.Contains(prompt, want) || !strings.Contains(prompt, "round: "+strconv.Itoa(round-1))) {
+					t.Errorf("round %d: prior findings lack %q or its round:\n%s", round, want, prompt)
+				}
+				if include && round == 3 && strings.Contains(prompt, "finding of round 1") {
+					t.Errorf("round 3 shows round 1 findings instead of the previous round:\n%s", prompt)
+				}
+				if strings.Contains(prompt, "Prior Failure Context") {
+					t.Errorf("round %d review prompt contains the failure context", round)
+				}
+			}
+		})
 	}
 }
 

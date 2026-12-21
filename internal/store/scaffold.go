@@ -18,7 +18,7 @@ max_rounds: 3
 steps:
   - id: implement
     type: agent
-    runner: codex
+    runner: claude
     timeout: 30m
   - id: test
     type: exec
@@ -27,8 +27,9 @@ steps:
     on_fail: implement
   - id: review
     type: agent
-    runner: claude
+    runner: codex
     readonly: true
+    include_prior_findings: true
     timeout: 15m
     on_fail: implement
   - id: approve
@@ -36,10 +37,13 @@ steps:
 ---
 
 ## implement
-Implement the ticket cleanly and add tests.
+Implement the ticket cleanly, follow AGENTS.md, and add or update tests.
 
 ## review
-Review the diff for correctness, clarity, and adherence to AGENTS.md.
+Review the diff against the ticket and AGENTS.md.
+The ` + "`test`" + ` step has already run and passed; do not re-run the test suite.
+Fail only on genuine blockers: spec or contract violations, broken behavior, security issues, or missing tests for new logic. Do not fail on style nits or optional refactors.
+If prior-round findings are included, verify whether each was resolved and fail only if a prior blocker remains or the fix introduced a new blocker.
 `
 
 // ScaffoldWorkflow writes the starter default.md into a checkout's working

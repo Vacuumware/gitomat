@@ -26,10 +26,13 @@ type Step struct {
 	Runner   string
 	Model    string
 	Readonly bool
-	Cmd      []string
-	Timeout  time.Duration
-	OnFail   string `yaml:"on_fail"`
-	Prompt   string `yaml:"-"`
+	// IncludePriorFindings gives a readonly review step the verdict of its
+	// previous attempt in the same run.
+	IncludePriorFindings bool `yaml:"include_prior_findings,omitempty"`
+	Cmd                  []string
+	Timeout              time.Duration
+	OnFail               string `yaml:"on_fail"`
+	Prompt               string `yaml:"-"`
 }
 
 func Parse(filename string, data []byte) (Workflow, error) {
@@ -158,7 +161,7 @@ func checkTypes(n *yaml.Node, field, tag string) error {
 				}
 			case "schema_version", "max_rounds":
 				want = "!!int"
-			case "readonly":
+			case "readonly", "include_prior_findings":
 				want = "!!bool"
 			case "steps", "cmd":
 				want = "!!seq"
@@ -195,6 +198,10 @@ func (s Step) validate(n *yaml.Node, writable map[string]bool) error {
 			continue
 		case "model", "runner", "readonly":
 			if s.Type == "agent" {
+				continue
+			}
+		case "include_prior_findings":
+			if s.Type == "agent" && s.Readonly {
 				continue
 			}
 		case "cmd":

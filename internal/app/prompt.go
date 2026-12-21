@@ -45,6 +45,9 @@ func (e *execution) prompt(ctx context.Context, s workflow.Step, artifactsDir st
 		section("Prior Failure Context", e.failureContext)
 	}
 	if s.Readonly {
+		if prior, ok := e.priorReviews[s.ID]; ok && s.IncludePriorFindings {
+			section("Prior Review Findings", priorReviewFindings(s.ID, prior))
+		}
 		if err := e.reviewSections(ctx, section); err != nil {
 			return "", err
 		}
@@ -126,6 +129,12 @@ func (e *execution) execFailureContext(s *stepRun) string {
 	stdout = tail(stdout, failureOutputLimit-len(stderr))
 	return fmt.Sprintf("failing step: %s\ncommand: %s\n%s\n\nEnd of stdout:\n%s\n\nEnd of stderr:\n%s",
 		s.ID, argv, outcome, fenced(stdout), fenced(stderr))
+}
+
+func priorReviewFindings(stepID string, prior priorReview) string {
+	findings, _ := json.MarshalIndent(prior.verdict.Findings, "", "  ")
+	return fmt.Sprintf("review step: %s\nround: %d\nverdict: %s\nsummary: %s\nfindings:\n%s",
+		stepID, prior.round, prior.verdict.Verdict, prior.verdict.Summary, findings)
 }
 
 func reviewFailureContext(stepID string, v verdict.Verdict) string {
