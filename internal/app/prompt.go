@@ -133,8 +133,8 @@ func (e *execution) execFailureContext(s *stepRun) string {
 
 func priorReviewFindings(stepID string, prior priorReview) string {
 	findings, _ := json.MarshalIndent(prior.verdict.Findings, "", "  ")
-	return fmt.Sprintf("review step: %s\nround: %d\nverdict: %s\nsummary: %s\nfindings:\n%s",
-		stepID, prior.round, prior.verdict.Verdict, prior.verdict.Summary, findings)
+	return fmt.Sprintf("review step: %s\nprevious round: %d\nsummary: %s\nfindings:\n%s",
+		stepID, prior.round, prior.verdict.Summary, findings)
 }
 
 func reviewFailureContext(stepID string, v verdict.Verdict) string {

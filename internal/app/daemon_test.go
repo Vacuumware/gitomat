@@ -354,7 +354,7 @@ func TestMaxRoundsCountsAttempts(t *testing.T) {
 }
 
 // TestIncludePriorFindings checks that a review step with
-// include_prior_findings: true sees its previous verdict from round 2 on,
+// include_prior_findings: true sees its previous failed verdict from round 2 on,
 // while the default keeps every review prompt fresh.
 func TestIncludePriorFindings(t *testing.T) {
 	t.Parallel()
@@ -387,8 +387,11 @@ func TestIncludePriorFindings(t *testing.T) {
 				if has != include {
 					t.Errorf("round %d: prior findings present = %v, want %v\n%s", round, has, include, prompt)
 				}
-				if include && (!strings.Contains(prompt, want) || !strings.Contains(prompt, "round: "+strconv.Itoa(round-1))) {
+				if include && (!strings.Contains(prompt, want) || !strings.Contains(prompt, "previous round: "+strconv.Itoa(round-1)) || !strings.Contains(prompt, "summary: Round "+strconv.Itoa(round-1)+" needs work.")) {
 					t.Errorf("round %d: prior findings lack %q or its round:\n%s", round, want, prompt)
+				}
+				if include && strings.Contains(prompt, "\nverdict:") {
+					t.Errorf("round %d prior findings contain a verdict line:\n%s", round, prompt)
 				}
 				if include && round == 3 && strings.Contains(prompt, "finding of round 1") {
 					t.Errorf("round 3 shows round 1 findings instead of the previous round:\n%s", prompt)
@@ -830,5 +833,61 @@ func TestRevisionRunPrompts(t *testing.T) {
 	}
 	if !strings.Contains(f.stepFile(testRun, "review-r1.prompt.md"), "Changes Since the Parent Run") {
 		t.Error("review prompt lacks the incremental diff")
+	}
+}
+
+// TestPriorFindingsClearedAfterPass checks that a review step which passed
+// and is run again because a later step looped back does not see its earlier
+// passing verdict, even with include_prior_findings: true.
+func TestPriorFindingsClearedAfterPass(t *testing.T) {
+	t.Parallel()
+	wf := `---
+schema_version: 1
+name: default
+max_rounds: 3
+steps:
+  - id: implement
+    type: agent
+    runner: codex
+  - id: review
+    type: agent
+    runner: claude
+    readonly: true
+    include_prior_findings: true
+    on_fail: implement
+  - id: test
+    type: exec
+    cmd: ["sh", "-c", "test -f pass-test"]
+    on_fail: implement
+  - id: approve
+    type: gate
+---
+
+## implement
+Implement it.
+
+## review
+Review it.
+`
+	f := newRunFixture(t, wf)
+	r := f.execute(fakes(
+		func(_ context.Context, req runner.Request) (runner.Result, error) {
+			gittest.WriteFile(t, req.Worktree, "a.txt", "x\n")
+			if strings.Contains(req.Prompt, "Prior Failure Context") {
+				gittest.WriteFile(t, req.Worktree, "pass-test", "x\n")
+			}
+			return runner.Result{}, nil
+		},
+		say(passVerdict)))
+	if r.state.Status != runstate.WaitingGate {
+		t.Fatalf("state = %+v\nevents = %v", r.state, eventNames(r))
+	}
+	if names := eventNames(r); !slices.Contains(names, "loop_back:test:2") || !slices.Contains(names, "step_started:review:2") {
+		t.Fatalf("expected the test step to loop back and the review to run again: %v", names)
+	}
+	for _, round := range []string{"1", "2"} {
+		if prompt := f.stepFile(testRun, "review-r"+round+".prompt.md"); strings.Contains(prompt, "Prior Review Findings") {
+			t.Errorf("review round %s prompt contains prior findings after a passing review:\n%s", round, prompt)
+		}
 	}
 }

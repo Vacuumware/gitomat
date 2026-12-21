@@ -51,7 +51,8 @@ type execution struct {
 	passed map[string]string
 	// failureContext describes the failure that looped back to the next step.
 	failureContext string
-	// priorReviews maps a review step to the verdict of its latest attempt.
+	// priorReviews maps a review step to its latest failed verdict, cleared
+	// when that step passes.
 	priorReviews map[string]priorReview
 }
 
@@ -507,16 +508,17 @@ func (e *execution) finishReview(s *stepRun) error {
 	if err := store.WriteJSON(e.stepFile(s, "verdict.json"), v); err != nil {
 		return err
 	}
-	if e.priorReviews == nil {
-		e.priorReviews = map[string]priorReview{}
-	}
-	e.priorReviews[s.ID] = priorReview{e.round, v}
 	reviewed := s.event(runstate.ReviewVerdict, e.round)
 	reviewed.CommitSHA = e.head
 	reviewed.Detail = map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": v.Findings}
 	if v.Verdict == "pass" {
+		delete(e.priorReviews, s.ID)
 		return e.passStep(s, reviewed)
 	}
+	if e.priorReviews == nil {
+		e.priorReviews = map[string]priorReview{}
+	}
+	e.priorReviews[s.ID] = priorReview{e.round, v}
 	return e.loopBack(s, runstate.CheckFailed, fmt.Sprintf("review %s failed: %s", s.ID, v.Summary), reviewFailureContext(s.ID, v), reviewed)
 }
 
