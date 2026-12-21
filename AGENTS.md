@@ -4,7 +4,7 @@
 Gitomat (`gm`, https://gitomat.com) is a minimal, brand-neutral, MIT-licensed FOSS software-factory CLI and orchestrator written in Go.
 
 ## Core Principles
-- **Minimal & boring**: Prefer the Go standard library (`net/http`, `html/template`, `embed`, `encoding/json`, `os/exec`) plus a single YAML parser (`go.yaml.in/yaml/v3`, decoded with `KnownFields(true)`). Keep code small, readable, and easy to audit.
+- **Minimal & boring**: Prefer the Go standard library (`net/http`, `html/template`, `embed`, `encoding/json`, `os/exec`) plus a single YAML parser (`go.yaml.in/yaml/v3`, decoded with `KnownFields(true)`) and `github.com/yuin/goldmark` (approved for safe server-side Markdown rendering only, with raw HTML disabled). Keep code small, readable, and easy to audit.
 - **Readable code, state-only comments**: Write clean, well-structured, idiomatic, self-explanatory Go, prioritizing readability. Comments must explain only current state and non-obvious "why" (e.g. why an `exec` step checks only tracked modifications rather than untracked build files) — never restate what the code clearly says, and never include conversational chat or code-evolution history (e.g. notes about previously added or removed logic).
 - **Zero lock-in, plain-text state**: Central state lives in human- and LLM-readable files (YAML config, Markdown tickets with YAML frontmatter, append-only JSONL run logs) alongside plain Git. No SQLite or binary databases.
 - **One single data path**: The CLI (`--json`) and the server-rendered HTML web UI must call the exact same internal Go functions and structs. Never duplicate status, diff, or aggregation logic between CLI and web handlers.
