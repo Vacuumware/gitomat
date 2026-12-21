@@ -95,8 +95,8 @@ func TestLineage(t *testing.T) {
 
 	wantContains(t, f.page(childPath), parentLink, "demo/001-002")
 	parent := f.page(firstRunPath)
-	wantContains(t, parent, childLink, "demo/001-001", `<span class="sb-badge ">superseded</span>`)
-	wantMissing(t, parent, "Go to actions", "<form")
+	wantContains(t, parent, childLink, "demo/001-001", `<span class="sb-badge">superseded</span>`)
+	wantMissing(t, parent, ">Actions</h2>", "<form")
 
 	if loc := f.post(childPath+"/stop", nil); loc != childPath {
 		t.Fatalf("stop redirects to %s", loc)
@@ -159,7 +159,6 @@ steps:
 ## implement
 Implement it.
 `)
-	wantContains(t, f.page(firstRunPath), ">Stop</button>")
 	f.startDaemon(writeFeature)
 	f.waitFor(firstRun, runstate.Rejected)
 	gittest.WriteFile(t, f.st.ArtifactsDir("demo", firstRun), "notes.txt", "notes")
@@ -167,11 +166,10 @@ Implement it.
 	body := f.page(firstRunPath)
 	at := 0
 	for _, part := range []string{
-		`aria-label="Breadcrumb"`, `<a class="gm-tap" href="/">All</a>`, `href="/projects/demo">demo</a>`, `href="` + firstTicketPath + `">001</a>`,
-		`<h1 class="sb-headline-md">Add &lt;feature&gt;</h1>`, "demo/001-001", ">rejected</span>",
-		`href="#actions">Go to actions</a>`, "1 evaluator · 1 finding", ">Run</h2>", ">Review</h2>", ">Checks</h2>",
+		`<h1 class="sb-headline-md">Add &lt;feature&gt;</h1>`, "demo/001-001", ">review failed</span>", "1 evaluator · 1 finding",
+		">Actions</h2>", `action="` + firstRunPath + `/revise"`, `action="` + firstRunPath + `/stop"`, ">Cancel</button>",
+		">Run</h2>", `<details class="sb-card gm-review" open>`, "<summary>Review · 1 finding</summary>", ">Checks</h2>",
 		">Decision trace</h2>", ">Diff</h2>", ">Artifacts</h2>", `<details class="sb-card gm-frozen">`, "The ticket body.",
-		`id="actions"`, `action="` + firstRunPath + `/revise"`, `action="` + firstRunPath + `/stop"`, ">Stop</button>",
 	} {
 		i := strings.Index(body[at:], part)
 		if i < 0 {

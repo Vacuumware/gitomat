@@ -175,9 +175,22 @@ func wantListedTickets(tickets []app.TicketDetail) []string {
 	return rows
 }
 
+// webLabels holds the state labels that the pages word differently from the CLI.
+var webLabels = map[string]string{
+	"accepted": "ready to merge", "rejected": "review failed", "unchecked": "needs review",
+	"errored": "error", "changing": "working", "checking": "reviewing",
+}
+
+func webLabel(label string) string {
+	if text, ok := webLabels[label]; ok {
+		return text
+	}
+	return label
+}
+
 // runText returns the number, label, and lineage that every list shows for r.
 func runText(r app.RunSummary) string {
-	return collapse(strings.Join([]string{ids.RunNumber(r.RunID), r.Label(), r.Lineage(), r.Replacement()}, " "))
+	return collapse(strings.Join([]string{ids.RunNumber(r.RunID), webLabel(r.Label()), r.Lineage(), r.Replacement()}, " "))
 }
 
 // checkTicketLists compares the ticket lists of all projects and of each one
@@ -242,7 +255,7 @@ func (f *fixture) checkTicketPage(ticketID string) {
 	var links, runs []string
 	for _, r := range d.Runs {
 		links = append(links, pathOf(r.RunID))
-		row := fmt.Sprintf("%s %s %s → %s · queued %s", ids.RunNumber(r.RunID), r.Label(), short(r.BaseSHA), short(r.HeadSHA), utc(r.QueuedAt))
+		row := fmt.Sprintf("%s %s %s → %s · queued %s", ids.RunNumber(r.RunID), webLabel(r.Label()), short(r.BaseSHA), short(r.HeadSHA), utc(r.QueuedAt))
 		if r.MergedSHA != "" {
 			row += " · merged as " + short(r.MergedSHA)
 		}
@@ -272,7 +285,7 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 
 	check("title", all(`<h1 class="sb-headline-md">(.*?)</h1>`, body), []string{collapse(d.Title)})
 	check("state", all(`<p class="gm-meta">(.*?)</p>`, body),
-		[]string{collapse(strings.Join([]string{d.Handle(), d.Label(), d.Lineage(), d.Replacement()}, " "))})
+		[]string{collapse(strings.Join([]string{d.Handle(), webLabel(d.Label()), d.Lineage(), d.Replacement()}, " "))})
 	if got := strings.Contains(body, "Stale: the target branch has moved"); got != d.Stale {
 		f.t.Errorf("%s: stale warning shown = %t, stale = %t", runID, got, d.Stale)
 	}
@@ -331,8 +344,20 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 			findings = append(findings, collapse(row+" "+finding.Message))
 		}
 	}
-	check("findings", all(`<div class="gm-finding">(.*?)</div>`, card(body, "Review")), findings)
-	check("reviews", all(resultPattern, card(body, "Review")), reviews)
+	review := regexp.MustCompile(`(?s)<details class="sb-card gm-review"( open)?>\s*<summary>(.*?)</summary>(.*?)</details>`).FindStringSubmatch(body)
+	if review == nil {
+		f.t.Fatalf("%s: no review block in\n%s", runID, body)
+	}
+	if open := review[1] != ""; open != (d.State == runstate.Rejected) {
+		f.t.Errorf("%s is %s: review block open = %t", runID, d.State, open)
+	}
+	plural := "s"
+	if len(d.Findings) == 1 {
+		plural = ""
+	}
+	check("review summary", []string{review[2]}, []string{fmt.Sprintf("Review · %d finding%s", len(d.Findings), plural)})
+	check("findings", all(`<div class="gm-finding">(.*?)</div>`, review[3]), findings)
+	check("reviews", all(resultPattern, review[3]), reviews)
 	var decisions []string
 	for _, e := range d.Decisions {
 		target := fmt.Sprint(e.Detail["outcome"])

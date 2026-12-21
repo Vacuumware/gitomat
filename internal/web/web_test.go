@@ -183,9 +183,14 @@ var activeAttribute = regexp.MustCompile(`<[^>]*\s(on[a-z]+|style|http-equiv)\s*
 // page fetches an HTML page and checks what holds for all of them.
 func (f *fixture) page(target string) string {
 	f.t.Helper()
+	return f.pageWithStatus(target, http.StatusOK)
+}
+
+func (f *fixture) pageWithStatus(target string, status int) string {
+	f.t.Helper()
 	rec := f.get(target)
 	body := rec.Body.String()
-	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+	if rec.Code != status || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
 		f.t.Fatalf("GET %s = %d %s\n%s", target, rec.Code, rec.Header().Get("Content-Type"), body)
 	}
 	if got := rec.Header().Get("Content-Security-Policy"); got != csp {
@@ -195,7 +200,10 @@ func (f *fixture) page(target string) string {
 		f.t.Error("nosniff is missing")
 	}
 	lower := strings.ToLower(body)
-	for _, banned := range []string{"<script", "javascript:", "onclick", "onsubmit", "refresh", "data-theme", "manifest", "http://", "https://"} {
+	for _, banned := range []string{
+		"<script", "javascript:", "onclick", "onsubmit", "refresh", "data-theme", "manifest", "http://", "https://",
+		"breadcrumb", "gm-crumbs", "go to actions", ">stop</button>",
+	} {
 		if strings.Contains(lower, banned) {
 			f.t.Errorf("GET %s contains %q", target, banned)
 		}
@@ -337,7 +345,12 @@ func TestStaleRunAndUpdateConflict(t *testing.T) {
 	if loc = f.post(firstRunPath+"/update", form); loc != firstRunPath+"?err="+app.CodeMergeConflict {
 		t.Fatalf("update redirects to %s", loc)
 	}
-	wantContains(t, f.page(firstRunPath), "Update conflict", `<li class="sb-mono">feature.txt</li>`, "refs/gm/runs/"+firstRun)
+	body = f.page(firstRunPath)
+	wantContains(t, body, "Update conflict", `<li class="sb-mono">feature.txt</li>`, "refs/gm/runs/"+firstRun,
+		"Cancel this run and start a new one on the latest branch.")
+	if strings.Index(body, ">Update conflict</h2>") > strings.Index(body, ">Actions</h2>") {
+		t.Error("the update conflict is not shown above the actions")
+	}
 
 	gittest.Git(t, f.repo, "rm", "--quiet", "feature.txt")
 	gittest.Git(t, f.repo, "commit", "--quiet", "-m", "resolve")
@@ -360,7 +373,7 @@ func TestFailedRunShowsWorktreeCleanup(t *testing.T) {
 	if !strings.Contains(body, "/resume") {
 		t.Error("missing resume action")
 	}
-	wantContains(t, f.page("/"), "Needs you", "errored", "1 failed worktree on disk")
+	wantContains(t, f.page("/"), "Needs you", `<span class="sb-badge sb-badge--error">error</span>`, "1 failed worktree on disk")
 	stop()
 	if loc := f.post(firstRunPath+"/resume", url.Values{}); loc != firstRunPath {
 		t.Fatal(loc)
@@ -370,10 +383,11 @@ func TestFailedRunShowsWorktreeCleanup(t *testing.T) {
 	f.checkRunPage(firstRun)
 }
 
-func TestQueuedRunOffersOnlyStop(t *testing.T) {
+func TestQueuedRunOffersOnlyCancel(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	body := f.page(firstRunPath)
+	wantContains(t, body, `<button class="sb-btn sb-btn--block gm-btn sb-btn--danger" type="submit">Cancel</button>`)
 	if strings.Count(body, "<form") != 1 || !strings.Contains(body, firstRunPath+"/stop") {
 		t.Errorf("queued run page:\n%s", body)
 	}
@@ -419,25 +433,10 @@ func TestShortSHAIsRefused(t *testing.T) {
 	}
 }
 
-func TestStylesheet(t *testing.T) {
+func TestErrorPage(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	rec := f.get("/static/style.css")
-	css := rec.Body.String()
-	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/css; charset=utf-8" {
-		t.Fatalf("GET style.css = %d %s", rec.Code, rec.Header().Get("Content-Type"))
-	}
-	vendored, err := os.ReadFile("s-bahn.css")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(css, string(vendored)) {
-		t.Error("the stylesheet does not start with the unchanged s-bahn.css")
-	}
-	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add", ".gm-pill", ".gm-tab", ".gm-nested", ".gm-lineage", ".gm-md")
-	if strings.Contains(css, "http://") || strings.Contains(css, "https://") {
-		t.Error("the stylesheet contains an external URL")
-	}
+	wantContains(t, f.pageWithStatus("/projects/demo/tickets/ticket-009", http.StatusNotFound), "Cannot show this page")
 }
 
 func TestPostProtection(t *testing.T) {

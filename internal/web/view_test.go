@@ -135,12 +135,73 @@ func TestOnlyAgentTextIsRendered(t *testing.T) {
 	}
 }
 
+// TestStateBadges checks the words and colours of the pages, and that the
+// labels shared with the CLI keep theirs.
+func TestStateBadges(t *testing.T) {
+	for _, c := range []struct {
+		state, reason, label, want string
+	}{
+		{runstate.Accepted, "", "accepted", `<span class="sb-badge sb-badge--ok">ready to merge</span>`},
+		{runstate.Rejected, "", "rejected", `<span class="sb-badge sb-badge--attention">review failed</span>`},
+		{runstate.Unchecked, "", "unchecked", `<span class="sb-badge sb-badge--attention">needs review</span>`},
+		{runstate.Errored, "", "errored", `<span class="sb-badge sb-badge--error">error</span>`},
+		{runstate.Changing, "", "changing", `<span class="sb-badge sb-badge--info">working</span>`},
+		{runstate.Checking, "", "checking", `<span class="sb-badge sb-badge--info">reviewing</span>`},
+		{runstate.Queued, "", "queued", `<span class="sb-badge gm-badge--queued">queued</span>`},
+		{runstate.Merged, "", "merged", `<span class="sb-badge">merged</span>`},
+		{runstate.Cancelled, runstate.Superseded, "superseded", `<span class="sb-badge">superseded</span>`},
+		{runstate.Cancelled, runstate.Stopped, "cancelled", `<span class="sb-badge">cancelled</span>`},
+		{runstate.Landing, "", "landing", `<span class="sb-badge sb-badge--info">landing</span>`},
+		{runstate.Running, "", "running", `<span class="sb-badge sb-badge--info">running</span>`},
+		{runstate.WaitingGate, "", "waiting_gate", `<span class="sb-badge sb-badge--attention">waiting_gate</span>`},
+		{runstate.Failed, "", "failed", `<span class="sb-badge sb-badge--error">failed</span>`},
+		{unreadable, "", "unreadable", `<span class="sb-badge sb-badge--error">unreadable</span>`},
+	} {
+		label := app.RunSummary{State: c.state, Reason: c.reason}.Label()
+		if label != c.label {
+			t.Errorf("shared label of %s = %q, want %q", c.state, label, c.label)
+		}
+		var got strings.Builder
+		if err := templates.ExecuteTemplate(&got, "state", label); err != nil {
+			t.Fatal(err)
+		}
+		if got.String() != c.want {
+			t.Errorf("badge of %s = %s, want %s", label, &got, c.want)
+		}
+	}
+}
+
+func TestReviewBlock(t *testing.T) {
+	for _, c := range []struct {
+		state    string
+		findings int
+		want     string
+	}{
+		{runstate.Rejected, 0, "<details class=\"sb-card gm-review\" open>\n<summary>Review · 0 findings</summary>"},
+		{runstate.Rejected, 2, "<details class=\"sb-card gm-review\" open>\n<summary>Review · 2 findings</summary>"},
+		{runstate.Accepted, 1, "<details class=\"sb-card gm-review\">\n<summary>Review · 1 finding</summary>"},
+		{runstate.Errored, 2, "<details class=\"sb-card gm-review\">\n<summary>Review · 2 findings</summary>"},
+		{runstate.Queued, 0, "<details class=\"sb-card gm-review\">\n<summary>Review · 0 findings</summary>"},
+	} {
+		detail := app.RunDetail{RunSummary: app.RunSummary{State: c.state}, Findings: make([]verdict.Finding, c.findings)}
+		var page strings.Builder
+		if err := templates.ExecuteTemplate(&page, "run.html", newRunPage(detail, "")); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(page.String(), c.want) {
+			t.Errorf("%s run with %d findings: missing %q in\n%s", c.state, c.findings, c.want, &page)
+		}
+	}
+}
+
 func TestErrorMessages(t *testing.T) {
 	for code, want := range map[string]string{
-		app.CodeTicketBusy: "Another run is active on this ticket.",
-		"no_changes":       "no candidate changes",
-		"no_change_step":   "no change step",
-		"<unknown>":        "The action failed.",
+		app.CodeTicketBusy:      "Another run is active on this ticket. Wait for it to finish or cancel it first.",
+		app.CodeStopped:         "This run was cancelled.",
+		app.CodeWorkflowChanged: "Cancel this run and start a new one.",
+		"no_changes":            "no candidate changes",
+		"no_change_step":        "no change step",
+		"<unknown>":             "The action failed.",
 	} {
 		if got := errorMessage(code); !strings.Contains(got, want) {
 			t.Errorf("errorMessage(%q) = %q, want it to contain %q", code, got, want)

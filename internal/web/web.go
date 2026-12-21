@@ -5,8 +5,10 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"log"
@@ -37,7 +39,12 @@ var (
 	templateFS embed.FS
 
 	stylesheet = bytes.Join([][]byte{sbahnCSS, gmCSS}, []byte("\n"))
-	templates  = template.Must(template.New("").Funcs(templateFuncs).ParseFS(templateFS, "templates/*.html"))
+
+	// stylesheetPath changes with the content of the stylesheet, so browsers
+	// may cache what it serves forever.
+	stylesheetPath = fmt.Sprintf("/static/style-%.8x.css", sha256.Sum256(stylesheet))
+
+	templates = template.Must(template.New("").Funcs(templateFuncs).ParseFS(templateFS, "templates/*.html"))
 )
 
 // Options configures Handler. Listen holds the host:port addresses the server
@@ -78,7 +85,8 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.allTickets)
-	mux.HandleFunc("GET /static/style.css", serveStylesheet)
+	mux.HandleFunc("GET "+stylesheetPath, serveStylesheet)
+	mux.Handle("GET /static/style.css", http.RedirectHandler(stylesheetPath, http.StatusFound))
 	mux.HandleFunc("GET /projects/{project}", s.projectTickets)
 	mux.HandleFunc("GET /projects/{project}/runs/{run}", s.withRun(s.runPage))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/diff.patch", s.withRun(s.diffPatch))
@@ -98,9 +106,9 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 	})
 }
 
-func serveStylesheet(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Write(stylesheet)
+func serveStylesheet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	writeText(w, r, http.StatusOK, "text/css; charset=utf-8", stylesheet)
 }
 
 // withRun validates the project and run IDs of the route.
@@ -141,21 +149,21 @@ func (s *server) ticketList(w http.ResponseWriter, r *http.Request, project stri
 	}
 	projects, err := app.ProjectNames(s.st)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	res, err := app.TicketList(r.Context(), s.st, s.getenv, project)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
-	s.render(w, http.StatusOK, "dashboard.html", newTicketListPage(projects, project, tab, res))
+	s.render(w, r, http.StatusOK, "dashboard.html", newTicketListPage(projects, project, tab, res))
 }
 
 func (s *server) runPage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
 	detail, err := app.RunStatus(r.Context(), s.st, s.getenv, ref.String())
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	page := newRunPage(detail, r.URL.Query().Get("err"))
@@ -165,13 +173,13 @@ func (s *server) runPage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
 	} else {
 		page.setDiff(diff)
 	}
-	s.render(w, http.StatusOK, "run.html", page)
+	s.render(w, r, http.StatusOK, "run.html", page)
 }
 
 func (s *server) diffPatch(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
 	res, err := app.RunDiff(r.Context(), s.st, s.getenv, ref.String())
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -183,10 +191,10 @@ func (s *server) diffPatch(w http.ResponseWriter, r *http.Request, ref ids.Ref) 
 func (s *server) previewPage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
 	res, err := app.RunPreview(r.Context(), s.st, s.getenv, ref.String(), r.URL.Query().Get("path"))
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
-	s.render(w, http.StatusOK, "preview.html", res)
+	s.render(w, r, http.StatusOK, "preview.html", res)
 }
 
 func (s *server) ticketPage(w http.ResponseWriter, r *http.Request) {
@@ -197,10 +205,10 @@ func (s *server) ticketPage(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := app.TicketShow(r.Context(), s.st, s.getenv, ref.String())
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
-	s.render(w, http.StatusOK, "ticket.html", ticketPage{TicketDetail: t, AllRuns: allRuns(t)})
+	s.render(w, r, http.StatusOK, "ticket.html", ticketPage{TicketDetail: t, AllRuns: allRuns(t)})
 }
 
 // actionFunc performs an operator action and returns the ID of the run to
@@ -278,27 +286,25 @@ func redirectToRun(w http.ResponseWriter, r *http.Request, ref ids.Ref, code str
 
 // render executes a template completely before writing, so a failure never
 // leaves half a page behind.
-func (s *server) render(w http.ResponseWriter, status int, name string, data any) {
+func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
 	var buf bytes.Buffer
 	if err := templates.ExecuteTemplate(&buf, name, data); err != nil {
 		s.log.Printf("render %s: %v", name, err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
-	buf.WriteTo(w)
+	writeText(w, r, status, "text/html; charset=utf-8", buf.Bytes())
 }
 
 // fail renders the error page of a read that failed.
-func (s *server) fail(w http.ResponseWriter, err error) {
+func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusInternalServerError
 	if errorCode(err) == app.CodeNotFound {
 		status = http.StatusNotFound
 	} else {
 		s.log.Print(err)
 	}
-	s.render(w, status, "error.html", err.Error())
+	s.render(w, r, status, "error.html", err.Error())
 }
 
 func errorCode(err error) string {

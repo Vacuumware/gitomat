@@ -1,6 +1,5 @@
 {{template "head" .Handle}}
 {{$path := runPath .Project .RunID}}
-<nav class="gm-crumbs" aria-label="Breadcrumb"><a class="gm-tap" href="/">All</a> / <a class="gm-tap" href="{{projectPath .Project}}">{{.Project}}</a> / <a class="gm-tap" href="{{ticketPath .Project .TicketID}}">{{ticketNumber .TicketID}}</a></nav>
 <h1 class="sb-headline-md">{{.Title}}</h1>
 <p class="gm-meta"><span class="sb-mono">{{.Handle}}</span> {{template "state" .Label}} {{template "lineage" .}}</p>
 {{with .Error}}<p class="gm-notice gm-notice--error" role="alert">{{.}}</p>{{end}}
@@ -12,13 +11,27 @@
 <div class="sb-card__body">
 <p>The last Update &amp; re-check conflicted with the target branch in</p>
 <ul>{{range .ConflictFiles}}<li class="sb-mono">{{.}}</li>{{end}}</ul>
-<p>The commits of this run stay at <code>{{.ArchivedRef}}</code>. Stop this run and start a new one on the latest branch.</p>
+<p>The commits of this run stay at <code>{{.ArchivedRef}}</code>. Cancel this run and start a new one on the latest branch.</p>
 </div>
 </section>
 {{end}}
-{{if .Actions}}<p><a class="sb-btn sb-btn--secondary sb-btn--block gm-btn" href="#actions">Go to actions</a></p>{{end}}
-
 {{if eq .State "rejected"}}<p>{{.EvaluatorCount}} evaluator{{if ne .EvaluatorCount 1}}s{{end}} · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</p>{{end}}
+
+{{if .Actions}}
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">Actions</h2></div>
+<div class="sb-card__body gm-actions">
+{{range .Actions}}{{$form := actionForm .Action}}<form method="post" action="{{$path}}/{{.Action}}">
+{{if and (ne .Action "stop") (ne .Action "resume")}}<input type="hidden" name="sha" value="{{$.HeadSHA}}">
+{{end}}{{if eq .Action "revise"}}<label class="sb-field"><span class="sb-field__label">Comment</span>
+<span class="sb-input"><textarea class="sb-input__control gm-comment" name="comment" rows="4" required></textarea></span></label>
+{{end}}<button class="sb-btn sb-btn--block gm-btn {{$form.Button}}" type="submit"{{if .Blocked}} disabled{{end}}>{{$form.Label}}</button>
+{{with .Blocked}}<p class="sb-field__msg">{{message .}}</p>
+{{end}}</form>
+{{end}}</div>
+</section>
+{{end}}
+
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Run</h2></div>
 <div class="sb-card__body">
@@ -36,8 +49,8 @@
 </div>
 </section>
 
-<section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Review</h2></div>
+<details class="sb-card gm-review"{{if eq .State "rejected"}} open{{end}}>
+<summary>Review · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</summary>
 <div class="sb-card__body">
 {{range .Verdicts}}{{$agent := agentText .}}
 <div class="gm-result">
@@ -62,7 +75,7 @@
 </div>
 {{end}}{{end}}
 </div>
-</section>
+</details>
 
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Checks</h2></div>
@@ -123,20 +136,5 @@
 <summary>Ticket as given to this run</summary>
 <div class="sb-card__body">{{if .Body}}<div class="gm-md">{{markdown .Body}}</div>{{else}}No description.{{end}}</div>
 </details>
-
-{{if .Actions}}
-<section class="sb-card" id="actions">
-<div class="sb-card__header"><h2 class="sb-card__title">Actions</h2></div>
-<div class="sb-card__body gm-actions">
-{{range .Actions}}{{$form := actionForm .Action}}<form method="post" action="{{$path}}/{{.Action}}">
-{{if and (ne .Action "stop") (ne .Action "resume")}}<input type="hidden" name="sha" value="{{$.HeadSHA}}">
-{{end}}{{if eq .Action "revise"}}<label class="sb-field"><span class="sb-field__label">Comment</span>
-<span class="sb-input"><textarea class="sb-input__control gm-comment" name="comment" rows="4" required></textarea></span></label>
-{{end}}<button class="sb-btn sb-btn--block gm-btn {{$form.Button}}" type="submit"{{if .Blocked}} disabled{{end}}>{{$form.Label}}</button>
-{{with .Blocked}}<p class="sb-field__msg">{{message .}}</p>
-{{end}}</form>
-{{end}}</div>
-</section>
-{{end}}
 {{template "foot"}}
 {{define "finding-head"}}<p><span class="sb-tag">{{.Severity}}</span>{{if .File}} <span class="sb-mono">{{.File}}{{if .Line}}:{{.Line}}{{end}}</span>{{end}}</p>{{end}}

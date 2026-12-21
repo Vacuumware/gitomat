@@ -50,7 +50,7 @@ Every other run is an **open run**. The first matching line decides:
 Consequences:
 - An `accepted` or `unchecked` run with changes, a `rejected` run, and an `errored` run each keep the ticket open.
 - **Closed means "nothing left to do", not "succeeded"**. A ticket whose only run was stopped is closed. The run's own label says how it ended.
-- **Stop settles a run without merging it.** To close a ticket with a rejected review-only run, or with an errored first attempt left over after a later run was merged, stop that run. The ticket shows which run keeps it open, so an actionable run is never hidden.
+- **Stopping settles a run without merging it.** To close a ticket with a rejected review-only run, or with an errored first attempt left over after a later run was merged, stop that run with `gm run stop` or the web UI's **Cancel** button. The ticket shows which run keeps it open, so an actionable run is never hidden.
 - A new run on a closed ticket opens it again.
 - Deleted tickets appear in neither tab, as in `gm ticket list` today. Their direct URL and `gm ticket show` still work, and `gm status` still lists their runs.
 
@@ -83,7 +83,7 @@ type TicketDetail struct {
 - **`RunSummary`** gains `parent_kind` (`revise` or `update`, omitted if empty).
 - **`EvaluatorVerdict`** gains `runner` from the existing event (omitted for command evaluators). §6 needs it to tell agent text from command output.
 - **Phase rule**: a pure function over replayed states in `internal/runstate`, tested without files or Git.
-- **State label and lineage text** (§4): methods on `RunSummary`, so both adapters print the same words.
+- **State label and lineage text** (§4): methods on `RunSummary`, used by both adapters. The CLI prints the label as it is; the web UI maps it to a plain-English badge (§7).
 
 All `--json` changes add fields; none is renamed, removed, or given a new meaning. One behaviour changes: `gm ticket list` and `gm ticket show` currently fail on an invalid ticket file. They now report it as a problem and exit 0, like `gm status` does for a corrupt run.
 
@@ -105,7 +105,9 @@ Both are display-only. Events, replay, and gate rules do not change.
 | `GET /projects/<p>/tickets/<t>` | Ticket and its runs (extended) |
 | `GET /projects/<p>/runs/<r>` | Run detail (redesigned) |
 | `GET /projects/<p>/runs/<r>/preview?path=<file>` | Rendered Markdown file from the run (new, §6) |
-| `GET …/diff.patch`, `GET …/artifacts/<file>`, `GET /static/style.css` | Unchanged |
+| `GET …/diff.patch`, `GET …/artifacts/<file>` | Unchanged |
+| `GET /static/style-<hash>.css` | Stylesheet, cached forever (§7) |
+| `GET /static/style.css` | Redirect to the current stylesheet |
 | `POST /projects/<p>/runs/<r>/{merge,approve,revise,update,resume,stop}` | Unchanged; `approve` stays an alias of `merge` |
 
 `<p>`, `<t>`, and `<r>` are stored IDs, so old links keep working. No route creates a ticket or starts a new run of one.
@@ -127,24 +129,25 @@ Each ticket shows its handle, title, and number of runs, and links to the ticket
 
 Empty lists say so: `No open tickets.`, `No closed tickets.`, or, without any project, the existing `gm init` hint.
 
+No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket list, and its project pills lead to each project.
+
 ### Ticket page
-1. Breadcrumb: `All / gitomat`.
-2. Title, handle, phase, and a `deleted` badge if deleted. Problems, if any.
-3. **Runs**, newest first. Each links to its page and shows its number, state label, lineage or forward link, `base → head`, queued time, and the short merge commit if merged. A ticket without runs shows the command `gm run new gitomat/ticket-020`, unless it is deleted.
-4. **Description**: workflow, creator, creation time, and the body.
+1. Title, handle, phase, and a `deleted` badge if deleted. Problems, if any.
+2. **Runs**, newest first. Each links to its page and shows its number, state label, lineage or forward link, `base → head`, queued time, and the short merge commit if merged. A ticket without runs shows the command `gm run new gitomat/ticket-020`, unless it is deleted.
+3. **Description**: workflow, creator, creation time, and the body.
 
 ### Run page
-1. Breadcrumb: `All / gitomat / 020`.
-2. Ticket title, run handle, state label, and lineage or forward link.
-3. Error, stale, and update-conflict notices. If any action is available, a **Go to actions** link that jumps down to the action forms. **(proposal)**
-4. Facts, as today. A `rejected` run still leads calmly with its evaluator and finding counts.
-5. Review verdicts with their findings and `stale` markers, then checks, then the decision trace.
-6. The diff. Each file that can be previewed (§6) has a **Preview** link.
-7. Artifacts, and the failed worktree with its cleanup command.
-8. The frozen ticket, collapsed in a `<details>` element. It can differ from the current ticket and includes revision comments. **(proposal)**
-9. Actions.
+1. Ticket title, run handle, state badge, and lineage or forward link.
+2. Error, stale, and update-conflict notices. A `rejected` run still leads calmly with its evaluator and finding counts.
+3. Actions, if any is available.
+4. Facts, as today.
+5. **Review**: verdicts with their findings and `stale` markers, in a `<details>` element. Its summary line counts the findings on the current commit, for example `Review · 2 findings`. It is open for a `rejected` run and collapsed for every other.
+6. Checks, then the decision trace.
+7. The diff. Each file that can be previewed (§6) has a **Preview** link.
+8. Artifacts, and the failed worktree with its cleanup command.
+9. The frozen ticket, collapsed in a `<details>` element. It can differ from the current ticket and includes revision comments. **(proposal)**
 
-Only actions allowed by `internal/gate` are shown. Forms, button labels, hidden full SHAs, error codes, and redirects stay as they are. The stop button always reads **Stop**, for running and for ended or rejected runs.
+Only actions allowed by `internal/gate` are shown. Forms, hidden full SHAs, error codes, and redirects stay as they are. The stop button always reads **Cancel**, for running and for ended or rejected runs, and web messages say "cancel" too. Its route stays `…/stop`, and the CLI command stays `gm run stop`.
 
 ### CLI text
 - `gm ticket list` gains a `PHASE` column. Its order does not change. Problems are printed below the table.
@@ -194,6 +197,27 @@ All of this text is untrusted. One small package, `internal/markdown`, holds the
 - **Tap targets**: pills, tabs, ticket and run rows, `<summary>` rows, and buttons are at least 48 px high.
 - **Accessibility**: pills and tabs are ordinary links inside a labelled `<nav>`, with `aria-current="page"` on the current one. Every state is written as text, never shown by colour alone. Keyboard focus stays visible. Headings inside rendered Markdown are styled smaller than the page's own.
 
+### State badges
+The web UI maps the shared state label to plain English. CLI text and `--json` keep the shared label.
+
+| Shared label | Web label | Badge |
+|---|---|---|
+| `accepted` | `ready to merge` | green |
+| `rejected` | `review failed` | amber |
+| `unchecked` | `needs review` | amber |
+| `errored` | `error` | red |
+| `changing` | `working` | solid blue |
+| `checking` | `reviewing` | solid blue |
+| `queued` | `queued` | pale blue |
+| `merged`, `superseded`, `cancelled` | unchanged | plain grey |
+| `landing`, `running` | unchanged | solid blue |
+| `waiting_gate` | unchanged | amber |
+| `failed`, `unreadable` | unchanged | red |
+
+### Page loads
+- **Stylesheet caching**: pages link the stylesheet at `/static/style-<hash>.css`, where the hash is taken from its content. It is served with `Cache-Control: public, max-age=31536000, immutable`. `/static/style.css` redirects to it, and any other hash is a 404; neither is marked cacheable.
+- **Compression**: HTML pages and the stylesheet are sent with gzip when `Accept-Encoding` allows it, and always carry `Vary: Accept-Encoding`. Images and `diff.patch` are sent as they are.
+
 ## 8. Tests
 All tests use temporary state directories, local repositories, and fake runners, as today.
 
@@ -202,17 +226,20 @@ All tests use temporary state directories, local repositories, and fake runners,
 - **Damaged files** (`internal/app`): invalid ticket file, missing ticket file with and without runs, corrupt log, unreadable branch. Other tickets stay listed.
 - **CLI output**: handles in tables, confirmations, and errors; `superseded` versus `cancelled`; lineage note; `PHASE` column; runs in `gm ticket show`; short and long arguments give the same result; existing `--json` fields keep their values.
 - **Web routes** (`httptest`): lists for all and one project, both tabs, pills keeping the tab, 400 for a bad `state`, 404 for an unknown project, existing run and ticket URLs, and no route for creating tickets or starting new runs.
-- **Web pages**: runs nested under the right ticket, groups and their order, closed tickets, tickets without runs, deleted tickets missing from lists but reachable, lineage and forward links, `superseded` label, exactly the allowed action forms, and the `Stop` label on running and rejected runs.
+- **Web pages**: runs nested under the right ticket, groups and their order, closed tickets, tickets without runs, deleted tickets missing from lists but reachable, lineage and forward links, `superseded` label, exactly the allowed action forms, the `Cancel` label and no `Stop` button, no breadcrumbs, and actions above the review and diff.
+- **State badges**: web label and colour of every state, and unchanged shared labels.
+- **Review block**: open for `rejected` and closed otherwise, with the finding count in its summary.
+- **Page loads**: immutable stylesheet at its hashed address, redirect from `/static/style.css`, 404 for an old hash; gzip only when accepted, with the same content and security headers as the plain response, and never for images or `diff.patch`.
 - **Markdown safety**: raw HTML and `<script>`; `javascript:`, `data:`, relative, mixed-case, and entity-encoded link targets; autolinks; images; aligned tables without inline styles; text over the size limit; command output left unrendered.
 - **Preview**: added and changed `.md` files; 404 for unchanged, deleted, non-Markdown, symlinked, and `../` paths.
 - **Zero JavaScript**: every page type has no `<script>`, `on…=` attribute, `style=` attribute, or meta refresh, and sends the existing CSP.
-- **Parity**: tickets, phases, open runs, lineage, and labels on the pages match `gm ticket list --json`, `gm ticket show --json`, and `gm status --json` for the same fixture. The existing action parity tests stay.
+- **Parity**: tickets, phases, open runs, lineage, and labels (through the badge table in §7) on the pages match `gm ticket list --json`, `gm ticket show --json`, and `gm status --json` for the same fixture. The existing action parity tests stay.
 
 ## 9. Proposals Beyond HC's Decisions
 None of these blocks the work. They are built as written unless HC objects when approving this spec:
 1. Short handles are accepted as CLI input; raw output such as `--log` keeps stored IDs (§1).
 2. A superseded run links forward to its replacement (§4).
 3. The Open tab has three groups (§5).
-4. The run page has a **Go to actions** link and collapses the frozen ticket (§5).
+4. The run page collapses the frozen ticket (§5).
 
-HC asked for the open/closed rule to be defined here, so §2 also deserves a look: a ticket closes only when every run is settled, and **Stop** is how a leftover run is settled.
+HC asked for the open/closed rule to be defined here, so §2 also deserves a look: a ticket closes only when every run is settled, and stopping it (**Cancel** in the web UI) is how a leftover run is settled.

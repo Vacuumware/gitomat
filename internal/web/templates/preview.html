@@ -1,5 +1,4 @@
 {{template "head" .Path}}
-<nav class="gm-crumbs" aria-label="Breadcrumb"><a class="gm-tap" href="/">All</a> / <a class="gm-tap" href="{{projectPath .Project}}">{{.Project}}</a> / <a class="gm-tap" href="{{ticketPath .Project .TicketID}}">{{ticketNumber .TicketID}}</a></nav>
 <h1 class="sb-headline-md">{{.Path}}</h1>
 <p><a class="gm-tap" href="{{runPath .Project .RunID}}">Back to run {{.Handle}}</a></p>
 <section class="sb-card">

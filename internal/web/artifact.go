@@ -53,7 +53,7 @@ func (s *server) artifact(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
 	data, err := io.ReadAll(io.LimitReader(f, maxArtifact+1))
 	switch {
 	case err != nil:
-		s.fail(w, err)
+		s.fail(w, r, err)
 	case len(data) > maxArtifact:
 		http.Error(w, "artifact exceeds 10 MiB", http.StatusRequestEntityTooLarge)
 	case http.DetectContentType(data) != want:

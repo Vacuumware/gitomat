@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.}} · Gitomat</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="{{stylesheet}}">
 </head>
 <body>
 <header class="sb-navbar"><a class="sb-navbar__brand gm-brand" href="/">Gitomat</a></header>
@@ -16,7 +16,7 @@
 </html>
 {{end}}
 
-{{define "state"}}<span class="sb-badge {{badge .}}">{{.}}</span>{{end}}
+{{define "state"}}{{with stateBadge .}}<span class="sb-badge{{with .Class}} {{.}}{{end}}">{{.Label}}</span>{{end}}{{end}}
 
 {{define "lineage"}}{{with .ParentRunID}}<a class="gm-tap gm-lineage" href="{{runPath $.Project .}}">{{$.Lineage}}</a>{{end}}
 {{with .SupersededBy}}<a class="gm-tap gm-lineage" href="{{runPath $.Project .}}">{{$.Replacement}}</a>{{end}}{{end}}

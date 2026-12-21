@@ -34,7 +34,7 @@
 .gm-facts dd{margin:0;min-width:0}
 .gm-result + .gm-result{margin-top:var(--space-3);padding-top:var(--space-3);border-top:var(--border-hair)}
 
-/* Project pills, tabs, and breadcrumbs */
+/* Project pills and tabs */
 .gm-pills{display:flex;flex-wrap:wrap;gap:var(--space-2)}
 .gm-pill,.gm-tab{
   display:inline-flex;align-items:center;justify-content:center;
@@ -49,8 +49,11 @@
 .gm-tab[aria-current],.gm-tab[aria-current]:hover{
   background:var(--surface-card);color:var(--text-link);box-shadow:inset 0 -4px 0 var(--status-running);
 }
-.gm-crumbs{color:var(--text-muted)}
+
+/* Run header and state badges. --on-action-secondary is the blue ink that stays
+   readable on --blue-tint in both themes. */
 .gm-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3)}
+.gm-badge--queued{background:var(--blue-tint);color:var(--on-action-secondary)}
 
 /* Tickets and the runs nested below them */
 .gm-main .gm-list{list-style:none;margin:0;padding:0}
@@ -100,12 +103,14 @@ a.gm-lineage{color:var(--text-link);font-size:var(--type-body-md-size)}
 .gm-artifacts a{display:flex;flex-direction:column;gap:var(--space-1)}
 .gm-artifacts img{width:100%;height:130px;object-fit:contain;background:var(--surface-inset);border:var(--border-hair)}
 
+/* Collapsible blocks */
+.gm-file summary,.gm-review summary,.gm-frozen summary{min-height:48px;padding:var(--space-3);cursor:pointer}
+.gm-review summary,.gm-frozen summary{font-weight:700}
+
 /* Diffs */
 .gm-added{color:var(--status-ok)}
 .gm-deleted{color:var(--status-error)}
 .gm-file{border-bottom:var(--border-hair)}
-.gm-file summary,.gm-frozen summary{min-height:48px;padding:var(--space-3);cursor:pointer}
-.gm-frozen summary{font-weight:700}
 .gm-file__path{font-family:var(--font-mono);font-size:var(--type-mono-data-size)}
 .gm-file__stat{white-space:nowrap}
 .gm-main .gm-preview{margin:0;padding:0 var(--space-3)}

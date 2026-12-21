@@ -18,17 +18,16 @@ import (
 )
 
 var templateFuncs = template.FuncMap{
-	"projectPath":  projectPath,
-	"ticketPath":   ticketPath,
-	"runPath":      runPath,
-	"ticketNumber": ids.TicketNumber,
-	"runNumber":    ids.RunNumber,
+	"ticketPath": ticketPath,
+	"runPath":    runPath,
+	"runNumber":  ids.RunNumber,
 	"short": func(sha string) string {
 		return sha[:min(7, len(sha))]
 	},
 	"utc":        func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
 	"message":    errorMessage,
-	"badge":      func(label string) string { return stateBadges[label] },
+	"stylesheet": func() string { return stylesheetPath },
+	"stateBadge": stateBadge,
 	"phaseTitle": func(phase string) string { return phaseTitles[phase] },
 	"actionForm": func(action string) actionForm { return actionForms[action] },
 	"markdown":   markdown.Render,
@@ -52,21 +51,36 @@ func runPath(project, runID string) string {
 	return projectPath(project) + "/runs/" + runID
 }
 
-// stateBadges maps run state labels to badge modifiers of the stylesheet.
-// Labels without an entry get the plain badge.
-var stateBadges = map[string]string{
-	runstate.Changing:    "sb-badge--info",
-	runstate.Checking:    "sb-badge--info",
-	runstate.Errored:     "sb-badge--error",
-	runstate.Accepted:    "sb-badge--ok",
-	runstate.Rejected:    "sb-badge--attention",
-	runstate.Unchecked:   "sb-badge--attention",
-	runstate.WaitingGate: "sb-badge--attention",
-	runstate.Landing:     "sb-badge--info",
-	runstate.Running:     "sb-badge--info",
-	runstate.Merged:      "sb-badge--ok",
-	runstate.Failed:      "sb-badge--error",
-	unreadable:           "sb-badge--error",
+// badge is how the pages show a run state. Class is a badge modifier of the
+// stylesheet, or "" for the plain grey badge.
+type badge struct {
+	Label, Class string
+}
+
+// stateBadges maps the run state labels, whose words the CLI prints, to the
+// plain-English badges of the pages.
+var stateBadges = map[string]badge{
+	runstate.Queued:      {"queued", "gm-badge--queued"},
+	runstate.Changing:    {"working", "sb-badge--info"},
+	runstate.Checking:    {"reviewing", "sb-badge--info"},
+	runstate.Accepted:    {"ready to merge", "sb-badge--ok"},
+	runstate.Rejected:    {"review failed", "sb-badge--attention"},
+	runstate.Unchecked:   {"needs review", "sb-badge--attention"},
+	runstate.Errored:     {"error", "sb-badge--error"},
+	runstate.Landing:     {"landing", "sb-badge--info"},
+	runstate.Running:     {"running", "sb-badge--info"},
+	runstate.WaitingGate: {"waiting_gate", "sb-badge--attention"},
+	runstate.Failed:      {"failed", "sb-badge--error"},
+	unreadable:           {unreadable, "sb-badge--error"},
+}
+
+// stateBadge returns the badge of a run state label. Labels without an entry,
+// such as merged, keep their text on the plain badge.
+func stateBadge(label string) badge {
+	if b, ok := stateBadges[label]; ok {
+		return b
+	}
+	return badge{Label: label}
 }
 
 type actionForm struct {
@@ -78,7 +92,7 @@ var actionForms = map[string]actionForm{
 	gate.Approve: {"Approve & merge", "sb-btn--primary"},
 	gate.Revise:  {"Comment & revise", "sb-btn--secondary"},
 	gate.Update:  {"Update & re-check", "sb-btn--secondary"},
-	gate.Stop:    {"Stop", "sb-btn--danger"},
+	gate.Stop:    {"Cancel", "sb-btn--danger"},
 }
 
 // errorMessages explains the error codes an action can end with.
@@ -94,16 +108,16 @@ var errorMessages = map[string]string{
 	app.CodeLandPending:       "Approved, but the landing has not finished yet. gm keeps retrying it.",
 	app.CodeAncestryViolation: "The candidate is not based on the recorded base commit.",
 	app.CodeProtectedPath:     "The candidate changes protected paths.",
-	app.CodeTicketBusy:        "Another run is active on this ticket. Wait for it to finish or stop it first.",
+	app.CodeTicketBusy:        "Another run is active on this ticket. Wait for it to finish or cancel it first.",
 	app.CodeInvalidState:      "The run is not in a state that allows this action.",
 	app.CodeSuperseded:        "This run was superseded by a newer run.",
-	app.CodeStopped:           "This run was stopped.",
+	app.CodeStopped:           "This run was cancelled.",
 	app.CodeGateDecided:       "This run was already approved.",
 	app.CodeStaleSHA:          "The candidate is not the one you were shown. Review it again.",
 	app.CodeRefMismatch:       "The archived commits of this run no longer match its candidate.",
 	app.CodeCommentRequired:   "A comment is required.",
 	app.CodeNotStale:          "The target branch has not moved, so there is nothing to update.",
-	app.CodeWorkflowChanged:   "The workflow changed on the target branch. Stop this run and start a new one.",
+	app.CodeWorkflowChanged:   "The workflow changed on the target branch. Cancel this run and start a new one.",
 	"no_changes":              "The run has no candidate changes.",
 	"no_change_step":          "The workflow has no change step, so its runs cannot be revised.",
 	app.CodeMergeConflict:     "The candidate conflicts with the target branch. Nothing was changed.",
