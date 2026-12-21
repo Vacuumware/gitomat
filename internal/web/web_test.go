@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -93,8 +94,8 @@ func (f *fixture) commit(name, content string) {
 }
 
 // startDaemon executes runs with implement as the writing agent and a
-// reviewer that always passes.
-func (f *fixture) startDaemon(implement func(runner.Request) error) {
+// reviewer that always passes. It runs until the test ends or stop is called.
+func (f *fixture) startDaemon(implement func(runner.Request) error) (stop func()) {
 	f.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	d, err := app.StartDaemon(ctx, f.st, f.getenv, app.DaemonOptions{
@@ -117,11 +118,13 @@ func (f *fixture) startDaemon(implement func(runner.Request) error) {
 		defer close(done)
 		d.Run(ctx)
 	}()
-	f.t.Cleanup(func() {
+	stop = sync.OnceFunc(func() {
 		cancel()
 		<-done
 		d.Close()
 	})
+	f.t.Cleanup(stop)
+	return stop
 }
 
 // writeFeature implements the ticket, or the revision if one is requested.

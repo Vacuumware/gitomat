@@ -1,0 +1,561 @@
+package web_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"maps"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vacuumware/gitomat/internal/app"
+	"github.com/vacuumware/gitomat/internal/cli"
+	"github.com/vacuumware/gitomat/internal/gittest"
+	"github.com/vacuumware/gitomat/internal/runner"
+	"github.com/vacuumware/gitomat/internal/runstate"
+)
+
+// cli runs a gm command with --json on the fixture's state directory and
+// returns its payload, or the error code if it fails.
+func (f *fixture) cli(args ...string) (data json.RawMessage, errCode string) {
+	f.t.Helper()
+	var stdout, stderr bytes.Buffer
+	exit := cli.Main(append(args, "--json"), strings.NewReader(""), &stdout, &stderr, func(k string) (string, bool) {
+		if k == "GM_STATE_DIR" {
+			return f.st.Root, true
+		}
+		v := f.getenv(k)
+		return v, v != ""
+	})
+	var res struct {
+		OK    bool
+		Data  json.RawMessage
+		Error struct{ Code string }
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil || res.OK != (exit == 0) || res.OK != (res.Error.Code == "") {
+		f.t.Fatalf("gm %v: exit %d, %v\n%s%s", args, exit, err, &stdout, &stderr)
+	}
+	return res.Data, res.Error.Code
+}
+
+// cliData decodes the payload of a gm command that must succeed.
+func cliData[T any](f *fixture, args ...string) T {
+	f.t.Helper()
+	var v T
+	data, errCode := f.cli(args...)
+	if errCode != "" {
+		f.t.Fatalf("gm %v: %s", args, errCode)
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		f.t.Fatal(err)
+	}
+	return v
+}
+
+func (f *fixture) newRun(title string) string {
+	f.t.Helper()
+	ticket := cliData[app.Ticket](f, "ticket", "new", "demo", "--title", title, "--actor", "alice").TicketID
+	return cliData[app.RunNewResult](f, "run", "new", "demo/"+ticket, "--actor", "alice").RunID
+}
+
+func pathOf(runID string) string { return "/projects/demo/runs/" + runID }
+
+func short(sha string) string { return sha[:7] }
+
+func utc(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+
+var tagPattern = regexp.MustCompile(`<[^>]*>`)
+
+// verbatim returns the text of an HTML fragment including its whitespace.
+func verbatim(fragment string) string {
+	return html.UnescapeString(tagPattern.ReplaceAllString(fragment, ""))
+}
+
+// visible returns the text of an HTML fragment with whitespace collapsed.
+func visible(fragment string) string {
+	return collapse(html.UnescapeString(tagPattern.ReplaceAllString(fragment, " ")))
+}
+
+func collapse(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// all returns the visible text of the first group of every match of pattern.
+func all(pattern, body string) []string {
+	var found []string
+	for _, m := range regexp.MustCompile("(?s)"+pattern).FindAllStringSubmatch(body, -1) {
+		found = append(found, visible(m[1]))
+	}
+	return found
+}
+
+// cards returns the sections of a page in order.
+func cards(body string) []string {
+	return regexp.MustCompile(`(?s)<section class="sb-card">.*?</section>`).FindAllString(body, -1)
+}
+
+// card returns the section with the given title, or "" if there is none.
+func card(body, title string) string {
+	for _, c := range cards(body) {
+		if strings.Contains(c, `<h2 class="sb-card__title">`+title+`</h2>`) {
+			return c
+		}
+	}
+	return ""
+}
+
+const headerPattern = `<div class="sb-card__header">(.*?)</div>`
+
+func wantEqual(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("%s:\npage %q\nJSON %q", what, got, want)
+	}
+}
+
+// dashboardRuns returns the runs listed in part of the dashboard, sorted.
+func dashboardRuns(part string) []string {
+	var rows []string
+	for _, m := range regexp.MustCompile(`(?s)<a class="gm-run" href="([^"]*)">(.*?)</a>`).FindAllStringSubmatch(part, -1) {
+		rows = append(rows, m[1]+" "+visible(m[2]))
+	}
+	slices.Sort(rows)
+	return rows
+}
+
+// wantDashboardRuns returns what dashboardRuns must find for runs.
+func wantDashboardRuns(runs []app.RunSummary) []string {
+	var rows []string
+	for _, r := range runs {
+		row := fmt.Sprintf("%s %s %s %s → %s · %s", pathOf(r.RunID), r.RunID, r.State, short(r.BaseSHA), short(r.HeadSHA), utc(r.QueuedAt))
+		if r.Stale {
+			row += " · stale"
+		}
+		if r.SupersededBy != "" {
+			row += " · superseded by " + r.SupersededBy
+		} else if r.Reason != "" {
+			row += " · " + r.Reason
+		}
+		rows = append(rows, row)
+	}
+	slices.Sort(rows)
+	return rows
+}
+
+// checkDashboard compares the dashboard with gm status --json, which lists the
+// active runs, and gm status --all --json, which also lists finished ones.
+func (f *fixture) checkDashboard() app.StatusResult {
+	f.t.Helper()
+	active := cliData[app.StatusResult](f, "status")
+	everything := cliData[app.StatusResult](f, "status", "--all")
+	sections := cards(f.page("/"))
+	if len(sections) != len(everything.Projects) || len(active.Projects) != len(everything.Projects) {
+		f.t.Fatalf("%d projects on the page, %d in status, %d in status --all", len(sections), len(active.Projects), len(everything.Projects))
+	}
+	for i, p := range everything.Projects {
+		section := sections[i]
+		wantEqual(f.t, p.Project+" header", all(headerPattern, section), []string{p.Project + " " + p.Branch + " " + short(p.BranchSHA)})
+		wantEqual(f.t, p.Project+" runs", dashboardRuns(section), wantDashboardRuns(p.Runs))
+		unfinished, _, _ := strings.Cut(section, "Recently finished")
+		wantEqual(f.t, p.Project+" active runs", dashboardRuns(unfinished), wantDashboardRuns(active.Projects[i].Runs))
+
+		var footnote []string
+		switch n := p.FailedWorktrees; n {
+		case 0:
+		case 1:
+			footnote = []string{"1 failed worktree on disk"}
+		default:
+			footnote = []string{fmt.Sprintf("%d failed worktrees on disk", n)}
+		}
+		wantEqual(f.t, p.Project+" failed worktrees", all(`<p class="gm-footnote">(.*?)</p>`, section), footnote)
+		if active.Projects[i].FailedWorktrees != p.FailedWorktrees {
+			f.t.Errorf("%s: failed_worktrees depends on --all", p.Project)
+		}
+	}
+	return everything
+}
+
+// checkRunPage compares the run page with gm status <run> --json and its diff
+// with gm status <run> --diff --json.
+func (f *fixture) checkRunPage(runID string) app.RunDetail {
+	f.t.Helper()
+	d := cliData[app.RunDetail](f, "status", "demo/"+runID)
+	body := f.page(pathOf(runID))
+	check := func(what string, got, want []string) {
+		f.t.Helper()
+		wantEqual(f.t, runID+" "+what, got, want)
+	}
+
+	check("title", all(`<h1 class="sb-headline-md">(.*?)</h1>`, body), []string{collapse(d.Title)})
+	check("state", all(headerPattern, card(body, "Run")), []string{"Run " + d.State})
+	if got := strings.Contains(body, "Stale: the target branch has moved"); got != d.Stale {
+		f.t.Errorf("%s: stale warning shown = %t, stale = %t", runID, got, d.Stale)
+	}
+	checkFacts(f.t, body, d)
+
+	var worktree []string
+	if d.State == runstate.Failed && d.WorktreePresent {
+		worktree = []string{d.WorktreePath, d.WorktreeCleanup}
+	}
+	check("failed worktree", all(`<pre class="gm-code">(.*?)</pre>`, body), worktree)
+
+	var conflict []string
+	if c := d.UpdateConflict; c != nil {
+		conflict = append([]string{short(c.LatestBranchSHA)}, c.ConflictFiles...)
+		conflict = append(conflict, c.ArchivedRef)
+	}
+	check("update conflict", all(`<(?:span class="sb-card__meta"|li class="sb-mono"|code)>(.*?)</(?:span|li|code)>`, card(body, "Update conflict")), conflict)
+
+	ticket := "Ticket " + d.TicketID + " No description."
+	if d.Body != "" {
+		ticket = collapse("Ticket " + d.TicketID + " " + d.Body)
+	}
+	check("ticket", []string{visible(card(body, "Ticket"))}, []string{ticket})
+
+	const resultPattern = `<div class="gm-result">(.*?)</div>`
+	var checks, reviews, actions []string
+	for _, c := range d.Checks {
+		s := "fail " + c.Name
+		if c.Passed {
+			s = "pass " + c.Name
+		}
+		if c.Round != 0 {
+			s += fmt.Sprintf(" · round %d", c.Round)
+		}
+		if c.Reason != "" {
+			s += " · " + c.Reason
+		}
+		checks = append(checks, collapse(s+" "+c.Message+" "+strings.Join(c.Paths, " ")))
+	}
+	check("checks", all(resultPattern, card(body, "Checks")), checks)
+	for _, r := range d.Reviews {
+		reviews = append(reviews, collapse(fmt.Sprintf("%s %s · round %d %s", r.Verdict, r.Step, r.Round, r.Summary)))
+	}
+	for _, v := range d.Findings {
+		reviews = append(reviews, collapse(fmt.Sprintf("%s %s:%d %s", v.Severity, v.File, v.Line, v.Message)))
+	}
+	check("reviews and findings", all(resultPattern, card(body, "Review")), reviews)
+	check("artifacts", all(`<span>(.*?)</span>`, card(body, "Artifacts")), d.Artifacts)
+
+	for _, a := range d.Actions {
+		s := pathOf(runID) + "/" + a.Action
+		if a.Action != "stop" {
+			s += " " + d.HeadSHA
+		}
+		if a.Blocked != "" {
+			s += " disabled"
+		}
+		actions = append(actions, s)
+	}
+	check("actions", actionForms(body), actions)
+
+	f.checkDiff(runID, card(body, "Diff"))
+	return d
+}
+
+// checkFacts compares the fact list of the run page with d.
+func checkFacts(t *testing.T, body string, d app.RunDetail) {
+	t.Helper()
+	got := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?s)<dt>(.*?)</dt><dd[^>]*>(.*?)</dd>`).FindAllStringSubmatch(card(body, "Run"), -1) {
+		got[m[1]] = visible(m[2])
+	}
+	want := map[string]string{
+		"Commits":       short(d.BaseSHA) + " → " + short(d.HeadSHA),
+		"Reason":        d.Reason,
+		"Message":       collapse(d.Message),
+		"Superseded by": d.SupersededBy,
+		"Parent run":    d.ParentRunID,
+		"Step":          d.Step,
+		"Workflow":      d.Workflow,
+		"Queued":        utc(d.QueuedAt),
+	}
+	if d.MergedSHA != "" {
+		want["Merged as"] = short(d.MergedSHA)
+	}
+	maps.DeleteFunc(want, func(_, v string) bool { return v == "" })
+	if !maps.Equal(got, want) {
+		t.Errorf("%s facts:\npage %q\nJSON %q", d.RunID, got, want)
+	}
+}
+
+// actionForms returns the target, hidden SHA, and disabled state of each form.
+func actionForms(body string) []string {
+	sha := regexp.MustCompile(`name="sha" value="([^"]*)"`)
+	var forms []string
+	for _, m := range regexp.MustCompile(`(?s)<form method="post" action="([^"]*)">(.*?)</form>`).FindAllStringSubmatch(body, -1) {
+		s := m[1]
+		if hidden := sha.FindStringSubmatch(m[2]); hidden != nil {
+			s += " " + hidden[1]
+		}
+		if strings.Contains(m[2], " disabled>") {
+			s += " disabled"
+		}
+		forms = append(forms, s)
+	}
+	return forms
+}
+
+func (f *fixture) checkDiff(runID, section string) {
+	f.t.Helper()
+	diff := cliData[app.RunDiffResult](f, "status", "demo/"+runID, "--diff")
+	var want []string
+	added, deleted := 0, 0
+	for _, file := range diff.Files {
+		added += file.Added
+		deleted += file.Deleted
+		want = append(want, fmt.Sprintf("%s +%d −%d\n%s", file.Path, file.Added, file.Deleted, file.Patch))
+	}
+	var got []string
+	filePattern := regexp.MustCompile(`(?s)<summary>(.*?)</summary>\s*<pre class="gm-diff">(.*?)</pre>`)
+	for _, m := range filePattern.FindAllStringSubmatch(section, -1) {
+		got = append(got, visible(m[1])+"\n"+verbatim(m[2]))
+	}
+	wantEqual(f.t, runID+" diff", got, want)
+
+	plural := "s"
+	if len(diff.Files) == 1 {
+		plural = ""
+	}
+	wantEqual(f.t, runID+" diffstat", all(headerPattern, section),
+		[]string{fmt.Sprintf("Diff %d file%s +%d −%d", len(diff.Files), plural, added, deleted)})
+}
+
+// TestStatusParity compares the pages with the --json output of gm status for
+// runs in every state an operator has to tell apart.
+func TestStatusParity(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	cliData[app.InitResult](f, "init", gittest.NewRepo(t, "other", "main"))
+	failed, conflicted, stale := f.newRun("Break it"), f.newRun("Clash"), f.newRun("Write notes")
+	stopDaemon := f.startDaemon(func(req runner.Request) error {
+		switch {
+		case strings.Contains(req.Prompt, "Break it"):
+			return errors.New("usage limit <5h>\nTry later.")
+		case strings.Contains(req.Prompt, "Clash"):
+			gittest.WriteFile(t, req.Worktree, "feature.txt", "clash\n")
+			return nil
+		case strings.Contains(req.Prompt, "Write notes"):
+			gittest.WriteFile(t, req.Worktree, "README.md", "see notes\n")
+			gittest.WriteFile(t, req.Worktree, "docs/a & b.txt", "one\n-- two\n")
+			return nil
+		}
+		return writeFeature(req)
+	})
+
+	// Landing the revision of the first run makes the other waiting runs stale.
+	head := f.waitFor(firstRun, runstate.WaitingGate).HeadSHA
+	merged := cliData[app.RunChildResult](f, "run", "revise", "demo/"+firstRun, "--sha", head, "--comment", "Say goodbye.", "--actor", "alice").RunID
+	f.waitFor(failed, runstate.Failed)
+	f.waitFor(stale, runstate.WaitingGate)
+	clashHead := f.waitFor(conflicted, runstate.WaitingGate).HeadSHA
+	head = f.waitFor(merged, runstate.WaitingGate).HeadSHA
+	cliData[app.RunApproveResult](f, "run", "approve", "demo/"+merged, "--sha", head, "--actor", "alice")
+	if _, code := f.cli("run", "update", "demo/"+conflicted, "--sha", clashHead, "--actor", "alice"); code != app.CodeMergeConflict {
+		t.Fatalf("update = %q, want a merge conflict", code)
+	}
+	fresh := f.newRun("Write notes")
+	f.waitFor(fresh, runstate.WaitingGate)
+	stopDaemon()
+	queued := f.newRun("Later")
+	gittest.WriteFile(t, f.st.ArtifactsDir("demo", fresh), "notes.txt", "notes")
+	gittest.WriteFile(t, f.st.ArtifactsDir("demo", fresh), "shot.png", png)
+
+	demo := f.checkDashboard().Projects[0]
+	if demo.Project != "demo" || demo.FailedWorktrees != 1 || len(demo.Runs) != 7 {
+		t.Errorf("status = %+v", demo)
+	}
+	for _, c := range []struct {
+		name, run string
+		holds     func(app.RunDetail) bool
+	}{
+		{"waiting", fresh, func(d app.RunDetail) bool {
+			return d.State == runstate.WaitingGate && !d.Stale && d.WorktreePresent && len(d.Artifacts) == 2
+		}},
+		{"stale", stale, func(d app.RunDetail) bool {
+			return d.State == runstate.WaitingGate && d.Stale && d.WorktreePresent && d.UpdateConflict == nil
+		}},
+		{"update conflict", conflicted, func(d app.RunDetail) bool {
+			return d.State == runstate.WaitingGate && d.Stale && d.UpdateConflict != nil && len(d.UpdateConflict.ConflictFiles) == 1
+		}},
+		{"failed", failed, func(d app.RunDetail) bool {
+			return d.State == runstate.Failed && d.WorktreePresent && d.WorktreeCleanup != ""
+		}},
+		{"merged", merged, func(d app.RunDetail) bool {
+			return d.State == runstate.Merged && d.MergedSHA != "" && !d.WorktreePresent
+		}},
+		{"superseded", firstRun, func(d app.RunDetail) bool {
+			return d.State == runstate.Cancelled && d.SupersededBy == merged && !d.WorktreePresent
+		}},
+		{"queued", queued, func(d app.RunDetail) bool {
+			return d.State == runstate.Queued && !d.WorktreePresent
+		}},
+	} {
+		if d := f.checkRunPage(c.run); !c.holds(d) {
+			t.Errorf("%s run = %+v", c.name, d)
+		}
+	}
+
+	gittest.Git(t, f.repo, "worktree", "remove", "--force", f.st.WorktreePath("demo", failed))
+	if n := f.checkDashboard().Projects[0].FailedWorktrees; n != 0 {
+		t.Errorf("failed_worktrees = %d after removing the worktree", n)
+	}
+	if d := f.checkRunPage(failed); d.WorktreePresent {
+		t.Error("worktree_present is set after removing the worktree")
+	}
+}
+
+// actionOutcome is what an action on the first run did: the error code it
+// reported, the run it leads to, and the events it appended to any run.
+type actionOutcome struct {
+	code, run  string
+	eventNames []string
+	events     []string
+}
+
+// actOnFreshGate brings a new fixture to its gate, optionally commits
+// branchFile to the target branch, and lets act perform an action as actor.
+// No daemon is running then, so every new event is the action's own.
+func actOnFreshGate(t *testing.T, branchFile, actor string, act func(f *fixture, head string) (code, run string)) actionOutcome {
+	t.Helper()
+	f := newFixture(t)
+	stopDaemon := f.startDaemon(writeFeature)
+	head := f.waitFor(firstRun, runstate.WaitingGate).HeadSHA
+	stopDaemon()
+	if branchFile != "" {
+		f.commit(branchFile, "changed on main\n")
+	}
+	before := len(f.events(firstRun))
+	var res actionOutcome
+	res.code, res.run = act(f, head)
+
+	runIDs, err := f.st.ListRunIDs("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := f.commitLabels()
+	for _, id := range runIDs {
+		for i, e := range f.events(id) {
+			e.Seq, e.TS = 0, time.Time{}
+			if e.Actor == actor {
+				e.Actor = "the operator"
+			}
+			line, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			labelled := label(string(line))
+			if id != firstRun || i >= before {
+				res.eventNames = append(res.eventNames, e.Event)
+				res.events = append(res.events, labelled)
+			}
+		}
+	}
+	return res
+}
+
+// commitLabels returns a function that replaces commit SHAs, which depend on
+// the commit time, by the order they first appear in and their tree.
+func (f *fixture) commitLabels() func(string) string {
+	sha := regexp.MustCompile(`\b[0-9a-f]{40}\b`)
+	labels := map[string]string{}
+	return func(line string) string {
+		return sha.ReplaceAllStringFunc(line, func(commit string) string {
+			if labels[commit] == "" {
+				labels[commit] = fmt.Sprintf("commit %d (tree %s)", len(labels)+1, gittest.Git(f.t, f.repo, "rev-parse", commit+"^{tree}"))
+			}
+			return labels[commit]
+		})
+	}
+}
+
+// TestActionParity performs each action through the CLI and through the web
+// on identical fixtures and expects the same events or the same error code.
+func TestActionParity(t *testing.T) {
+	t.Parallel()
+	const childRun = "ticket-001-run-002"
+	for _, c := range []struct {
+		name, action string
+		// sha overrides the candidate the action names.
+		sha, comment string
+		branchFile   string
+		wantCode     string
+		wantRun      string
+		wantEvents   []string
+	}{
+		{name: "approve", action: "approve", wantRun: firstRun,
+			wantEvents: []string{runstate.LandRequested, runstate.Merged}},
+		{name: "revise", action: "revise", comment: "Say goodbye.\nThanks.", wantRun: childRun,
+			wantEvents: []string{runstate.RunSuperseded, runstate.RunQueued}},
+		{name: "update", action: "update", branchFile: "other.txt", wantRun: childRun,
+			wantEvents: []string{runstate.RunSuperseded, runstate.RunQueued}},
+		{name: "stop", action: "stop", wantRun: firstRun,
+			wantEvents: []string{runstate.RunStopped}},
+		{name: "approve stale", action: "approve", branchFile: "other.txt", wantCode: app.CodeStaleBranch, wantRun: firstRun,
+			wantEvents: []string{runstate.LandBlocked}},
+		{name: "update conflict", action: "update", branchFile: "feature.txt", wantCode: app.CodeMergeConflict, wantRun: firstRun,
+			wantEvents: []string{runstate.UpdateConflict}},
+		{name: "revise other candidate", action: "revise", sha: strings.Repeat("0", 40), comment: "Say goodbye.",
+			wantCode: app.CodeStaleSHA, wantRun: firstRun},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			viaCLI := actOnFreshGate(t, c.branchFile, "alice", func(f *fixture, head string) (code, run string) {
+				args := []string{"run", c.action, "demo/" + firstRun, "--actor", "alice"}
+				if c.sha != "" {
+					head = c.sha
+				}
+				if c.action != "stop" {
+					args = append(args, "--sha", head)
+				}
+				if c.comment != "" {
+					args = append(args, "--comment", c.comment)
+				}
+				data, code := f.cli(args...)
+				if code != "" {
+					return code, firstRun
+				}
+				var res struct {
+					RunID string `json:"run_id"`
+				}
+				if err := json.Unmarshal(data, &res); err != nil {
+					t.Fatal(err)
+				}
+				return "", res.RunID
+			})
+			viaWeb := actOnFreshGate(t, c.branchFile, "web", func(f *fixture, head string) (code, run string) {
+				form := url.Values{}
+				if c.sha != "" {
+					head = c.sha
+				}
+				if c.action != "stop" {
+					form.Set("sha", head)
+				}
+				if c.comment != "" {
+					// Browsers submit line breaks as CRLF.
+					form.Set("comment", strings.ReplaceAll(c.comment, "\n", "\r\n"))
+				}
+				loc, err := url.Parse(f.post(firstRunPath+"/"+c.action, form))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return loc.Query().Get("err"), path.Base(loc.Path)
+			})
+
+			if viaCLI.code != c.wantCode || viaCLI.run != c.wantRun || !slices.Equal(viaCLI.eventNames, c.wantEvents) {
+				t.Errorf("CLI: code %q, run %s, events %v", viaCLI.code, viaCLI.run, viaCLI.eventNames)
+			}
+			if viaWeb.code != viaCLI.code || viaWeb.run != viaCLI.run {
+				t.Errorf("web: code %q, run %s; CLI: code %q, run %s", viaWeb.code, viaWeb.run, viaCLI.code, viaCLI.run)
+			}
+			if !slices.Equal(viaWeb.events, viaCLI.events) {
+				t.Errorf("events differ\nweb:\n%s\nCLI:\n%s", strings.Join(viaWeb.events, "\n"), strings.Join(viaCLI.events, "\n"))
+			}
+		})
+	}
+}
