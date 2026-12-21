@@ -104,28 +104,21 @@ func requireWorkflow(ctx context.Context, getenv func(string) string, name strin
 	if err != nil {
 		return Errorf(CodeIO, "%v", err)
 	}
-	sha, err := gitx.BranchSHA(ctx, repo, p.Branch)
-	if errors.Is(err, gitx.ErrBranchNotFound) {
-		return Errorf(CodeNotFound, "branch %q of project %s does not exist in %s", p.Branch, name, repo)
-	}
+	sha, err := branchTip(ctx, repo, name, p)
 	if err != nil {
-		return Errorf(CodeIO, "%v", err)
+		return err
 	}
-	files, err := gitx.WorkflowFiles(ctx, repo, sha)
+	refs, err := listWorkflows(ctx, repo, sha)
 	if err != nil {
-		return Errorf(CodeIO, "list workflows: %v", err)
+		return err
 	}
-	valid := make([]string, 0, len(files))
-	for _, f := range files {
-		n := strings.TrimSuffix(path.Base(f), ".md")
-		if n == workflow {
+	valid := make([]string, 0, len(refs))
+	for _, w := range refs {
+		if w.Name == workflow {
 			return nil
 		}
-		if ids.ValidWorkflow(n) {
-			valid = append(valid, n)
-		}
+		valid = append(valid, w.Name)
 	}
-	sort.Strings(valid)
 	listed := strings.Join(valid, ", ")
 	if listed == "" {
 		listed = "none; commit " + store.WorkflowsDir + "/<name>.md on " + p.Branch
@@ -137,6 +130,29 @@ func requireWorkflow(ctx context.Context, getenv func(string) string, name strin
 	}
 }
 
+// WorkflowRef names a workflow file committed in a project's repo.
+type WorkflowRef struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// listWorkflows returns the validly named workflows in the tree of rev,
+// sorted by name.
+func listWorkflows(ctx context.Context, repo, rev string) ([]WorkflowRef, error) {
+	files, err := gitx.WorkflowFiles(ctx, repo, rev)
+	if err != nil {
+		return nil, Errorf(CodeIO, "list workflows: %v", err)
+	}
+	refs := []WorkflowRef{}
+	for _, f := range files {
+		if name := strings.TrimSuffix(path.Base(f), ".md"); ids.ValidWorkflow(name) {
+			refs = append(refs, WorkflowRef{Name: name, Path: f})
+		}
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].Name < refs[j].Name })
+	return refs, nil
+}
+
 // TicketListResult is the payload of `gm ticket list`.
 type TicketListResult struct {
 	Tickets []Ticket `json:"tickets"`
@@ -145,28 +161,10 @@ type TicketListResult struct {
 // TicketList returns the non-deleted tickets of one project, or of every
 // registered project in name order when project is empty.
 func TicketList(st *store.Store, project string) (TicketListResult, error) {
-	var names []string
-	if project != "" {
-		if !ids.ValidProject(project) {
-			return TicketListResult{}, Errorf(CodeUsage, "invalid project name %q", project)
-		}
-		if _, err := lookupProject(st, project); err != nil {
-			return TicketListResult{}, err
-		}
-		names = []string{project}
-	} else {
-		c, err := st.LoadConfig()
-		if err != nil && !errors.Is(err, store.ErrNoConfig) {
-			return TicketListResult{}, configError(err)
-		}
-		if c != nil {
-			for name := range c.Projects {
-				names = append(names, name)
-			}
-		}
-		sort.Strings(names)
+	names, err := projectNames(st, project)
+	if err != nil {
+		return TicketListResult{}, err
 	}
-
 	res := TicketListResult{Tickets: []Ticket{}}
 	for _, name := range names {
 		tickets, err := st.ListTickets(name)

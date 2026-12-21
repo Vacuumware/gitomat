@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/vacuumware/gitomat/internal/gittest"
@@ -45,19 +47,16 @@ func (f *runFixture) queueRevision(parentID string) string {
 	}
 	head := parent.state.HeadSHA
 	ref := ids.Ref{Project: "demo", ID: parent.ticketID()}
-	childID, err := reserveRun(context.Background(), f.st, f.repo, ref, head, ticket, wf)
+	child, err := queueRun(context.Background(), f.st, f.repo, ref, runSource{
+		ticket: ticket, workflow: wf, start: func(string) (string, error) { return head, nil },
+	}, runstate.Event{
+		Actor: "carol", ParentRunID: parentID, ParentKind: "revise", BaseSHA: parent.queued().BaseSHA,
+		Detail: map[string]any{"workflow": "default", "start_step": "implement", "comment": "Rename the flag."},
+	})
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	child := &run{st: f.st, project: "demo", id: childID}
-	if err := child.append(runstate.Event{
-		Event: runstate.RunQueued, Actor: "carol", ParentRunID: parentID, ParentKind: "revise",
-		BaseSHA: parent.queued().BaseSHA, HeadSHA: head,
-		Detail: map[string]any{"workflow": "default", "start_step": "implement", "comment": "Rename the flag."},
-	}); err != nil {
-		f.t.Fatal(err)
-	}
-	return childID
+	return child.id
 }
 
 func (f *runFixture) reconcile() []runProblem {
@@ -130,6 +129,94 @@ func TestReconcileDirtyLandingStaysPending(t *testing.T) {
 	gittest.WriteFile(t, f.repo, "README.md", "hello\n")
 	if problems := f.reconcile(); len(problems) != 0 || f.load(testRun).state.Status != runstate.Merged {
 		t.Fatalf("problems = %v, state = %+v", problems, f.load(testRun).state)
+	}
+}
+
+// breakGitAfterLanding puts a git wrapper on PATH whose fast-forward merge
+// moves the branch but reports a failure. Once the caller has seen the moved
+// branch, every later git command named broken fails too. The returned
+// function restores the real git.
+func breakGitAfterLanding(t *testing.T, broken string) (restore func()) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, path := t.TempDir(), os.Getenv("PATH")
+	script := `#!/bin/sh
+real='` + git + `'
+state='` + dir + `'
+case " $* " in
+*" merge --ff-only "*)
+	"$real" "$@" || exit
+	touch "$state/landed"
+	echo "fatal: I/O error after ref update" >&2
+	exit 128 ;;
+*" ` + broken + ` "*)
+	if [ -e "$state/seen" ]; then
+		echo "fatal: transient I/O error" >&2
+		exit 128
+	fi ;;
+esac
+case " $* " in
+*" show-ref --verify --hash "*)
+	if [ -e "$state/landed" ]; then touch "$state/seen"; fi ;;
+esac
+exec "$real" "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+path)
+	return func() {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(dir, "seen")); err != nil {
+			t.Fatal("the moved branch was never observed")
+		}
+		t.Setenv("PATH", path)
+	}
+}
+
+func TestUnverifiedLandingStaysPending(t *testing.T) {
+	for _, broken := range []string{"show-ref", "merge-base"} {
+		for _, recovering := range []bool{false, true} {
+			name := broken + " fails during approve"
+			if recovering {
+				name = broken + " fails during recovery"
+			}
+			t.Run(name, func(t *testing.T) {
+				f, head := waitingFixture(t)
+				if recovering {
+					f.requestLanding(testRun)
+				}
+				restore := breakGitAfterLanding(t, broken)
+				var err error
+				if recovering {
+					problems := f.reconcile()
+					if len(problems) != 1 {
+						t.Fatalf("problems = %v", problems)
+					}
+					err = problems[0].err
+				} else {
+					_, err = f.approve(testRun, head)
+				}
+				restore()
+				wantCode(t, err, CodeLandPending)
+				r := f.load(testRun)
+				if r.state.Status != runstate.Landing || lastOf(r).Event != runstate.LandRequested {
+					t.Fatalf("state = %+v, events = %v", r.state, eventNames(r))
+				}
+
+				squash := detailString(lastOf(r), "squash_sha")
+				if problems := f.reconcile(); len(problems) != 0 {
+					t.Fatalf("problems = %v", problems)
+				}
+				r = f.load(testRun)
+				if r.state.Status != runstate.Merged || r.state.MergedSHA != squash || f.git("rev-parse", "main") != squash {
+					t.Fatalf("state = %+v, want merged at %s", r.state, squash)
+				}
+			})
+		}
 	}
 }
 

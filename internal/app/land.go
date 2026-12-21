@@ -74,12 +74,9 @@ func PrepareLanding(ctx context.Context, st *store.Store, getenv func(string) st
 	if err != nil {
 		return Landing{}, err
 	}
-	expected, err := gitx.BranchSHA(ctx, repo, p.Branch)
-	if errors.Is(err, gitx.ErrBranchNotFound) {
-		return Landing{}, Errorf(CodeNotFound, "branch %q of project %s does not exist in %s", p.Branch, req.Project, repo)
-	}
+	expected, err := branchTip(ctx, repo, req.Project, p)
 	if err != nil {
-		return Landing{}, Errorf(CodeIO, "%v", err)
+		return Landing{}, err
 	}
 	if expected != req.BaseSHA {
 		return Landing{}, staleBranch(p.Branch, expected)
@@ -127,16 +124,30 @@ func PrepareLanding(ctx context.Context, st *store.Store, getenv func(string) st
 }
 
 // ApplyLanding moves the target branch from ExpectedBranchSHA to SquashSHA.
-// It returns stale_branch if the branch moved elsewhere, and land_pending for
-// any other failure (including a checkout that became dirty), in which case
-// the run stays landing and reconciliation retries.
+// It returns stale_branch only if the branch is confirmed to have moved
+// elsewhere, and land_pending for any other failure (including a checkout that
+// became dirty), in which case the run stays landing and reconciliation retries.
 func ApplyLanding(ctx context.Context, l Landing) error {
 	err := gitx.LandBranch(ctx, l.RepoPath, l.Branch, l.SquashSHA, l.ExpectedBranchSHA, "gm land "+l.RunID)
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, gitx.ErrStaleBranch):
-		cur, _ := gitx.RefSHA(ctx, l.RepoPath, "refs/heads/"+l.Branch)
+		// The branch may have moved to or past the squash commit although Git
+		// reported a failure, e.g. when it was killed after updating the ref.
+		// Unless divergence is confirmed, the run must stay landing so that
+		// reconciliation can still recognize a squash commit that landed.
+		cur, err := gitx.BranchSHA(ctx, l.RepoPath, l.Branch)
+		if err != nil {
+			return Errorf(CodeLandPending, "landing pending: verify target branch: %v", err)
+		}
+		landed, err := gitx.IsAncestor(ctx, l.RepoPath, l.SquashSHA, cur)
+		if err != nil {
+			return Errorf(CodeLandPending, "landing pending: verify target branch: %v", err)
+		}
+		if landed {
+			return nil
+		}
 		return staleBranch(l.Branch, cur)
 	case errors.Is(err, gitx.ErrRepoDirty):
 		return &Error{Code: CodeLandPending, Message: "landing pending: " + err.Error(), Detail: map[string]any{"reason": CodeRepoDirty}}
@@ -187,6 +198,18 @@ func projectRepo(st *store.Store, getenv func(string) string, name string) (stor
 		return store.Project{}, "", Errorf(CodeIO, "%v", err)
 	}
 	return p, repo, nil
+}
+
+// branchTip returns the commit the project's target branch points to.
+func branchTip(ctx context.Context, repo, name string, p store.Project) (string, error) {
+	sha, err := gitx.BranchSHA(ctx, repo, p.Branch)
+	if errors.Is(err, gitx.ErrBranchNotFound) {
+		return "", Errorf(CodeNotFound, "branch %q of project %s does not exist in %s", p.Branch, name, repo)
+	}
+	if err != nil {
+		return "", Errorf(CodeIO, "%v", err)
+	}
+	return sha, nil
 }
 
 func staleBranch(branch, current string) error {

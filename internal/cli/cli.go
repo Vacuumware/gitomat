@@ -105,9 +105,6 @@ func dispatch(inv *invocation, args []string, lookupEnv func(string) (string, bo
 	if n := len(parsed.positional); n < cmd.minArgs || n > cmd.maxArgs {
 		return output{}, usageErrorf("gm %s: wrong number of arguments\n%s", cmd.name, commandUsage(cmd))
 	}
-	if cmd.run == nil {
-		return output{}, app.Errorf(app.CodeNotImplemented, "gm %s is not implemented yet", cmd.name)
-	}
 	inv.args = parsed
 	inv.getenv = func(key string) string {
 		v, _ := lookupEnv(key)

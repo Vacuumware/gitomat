@@ -461,3 +461,21 @@ func TestRemoveRunWorktreeForCancelledRun(t *testing.T) {
 	wantCode(t, RemoveRunWorktree(ctx, f.st, f.getenv, "demo", "../../x"), CodeUsage)
 	wantCode(t, RemoveRunWorktree(ctx, f.st, f.getenv, "nope", f.req.RunID), CodeNotFound)
 }
+
+func TestApplyLandingAlreadyLanded(t *testing.T) {
+	ctx := context.Background()
+	repo := gittest.NewRepo(t, "demo", "main")
+	f := newLandFixture(t, repo, "main", map[string]string{"a.go": "package a\n"})
+	l, err := PrepareLanding(ctx, f.st, f.getenv, f.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := ApplyLanding(ctx, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.branchSHA(t, "main") != l.SquashSHA {
+		t.Fatal("squash commit not on the branch")
+	}
+}

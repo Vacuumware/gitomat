@@ -13,7 +13,6 @@ const (
 	CodeProjectExists   = "project_exists"
 	CodeBranchRequired  = "branch_required"
 	CodeIO              = "io_error"
-	CodeNotImplemented  = "not_implemented"
 	CodeWorkerForbidden = "worker_forbidden"
 	CodeActorRequired   = "actor_required"
 
@@ -28,6 +27,14 @@ const (
 	CodeTicketHasActiveRun = "ticket_has_active_run"
 	CodeInvalidState       = "invalid_state"
 	CodeSuperseded         = "superseded"
+	CodeStopped            = "stopped"
+	CodeGateDecided        = "gate_decided"
+	CodeStaleSHA           = "stale_sha"
+	CodeRefMismatch        = "ref_mismatch"
+	CodeCommentRequired    = "comment_required"
+	CodeNotStale           = "not_stale"
+	CodeWorkflowChanged    = "workflow_changed"
+	CodeMergeConflict      = "merge_conflict"
 	CodeCorruptLog         = "corrupt_log"
 	CodeDaemonRunning      = "daemon_running"
 )

@@ -24,11 +24,7 @@ func SquashMessage(title, ticketID, runID, candidate string) string {
 // SquashCommit creates, without moving any ref, a commit with the tree of
 // candidate and the single parent parent.
 func SquashCommit(ctx context.Context, repo, candidate, parent, msg string) (string, error) {
-	out, err := Run(ctx, repo, "commit-tree", candidate+"^{tree}", "-p", parent, "-m", msg)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(out), nil
+	return CommitTree(ctx, repo, candidate+"^{tree}", parent, msg)
 }
 
 // CheckedOutOn reports whether repo is a non-bare checkout whose HEAD is

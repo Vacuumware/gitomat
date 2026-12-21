@@ -14,8 +14,6 @@ import (
 
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/gittest"
-	"github.com/vacuumware/gitomat/internal/runstate"
-	"github.com/vacuumware/gitomat/internal/store"
 )
 
 const cliWorkflow = `---
@@ -108,21 +106,22 @@ func TestUpRejectsBadListenAddress(t *testing.T) {
 	}
 }
 
-// TestUpRunsTicketToGate drives gm up with shell scripts standing in for the
-// harness CLIs on PATH.
-func TestUpRunsTicketToGate(t *testing.T) {
-	h := newRunHarness(t)
-	bin := t.TempDir()
-	for name, script := range map[string]string{
-		"codex":  "echo feature > feature.txt",
-		"claude": `cat >/dev/null; echo '{"type":"result","subtype":"success","is_error":false,"result":"{\"verdict\":\"pass\",\"summary\":\"Good.\",\"findings\":[]}"}'`,
-	} {
+// passingReview prints what claude prints for a review that passes.
+const passingReview = `cat >/dev/null; echo '{"type":"result","subtype":"success","is_error":false,"result":"{\"verdict\":\"pass\",\"summary\":\"Good.\",\"findings\":[{\"severity\":\"nit\",\"file\":\"feature.txt\",\"line\":1,\"message\":\"typo\"}]}"}'`
+
+// startUp runs gm up with shell scripts standing in for the harness CLIs on
+// PATH. The returned function stops it and returns its exit code and any
+// stdout after the readiness line.
+func (h *harness) startUp(codex, claude string) (ready upResult, stop func() (int, string)) {
+	h.t.Helper()
+	bin := h.t.TempDir()
+	for name, script := range map[string]string{"codex": codex, "claude": claude} {
 		body := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo " + name + " 1.0; exit; fi\n" + script + "\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
+			h.t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	h.t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 
 	pr, pw := io.Pipe()
 	exit := make(chan int, 1)
@@ -137,16 +136,48 @@ func TestUpRunsTicketToGate(t *testing.T) {
 	out := bufio.NewReader(pr)
 	line, err := out.ReadString('\n')
 	if err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	var ready struct {
+	var env struct {
 		OK   bool
 		Data upResult
 	}
-	if err := json.Unmarshal([]byte(line), &ready); err != nil || !ready.OK || ready.Data.PID != os.Getpid() {
-		t.Fatalf("ready = %q, %v", line, err)
+	if err := json.Unmarshal([]byte(line), &env); err != nil || !env.OK || env.Data.PID != os.Getpid() {
+		h.t.Fatalf("ready = %q, %v", line, err)
 	}
-	resp, err := http.Get("http://" + ready.Data.Listen + "/")
+	return env.Data, func() (int, string) {
+		h.t.Helper()
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			h.t.Fatal(err)
+		}
+		rest, _ := io.ReadAll(out)
+		return <-exit, string(rest)
+	}
+}
+
+// waitRun polls gm status until the run reaches the wanted state and returns
+// its payload.
+func (h *harness) waitRun(runID, state string) map[string]any {
+	h.t.Helper()
+	var d map[string]any
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		d = h.run("status", "demo/"+runID, "--json").data(h.t)
+		if d["state"] == state {
+			return d
+		}
+		if d["state"] == "failed" || d["state"] == "cancelled" {
+			break
+		}
+	}
+	// The caller still has to stop gm up, so the test goes on.
+	h.t.Errorf("%s did not reach %s: %v", runID, state, d)
+	return d
+}
+
+func TestUpRunsTicketToGate(t *testing.T) {
+	h := newRunHarness(t)
+	ready, stop := h.startUp("echo feature > feature.txt", passingReview)
+	resp, err := http.Get("http://" + ready.Listen + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,31 +185,107 @@ func TestUpRunsTicketToGate(t *testing.T) {
 	if r := h.run("up", "--listen", "127.0.0.1:0", "--json"); r.code != 1 || r.errorCode(t) != app.CodeDaemonRunning {
 		t.Fatalf("second gm up: exit %d %s", r.code, r.stdout)
 	}
+	h.run("run", "new", "demo/ticket-001")
+	h.waitRun("ticket-001-run-001", "waiting_gate")
+	if code, rest := stop(); code != 0 || rest != "" {
+		t.Fatalf("exit %d, extra stdout %q", code, rest)
+	}
+}
 
-	runID := h.run("run", "new", "demo/ticket-001", "--json").data(t)["run_id"].(string)
-	st := store.New(h.state, func(string) string { return "" })
-	var state runstate.State
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		events, err := st.ReadEvents("demo", runID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if state, err = runstate.Replay(events); err != nil {
-			t.Fatal(err)
-		}
-		if state.Terminal() || state.Status == runstate.WaitingGate {
-			break
+// TestAssistantLoop is the CLI loop of intent success criterion 2.
+func TestAssistantLoop(t *testing.T) {
+	h := newRunHarness(t)
+	delete(h.env, "GM_ACTOR")
+	repo := h.run("status", "demo", "--json").data(t)["projects"].([]any)[0].(map[string]any)["repo_path"].(string)
+	_, stop := h.startUp(`case "$*" in *"Say more"*) echo more >> feature.txt;; *) echo feature > feature.txt;; esac`, passingReview)
+	defer stop()
+
+	ticket := h.run("ticket", "new", "demo", "--title", "Loop", "--workflow", "quick", "--actor", "assistant", "--json").data(t)["ticket_id"].(string)
+	first := h.run("run", "new", "demo/"+ticket, "--actor", "assistant", "--json").data(t)["run_id"].(string)
+	d := h.waitRun(first, "waiting_gate")
+	head, _ := d["head_sha"].(string)
+	if len(head) != 40 || len(d["findings"].([]any)) != 1 || d["update_conflict"] != nil || d["worktree_present"] != true {
+		t.Fatalf("status = %v", d)
+	}
+	diff := h.run("status", "--diff", "demo/"+first, "--json").data(t)["files"].([]any)
+	if f := diff[0].(map[string]any); len(diff) != 1 || f["path"] != "feature.txt" || !strings.Contains(f["patch"].(string), "+feature") {
+		t.Fatalf("diff = %v", diff)
+	}
+
+	revise := []string{"run", "revise", "demo/" + first, "--sha", head[:7], "--json"}
+	if r := h.run(append(revise, "--comment", "x")...); r.code != 1 || r.errorCode(t) != "actor_required" {
+		t.Fatalf("exit %d %s", r.code, r.stdout)
+	}
+	revise = append(revise, "--actor", "assistant")
+	for _, comment := range [][]string{nil, {"--comment", " \t"}, {"--comment="}, {"--comment", "-"}} {
+		if r := h.run(append(revise, comment...)...); r.code != 1 || r.errorCode(t) != "comment_required" {
+			t.Fatalf("%q: exit %d %s", comment, r.code, r.stdout)
 		}
 	}
-	if state.Status != runstate.WaitingGate {
-		t.Errorf("state = %+v", state)
+	res := h.runStdin(strings.NewReader("Say more\nplease.\n"), append(revise, "--comment", "-")...).data(t)
+	second, _ := res["run_id"].(string)
+	if len(res) != 5 || second != ticket+"-run-002" || res["parent_run_id"] != first || res["state"] != "queued" || res["ticket_id"] != ticket {
+		t.Fatalf("revise = %v", res)
+	}
+	head = h.waitRun(second, "waiting_gate")["head_sha"].(string)
+
+	approve := []string{"run", "approve", "demo/" + second, "--sha", head, "--actor", "assistant", "--json"}
+	res = h.run(approve...).data(t)
+	if len(res) != 4 || res["run_id"] != second || res["state"] != "merged" || res["idempotent"] != false ||
+		res["merged_sha"] != gittest.Git(t, repo, "rev-parse", "main") {
+		t.Fatalf("approve = %v", res)
+	}
+	if res = h.run(approve...).data(t); res["idempotent"] != true {
+		t.Fatalf("repeated approve = %v", res)
+	}
+	if content := gittest.Git(t, repo, "show", "main:feature.txt"); content != "feature\nmore" {
+		t.Fatalf("landed content = %q", content)
+	}
+	if r := h.run("run", "approve", "demo/"+first, "--sha", head, "--actor", "assistant", "--json"); r.code != 2 || r.errorCode(t) != "superseded" {
+		t.Fatalf("exit %d %s", r.code, r.stdout)
 	}
 
-	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+	events := h.run("status", "demo/"+second, "--log", "--json").data(t)["events"].([]any)
+	actors := map[string]any{}
+	for _, e := range events {
+		e := e.(map[string]any)
+		if e["actor"] != nil {
+			actors[e["event"].(string)] = e["actor"]
+		}
+	}
+	if len(actors) != 2 || actors["run_queued"] != "assistant" || actors["land_requested"] != "assistant" {
+		t.Fatalf("actors = %v", actors)
+	}
+	if comment := events[0].(map[string]any)["detail"].(map[string]any)["comment"]; comment != "Say more\nplease." {
+		t.Fatalf("comment = %q", comment)
+	}
+}
+
+// TestStatusShowsHarnessFailure covers claude reporting a usage limit on
+// stdout while exiting with an error.
+func TestStatusShowsHarnessFailure(t *testing.T) {
+	h := newRunHarness(t)
+	limit, err := os.ReadFile("../runner/testdata/claude_usage_limit.json")
+	if err != nil {
 		t.Fatal(err)
 	}
-	rest, _ := io.ReadAll(out)
-	if code := <-exit; code != 0 || len(rest) != 0 {
-		t.Fatalf("exit %d, extra stdout %q", code, rest)
+	fixture := filepath.Join(t.TempDir(), "limit.json")
+	if err := os.WriteFile(fixture, limit, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stop := h.startUp("echo feature > feature.txt", `cat >/dev/null; cat "`+fixture+`"; exit 1`)
+	defer stop()
+	h.run("run", "new", "demo/ticket-001")
+	d := h.waitRun("ticket-001-run-001", "failed")
+	msg, _ := d["message"].(string)
+	if d["reason"] != "runner_error" || !strings.Contains(msg, "You've hit your 5-hour limit") || d["worktree_present"] != true {
+		t.Fatalf("status = %v", d)
+	}
+	r := h.run("status", "demo/ticket-001-run-001")
+	if !strings.Contains(r.stdout, "runner_error") || !strings.Contains(r.stdout, "You've hit your 5-hour limit") {
+		t.Fatalf("plain status = %s", r.stdout)
+	}
+	if r := h.run("status", "demo"); !strings.Contains(r.stdout, "failed_worktrees  1\n") || !strings.HasSuffix(r.stdout, "(no active runs)\n") {
+		t.Fatalf("plain status = %s", r.stdout)
 	}
 }

@@ -39,9 +39,12 @@ func CleanUntracked(ctx context.Context, dir string) error {
 	return err
 }
 
-// Diff returns the unified diff between commits base and head.
+// Diff returns the unified diff between commits base and head. The prefixes
+// and submodule format are explicit because repository-local config could
+// otherwise change the "diff --git" headers.
 func Diff(ctx context.Context, repo, base, head string) (string, error) {
-	return Run(ctx, repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", base, head, "--")
+	return Run(ctx, repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
+		"--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--")
 }
 
 // DiffNameStatus returns one "<status>\t<path>" line per file changed

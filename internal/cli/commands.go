@@ -14,8 +14,7 @@ type command struct {
 	maxArgs  int
 	// mutating commands are refused inside worker runs (GM_WORKER_RUN).
 	mutating bool
-	// run is nil for commands not available in this build.
-	run func(*invocation) (output, error)
+	run      func(*invocation) (output, error)
 }
 
 // groups lists the subcommands of top-level commands that have them.
@@ -53,7 +52,7 @@ var commands = map[string]*command{
 	"status": {
 		synopsis: "gm status [<project>] [--all]\n       gm status <project>/<run-id> [--diff | --log]",
 		flags:    flagSpec{"all": false, "diff": false, "log": false},
-		maxArgs:  1,
+		maxArgs:  1, run: runStatus,
 	},
 	"run new": {
 		synopsis: "gm run new <project>/<ticket-id> [--actor <name>]",
@@ -63,17 +62,17 @@ var commands = map[string]*command{
 	"run revise": {
 		synopsis: "gm run revise <project>/<run-id> --sha <sha> [--comment <text> | --comment -] [--actor <name>]",
 		flags:    flagSpec{"sha": true, "comment": true, "actor": true},
-		minArgs:  1, maxArgs: 1, mutating: true,
+		minArgs:  1, maxArgs: 1, mutating: true, run: runRunRevise,
 	},
 	"run update": {
 		synopsis: "gm run update <project>/<run-id> --sha <sha> [--actor <name>]",
 		flags:    flagSpec{"sha": true, "actor": true},
-		minArgs:  1, maxArgs: 1, mutating: true,
+		minArgs:  1, maxArgs: 1, mutating: true, run: runRunUpdate,
 	},
 	"run approve": {
 		synopsis: "gm run approve <project>/<run-id> --sha <sha> [--actor <name>]",
 		flags:    flagSpec{"sha": true, "actor": true},
-		minArgs:  1, maxArgs: 1, mutating: true,
+		minArgs:  1, maxArgs: 1, mutating: true, run: runRunApprove,
 	},
 	"run stop": {
 		synopsis: "gm run stop <project>/<run-id> [--actor <name>]",

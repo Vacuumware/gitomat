@@ -51,6 +51,62 @@ func DiffChanges(ctx context.Context, repo, base, head string) ([]Change, error)
 	return changes, nil
 }
 
+// FilePatch is the unified diff of one changed file.
+type FilePatch struct {
+	Path  string `json:"path"`
+	Patch string `json:"patch"`
+}
+
+const patchHeader = "diff --git "
+
+// DiffFiles returns the diff between commits base and head split by file.
+// Paths come from the raw diff, which lists files in the same order, because
+// patch headers quote and prefix them.
+func DiffFiles(ctx context.Context, repo, base, head string) ([]FilePatch, error) {
+	changes, err := DiffChanges(ctx, repo, base, head)
+	if err != nil {
+		return nil, err
+	}
+	diff, err := Diff(ctx, repo, base, head)
+	if err != nil {
+		return nil, err
+	}
+	patches := splitPatches(diff)
+	files := make([]FilePatch, 0, len(changes))
+	for _, c := range changes {
+		// A type change (e.g. file to symlink) is a deletion plus an addition.
+		n := 1
+		if c.Status == "T" {
+			n = 2
+		}
+		if len(patches) < n {
+			return nil, fmt.Errorf("git diff has no patch for %s", c.Path)
+		}
+		files = append(files, FilePatch{Path: c.Path, Patch: strings.Join(patches[:n], "")})
+		patches = patches[n:]
+	}
+	if len(patches) > 0 {
+		return nil, fmt.Errorf("git diff has more patches than changed files")
+	}
+	return files, nil
+}
+
+// splitPatches cuts a unified diff before every patchHeader. Content lines
+// start with " ", "+", "-", or a backslash, so only a header line can start
+// with it.
+func splitPatches(diff string) []string {
+	var patches []string
+	for diff != "" {
+		end := len(diff)
+		if i := strings.Index(diff, "\n"+patchHeader); i >= 0 {
+			end = i + 1
+		}
+		patches = append(patches, diff[:end])
+		diff = diff[end:]
+	}
+	return patches
+}
+
 // ProtectedChanges returns the sorted paths changed between base and head
 // that are protected by rules, plus every added or changed symlink whose
 // target, resolved within head's tree, is protected or contains a protected

@@ -79,9 +79,7 @@ func reconcile(ctx context.Context, st *store.Store, getenv func(string) string,
 		parent := byID[child.queued().ParentRunID]
 		if parent != nil && parent.state.Status == runstate.WaitingGate {
 			repair(parent, func() error {
-				return parent.append(runstate.Event{
-					Event: runstate.RunSuperseded, SupersededBy: child.id, Reason: runstate.Superseded,
-				})
+				return parent.append(supersededBy(child.id))
 			})
 		}
 	}

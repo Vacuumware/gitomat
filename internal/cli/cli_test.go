@@ -291,16 +291,8 @@ func testWorkerGuard(t *testing.T, value string) {
 
 	// Read-only commands are not blocked by the guard.
 	r := h.run("status", "--json")
-	if r.code == 2 {
+	if r.code != 0 {
 		t.Fatalf("status must not be worker-guarded: %s", r.stdout)
-	}
-}
-
-func TestUnimplementedCommands(t *testing.T) {
-	h := newHarness(t)
-	r := h.run("status", "--json")
-	if r.code != 1 || r.errorCode(t) != "not_implemented" {
-		t.Fatalf("exit %d %s", r.code, r.stdout)
 	}
 }
 
