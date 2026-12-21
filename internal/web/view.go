@@ -69,7 +69,7 @@ var errorMessages = map[string]string{
 	app.CodeLandPending:       "Approved, but the landing has not finished yet. gm keeps retrying it.",
 	app.CodeAncestryViolation: "The candidate is not based on the recorded base commit.",
 	app.CodeProtectedPath:     "The candidate changes protected paths.",
-	app.CodeTicketBusy:        "The run has not reached its gate yet.",
+	app.CodeTicketBusy:        "Another run is active on this ticket. Wait for it to finish or stop it first.",
 	app.CodeInvalidState:      "The run is not in a state that allows this action.",
 	app.CodeSuperseded:        "This run was superseded by a newer run.",
 	app.CodeStopped:           "This run was stopped.",
@@ -79,6 +79,8 @@ var errorMessages = map[string]string{
 	app.CodeCommentRequired:   "A comment is required.",
 	app.CodeNotStale:          "The target branch has not moved, so there is nothing to update.",
 	app.CodeWorkflowChanged:   "The workflow changed on the target branch. Stop this run and start a new one.",
+	"no_changes":              "The run has no candidate changes.",
+	"no_change_step":          "The workflow has no change step, so its runs cannot be revised.",
 	app.CodeMergeConflict:     "The candidate conflicts with the target branch. Nothing was changed.",
 }
 
@@ -107,18 +109,18 @@ func newDashboard(res app.StatusResult) []projectView {
 	views := make([]projectView, 0, len(res.Projects))
 	for _, p := range res.Projects {
 		byState := map[string][]app.RunSummary{}
-		var finished []app.RunSummary
+		var ready, finished []app.RunSummary
 		for _, r := range p.Runs {
 			switch r.State {
 			case runstate.Accepted, runstate.Unchecked:
 				if r.HeadSHA != r.BaseSHA {
-					byState[runstate.WaitingGate] = append(byState[runstate.WaitingGate], r)
+					ready = append(ready, r)
 				} else {
 					finished = append(finished, r)
 				}
 			case runstate.Changing, runstate.Checking:
 				byState[runstate.Running] = append(byState[runstate.Running], r)
-			case runstate.WaitingGate, runstate.Landing, runstate.Running, runstate.Queued:
+			case runstate.Landing, runstate.Running, runstate.Queued:
 				byState[r.State] = append(byState[r.State], r)
 			default:
 				finished = append(finished, r)
@@ -126,7 +128,7 @@ func newDashboard(res app.StatusResult) []projectView {
 		}
 		v := projectView{ProjectStatus: p}
 		for _, g := range []runGroup{
-			{"Ready to merge", byState[runstate.WaitingGate]},
+			{"Ready to merge", ready},
 			{"Landing", byState[runstate.Landing]},
 			{"Running", byState[runstate.Running]},
 			{"Queued", byState[runstate.Queued]},

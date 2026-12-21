@@ -41,8 +41,12 @@ func (s State) Executing() bool {
 	return false
 }
 
-// Busy reports whether the run occupies its ticket.
+// Busy reports whether the run occupies its ticket. A legacy run never does,
+// because nothing can finish or stop it.
 func (s State) Busy() bool {
+	if s.Legacy {
+		return false
+	}
 	switch s.Status {
 	case Queued, Landing, WaitingGate:
 		return true
@@ -88,6 +92,7 @@ var v2From = map[string][]string{
 // eventDetail holds the detail fields that replay depends on.
 type eventDetail struct {
 	InitialContext string            `json:"initial_context"`
+	StartStep      string            `json:"start_step"`
 	Evaluator      string            `json:"evaluator"`
 	Outcome        string            `json:"outcome"`
 	Summary        string            `json:"summary"`
@@ -120,7 +125,7 @@ func (s *State) applyV2(e Event) error {
 	if err != nil {
 		return err
 	}
-	s.V2 = true
+	s.V2, s.Legacy = true, false
 	switch e.Event {
 	case ChangeStarted:
 		return s.startStep(e, Changing)
@@ -130,7 +135,10 @@ func (s *State) applyV2(e Event) error {
 		if d.Evaluator == "" {
 			return errors.New("evaluator required")
 		}
-		return s.startStep(e, Checking)
+		if err := s.startStep(e, Checking); err != nil {
+			return err
+		}
+		s.activeEvaluator = d.Evaluator
 	case EvaluatorFinished:
 		return s.finishEvaluator(e, d)
 	case Decision:
@@ -142,7 +150,7 @@ func (s *State) applyV2(e Event) error {
 			return errors.New("cannot resume a run with an invalid workflow")
 		}
 		s.Status, s.Reason = Queued, ""
-		s.erroredEvaluators = nil
+		s.erroredEvaluators, s.activeEvaluator = nil, ""
 	case LandRequested:
 		if err := s.checkHead(e.CommitSHA); err != nil {
 			return err
@@ -202,6 +210,13 @@ func (s *State) finishEvaluator(e Event, d eventDetail) error {
 	if d.Evaluator == "" {
 		return errors.New("evaluator required")
 	}
+	if d.Evaluator != s.activeEvaluator {
+		return fmt.Errorf("evaluator %q finished without being started", d.Evaluator)
+	}
+	if _, settled := s.CompletedVerdicts[d.Evaluator]; settled {
+		return fmt.Errorf("evaluator %q already has a verdict", d.Evaluator)
+	}
+	s.activeEvaluator = ""
 	switch d.Outcome {
 	case workflow.Pass, workflow.Fail:
 		// Copies of a State share the map, so it is replaced, never modified.
@@ -261,6 +276,58 @@ func (s *State) decide(e Event, d eventDetail) error {
 	return s.enterStep(d.NextStep)
 }
 
+// checkWorkflow verifies that an event follows the workflow: a step event must
+// belong to the step at the cursor, a decision must be the one the workflow
+// makes on the recorded verdicts, and a run may only end without an error once
+// every step is done.
+func (s *State) checkWorkflow(e Event, wf workflow.Workflow) error {
+	d, err := decodeDetail(e)
+	if err != nil {
+		return err
+	}
+	switch e.Event {
+	case ChangeStarted, ChangeFinished:
+		return s.checkStep(e.Step, false, wf)
+	case EvaluatorStarted, EvaluatorFinished:
+		return s.checkStep(e.Step, true, wf)
+	case Decision:
+		if err := s.checkStep(e.Step, true, wf); err != nil {
+			return err
+		}
+		return s.checkDecision(d, wf)
+	case RunEnded:
+		if d.Outcome != Errored && s.StepIndex != len(wf.Steps) {
+			return fmt.Errorf("run ended as %q after %d of %d steps of workflow %s", d.Outcome, s.StepIndex, len(wf.Steps), wf.Name)
+		}
+	}
+	return nil
+}
+
+// checkStep verifies the name and the kind (check or change) of the step at the
+// cursor.
+func (s *State) checkStep(name string, check bool, wf workflow.Workflow) error {
+	if s.StepIndex < len(wf.Steps) {
+		if step := wf.Steps[s.StepIndex]; step.Name == name && (step.Change == nil) == check {
+			return nil
+		}
+	}
+	return fmt.Errorf("step %q does not match step index %d of workflow %s", name, s.StepIndex, wf.Name)
+}
+
+func (s *State) checkDecision(d eventDetail, wf workflow.Workflow) error {
+	verdicts := slices.Collect(maps.Values(s.CompletedVerdicts))
+	want := workflow.DecideCheck(wf, s.StepIndex, s.Round, s.HeadSHA, verdicts)
+	nextStep := ""
+	if want.Outcome == "" {
+		nextStep = wf.Steps[want.NextStep].Name
+	}
+	if d.Rule != want.Rule || d.Outcome != want.Outcome || d.NextStep != nextStep || d.NextRound != want.NextRound {
+		return fmt.Errorf("decision %s (outcome %q, step %q, round %d) differs from the workflow's %s (outcome %q, step %q, round %d)",
+			d.Rule, d.Outcome, d.NextStep, d.NextRound, want.Rule, want.Outcome, nextStep, want.NextRound)
+	}
+	return nil
+}
+
 // checkRule verifies that a decision's rule agrees with the recorded verdicts
 // and with the transition it announces.
 func (s *State) checkRule(d eventDetail) error {
@@ -317,6 +384,7 @@ func (s *State) moveTo(index int) {
 	s.StepIndex = index
 	s.CompletedVerdicts = nil
 	s.erroredEvaluators = nil
+	s.activeEvaluator = ""
 }
 
 // enterStep names the step at the cursor, which must keep the name it had in

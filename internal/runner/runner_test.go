@@ -188,7 +188,7 @@ func TestParseClaudeOutputFixtures(t *testing.T) {
 
 func TestClaudeArgs(t *testing.T) {
 	ro := strings.Join(Claude{}.Args(Request{ReadOnly: true, Model: "m1"}), " ")
-	if ro != "-p --tools Read,Grep,Glob --permission-mode dontAsk --no-session-persistence --output-format json --model m1" {
+	if ro != "-p --tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --setting-sources user --no-session-persistence --output-format json --model m1" {
 		t.Fatalf("read-only args = %q", ro)
 	}
 	rw := strings.Join(Claude{}.Args(Request{}), " ")
@@ -197,7 +197,8 @@ func TestClaudeArgs(t *testing.T) {
 	}
 }
 
-// fakeClaude prints a captured fixture after recording its args and stdin.
+// fakeClaude prints a captured fixture after recording its args, stdin, and
+// auto memory switch.
 func fakeClaude(t *testing.T, fixture string, exit int) (Claude, string) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", fixture))
@@ -212,6 +213,7 @@ func fakeClaude(t *testing.T, fixture string, exit int) (Claude, string) {
 	rec := filepath.Join(dir, "rec")
 	bin := writeScript(t, `echo "$@" > `+rec+`.args
 cat > `+rec+`.stdin
+echo "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" > `+rec+`.memory
 cat `+fix+`
 exit `+strconv.Itoa(exit)+"\n")
 	return Claude{Bin: bin}, rec
@@ -234,6 +236,21 @@ func TestClaudeRunWithCapturedOutput(t *testing.T) {
 	}
 	if readFile(t, req.LastMsgPath) != res.FinalMessage {
 		t.Fatal("final message not written to last.txt")
+	}
+}
+
+func TestClaudeReadOnlyDisablesAutoMemory(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "")
+	for readOnly, want := range map[bool]string{true: "1\n", false: "\n"} {
+		c, rec := fakeClaude(t, "claude_json_success.json", 0)
+		req := newRequest(t)
+		req.ReadOnly = readOnly
+		if _, err := c.Run(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, rec+".memory"); got != want {
+			t.Errorf("read-only %t: CLAUDE_CODE_DISABLE_AUTO_MEMORY = %q, want %q", readOnly, got, want)
+		}
 	}
 }
 
@@ -277,7 +294,7 @@ func TestCodexArgs(t *testing.T) {
 		t.Fatalf("write args = %q", got)
 	}
 	req.ReadOnly, req.OutputSchemaPath, req.Model = true, "/s/schema.json", ""
-	if got := strings.Join(Codex{}.Args(req), " "); got != "exec --sandbox read-only --ephemeral --output-schema /s/schema.json -o /s/last.txt -C /wt do it" {
+	if got := strings.Join(Codex{}.Args(req), " "); got != "exec --sandbox read-only --ephemeral --ignore-user-config --output-schema /s/schema.json -o /s/last.txt -C /wt do it" {
 		t.Fatalf("read-only args = %q", got)
 	}
 }

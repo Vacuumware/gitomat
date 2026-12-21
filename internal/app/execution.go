@@ -191,8 +191,13 @@ func (e *execution) invoke(ctx context.Context, step string, v workflow.Evaluato
 	if readonly {
 		started.Detail["evaluator"] = v.ID
 	}
+	id := fmt.Sprintf("%s-r%d-a%d", v.ID, e.state.Round, attempt)
 	artifacts := e.d.st.ArtifactsDir(e.project, e.runID)
-	prefix := filepath.Join(e.d.st.StepsDir(e.project, e.runID), fmt.Sprintf("%s-r%d-a%d", v.ID, e.state.Round, attempt))
+	if readonly {
+		// Evaluators judge independently, so none is pointed at another's files.
+		artifacts = filepath.Join(artifacts, id)
+	}
+	prefix := filepath.Join(e.d.st.StepsDir(e.project, e.runID), id)
 	s := &stepRun{Evaluator: v, prefix: prefix}
 	s.req = runner.Request{
 		Worktree: e.wt, ArtifactsDir: artifacts, ReadOnly: readonly, Model: v.Model,
@@ -233,6 +238,13 @@ func (e *execution) invoke(ctx context.Context, step string, v workflow.Evaluato
 	e.events, e.state = r.events, r.state
 	if agent == nil {
 		return s, fmt.Errorf("unknown runner %q", v.Runner)
+	}
+	if readonly {
+		// The attempt is already recorded, so a resume after a failure here
+		// moves on to a new directory name.
+		if err = e.d.st.CreateEvaluatorArtifacts(e.project, e.runID, id); err != nil {
+			return s, fmt.Errorf("create artifacts directory of %s: %w", v.ID, err)
+		}
 	}
 	stepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

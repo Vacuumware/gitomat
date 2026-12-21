@@ -60,10 +60,11 @@ case "$*" in
 *) echo feature > feature.txt ;;
 esac
 `
-	// fakeClaude can fail a marked review once.
+	// fakeClaude can fail a marked review once. Every attempt has its own
+	// artifacts directory, so the marker is kept in their parent.
 	fakeClaude = `#!/bin/sh
 if [ "$1" = --version ]; then echo "claude 1.0"; exit; fi
-if grep -q "Fail once" && mkdir "$GM_ARTIFACTS_DIR/attempt" 2>/dev/null; then exit 1; fi
+if grep -q "Fail once" && mkdir "$GM_ARTIFACTS_DIR/../attempt" 2>/dev/null; then exit 1; fi
 echo '{"type":"result","subtype":"success","is_error":false,"result":"{\"verdict\":\"pass\",\"summary\":\"Good.\",\"findings\":[]}"}'
 `
 )

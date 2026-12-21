@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -381,7 +382,7 @@ func decodeDetail(r *run, e runstate.Event, key string, out any) error {
 }
 
 // artifacts lists the regular files directly inside the run's artifacts
-// directory.
+// directory and inside its subdirectories, where evaluators leave theirs.
 func artifacts(st *store.Store, r *run) ([]string, error) {
 	names := []string{}
 	dir, err := st.OpenArtifacts(r.project, r.id)
@@ -399,6 +400,17 @@ func artifacts(st *store.Store, r *run) ([]string, error) {
 	for _, e := range entries {
 		if e.Type().IsRegular() {
 			names = append(names, e.Name())
+		}
+		if !e.IsDir() {
+			continue
+		}
+		// Agents control the subdirectories, so an unreadable one is skipped
+		// instead of hiding the whole run.
+		files, _ := fs.ReadDir(dir.FS(), e.Name())
+		for _, f := range files {
+			if f.Type().IsRegular() {
+				names = append(names, path.Join(e.Name(), f.Name()))
+			}
 		}
 	}
 	return names, nil

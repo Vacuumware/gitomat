@@ -321,10 +321,21 @@ func TestCorruptLogIsReported(t *testing.T) {
 	// Another ticket of the project is unaffected.
 	f.runNew(f.newTicket("Other"))
 }
+
+// accept takes a queued run through every step of testWorkflow with head as the
+// accepted commit.
 func (f *runFixture) accept(id, head string) {
-	f.appendEvents(id, runstate.Event{Event: runstate.ChangeStarted, Step: "implement", Round: 1, CommitSHA: f.load(id).state.HeadSHA},
-		runstate.Event{Event: runstate.ChangeFinished, Step: "implement", Round: 1, HeadSHA: head},
-		runstate.Event{Event: runstate.EvaluatorStarted, Step: "test", Round: 1, CommitSHA: head, Detail: map[string]any{"evaluator": "test"}},
-		runstate.Event{Event: runstate.EvaluatorFinished, Step: "test", Round: 1, CommitSHA: head, Detail: map[string]any{"evaluator": "test", "outcome": "pass"}},
-		runstate.Event{Event: runstate.Decision, Step: "test", Round: 1, CommitSHA: head, Detail: map[string]any{"rule": "all_accepted", "outcome": "accepted"}})
+	f.t.Helper()
+	pass := func(step string, decision map[string]any) []runstate.Event {
+		return []runstate.Event{
+			{Event: runstate.EvaluatorStarted, Step: step, Round: 1, CommitSHA: head, Detail: map[string]any{"evaluator": step}},
+			{Event: runstate.EvaluatorFinished, Step: step, Round: 1, CommitSHA: head, Detail: map[string]any{"evaluator": step, "outcome": "pass"}},
+			{Event: runstate.Decision, Step: step, Round: 1, CommitSHA: head, Detail: decision},
+		}
+	}
+	f.appendEvents(id,
+		runstate.Event{Event: runstate.ChangeStarted, Step: "implement", Round: 1, CommitSHA: f.load(id).state.HeadSHA},
+		runstate.Event{Event: runstate.ChangeFinished, Step: "implement", Round: 1, HeadSHA: head})
+	f.appendEvents(id, pass("test", map[string]any{"rule": "all_accepted", "next_step": "review", "next_round": 1})...)
+	f.appendEvents(id, pass("review", map[string]any{"rule": "all_accepted", "outcome": "accepted"})...)
 }

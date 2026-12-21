@@ -197,6 +197,26 @@ func TestApproveDirtyCheckoutChangesNothing(t *testing.T) {
 	}
 }
 
+func TestApproveRequiresFrozenWorkflow(t *testing.T) {
+	t.Parallel()
+	f, head := waitingFixture(t)
+	base := f.git("rev-parse", "main")
+	path := f.st.WorkflowSnapshotPath("demo", testRun)
+	if err := os.WriteFile(path, []byte("broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.approve(testRun, head)
+	wantCode(t, err, CodeCorruptLog)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.approve(testRun, head)
+	wantCode(t, err, CodeCorruptLog)
+	if tip := f.git("rev-parse", "main"); tip != base {
+		t.Fatalf("main moved to %s", tip)
+	}
+}
+
 func TestApprovePendingLandingIsRecovered(t *testing.T) {
 	t.Parallel()
 	f, head := waitingFixture(t)
@@ -500,13 +520,60 @@ func TestReviseAfterConsumedFeedback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if note := detailString(f.load(child.RunID).queued(), "initial_context"); !strings.Contains(note, "missing docs") {
+	if note := detailString(f.load(child.RunID).queued(), "initial_context"); !strings.Contains(note, "missing docs") || !strings.Contains(note, "Older findings (round 1, commit ") {
 		t.Fatalf("initial context = %q", note)
 	}
 }
 
+func TestReviseAcceptedDropsResolvedFindings(t *testing.T) {
+	t.Parallel()
+	// A fix without edits is evaluated on the same commit again.
+	for name, edits := range map[string]bool{"fixed by an edit": true, "same commit": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRunFixture(t, workflowWithCmd(`["true"]`))
+			writeCount, reviews := 0, 0
+			r := f.execute(fakes(func(_ context.Context, req runner.Request) (runner.Result, error) {
+				if writeCount == 0 || edits {
+					gittest.WriteFile(t, req.Worktree, "a", strings.Repeat("x", writeCount+1))
+				}
+				writeCount++
+				return runner.Result{}, nil
+			}, func(context.Context, runner.Request) (runner.Result, error) {
+				reviews++
+				if reviews == 1 {
+					return runner.Result{FinalMessage: `{"verdict":"fail","summary":"No.","findings":[{"severity":"major","message":"missing docs"}]}`}, nil
+				}
+				return runner.Result{FinalMessage: `{"verdict":"pass","summary":"Good.","findings":[{"severity":"nit","message":"typo"}]}`}, nil
+			}))
+			if r.state.Status != runstate.Accepted || r.state.Round != 2 {
+				t.Fatal(eventNames(r))
+			}
+			child, err := f.revise(testRun, r.state.HeadSHA, "Rename the flag.")
+			if err != nil {
+				t.Fatal(err)
+			}
+			note := detailString(f.load(child.RunID).queued(), "initial_context")
+			if strings.Contains(note, "missing docs") || !strings.Contains(note, "Rename the flag.") || !strings.Contains(note, "typo") {
+				t.Fatalf("initial context = %q", note)
+			}
+		})
+	}
+}
+
+func TestRevisionFindingsSkipsStepsAcceptedSince(t *testing.T) {
+	parent := &run{state: runstate.State{Status: runstate.Errored}, events: []runstate.Event{
+		{Event: runstate.EvaluatorFinished, Step: "review", Detail: map[string]any{"outcome": "fail", "summary": "missing docs"}},
+		{Event: runstate.Decision, Step: "review", Detail: map[string]any{"rule": "loop_back", "feedback": "missing docs"}},
+		{Event: runstate.Decision, Step: "review", Detail: map[string]any{"rule": "all_accepted"}},
+	}}
+	if got := revisionFindings(parent); got != "" {
+		t.Fatalf("findings = %q", got)
+	}
+}
+
 func TestRevisionFindingsUsesLatestFailure(t *testing.T) {
-	parent := &run{events: []runstate.Event{
+	parent := &run{state: runstate.State{Status: runstate.Errored}, events: []runstate.Event{
 		{Event: runstate.Decision, Detail: map[string]any{"feedback": "older report"}},
 		{Event: runstate.EvaluatorFinished, Detail: map[string]any{"outcome": "fail", "summary": "missing docs"}},
 		{Event: runstate.EvaluatorFinished, Detail: map[string]any{"outcome": "pass", "summary": "tests passed"}},

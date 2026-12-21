@@ -340,9 +340,7 @@ func describeState(s runstate.State) string {
 	return s.Status
 }
 
-func (r *run) legacy() bool {
-	return !r.state.V2 && (detailString(r.queued(), "start_step") != "" || r.state.Status != runstate.Queued && r.state.Status != runstate.Cancelled)
-}
+func (r *run) legacy() bool { return r.state.Legacy }
 
 func ExplainWorkflow(ctx context.Context, st *store.Store, project, workflowName string) (workflow.Plan, error) {
 	if !ids.ValidProject(project) || !ids.ValidWorkflow(workflowName) {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vacuumware/gitomat/internal/runstate"
+	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
 var (
@@ -82,14 +83,45 @@ func decodeEvents(path string, r io.Reader) ([]runstate.Event, error) {
 	}
 }
 
-// ReplayEvents replays events into a run state, reporting a log that does not
-// replay as corrupt.
+// ReplayEvents replays events into a run state and checks them against the
+// run's frozen workflow, reporting a log that does not replay as corrupt.
 func (s *Store) ReplayEvents(project, runID string, events []runstate.Event) (runstate.State, error) {
-	st, err := runstate.Replay(events)
+	wf, err := s.frozenWorkflow(project, runID, events)
+	if err != nil {
+		return runstate.State{}, err
+	}
+	return s.replay(project, runID, events, wf)
+}
+
+func (s *Store) replay(project, runID string, events []runstate.Event, wf *workflow.Workflow) (runstate.State, error) {
+	st, err := runstate.ReplayWithWorkflow(events, wf)
 	if err != nil {
 		return runstate.State{}, &CorruptLogError{Path: s.EventsPath(project, runID), Err: err}
 	}
 	return st, nil
+}
+
+// frozenWorkflow returns the workflow a run was queued with, or nil if there is
+// no valid v2 snapshot. That is not an error here, because v0.1 runs are
+// history and the daemon has to load a queued run with a broken snapshot to end
+// it. Replay rejects accepted and unchecked runs that have no workflow.
+func (s *Store) frozenWorkflow(project, runID string, events []runstate.Event) (*workflow.Workflow, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
+	data, err := os.ReadFile(s.WorkflowSnapshotPath(project, runID))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	name, _ := events[0].Detail["workflow"].(string)
+	wf, err := workflow.Parse(name+".md", data)
+	if err != nil {
+		return nil, nil
+	}
+	return &wf, nil
 }
 
 // AppendEvent appends e to the run's events.jsonl using the locked append
@@ -116,7 +148,11 @@ func (s *Store) AppendEvent(project, runID string, e runstate.Event) (runstate.E
 	if err != nil {
 		return e, runstate.State{}, err
 	}
-	state, err := s.ReplayEvents(project, runID, events)
+	wf, err := s.frozenWorkflow(project, runID, events)
+	if err != nil {
+		return e, runstate.State{}, err
+	}
+	state, err := s.replay(project, runID, events, wf)
 	if err != nil {
 		return e, runstate.State{}, err
 	}
@@ -129,7 +165,7 @@ func (s *Store) AppendEvent(project, runID string, e runstate.Event) (runstate.E
 		e.TS = time.Now().UTC()
 	}
 	next := state
-	if err := next.Apply(e); err != nil {
+	if err := next.ApplyWithWorkflow(e, wf); err != nil {
 		return e, state, fmt.Errorf("%s/%s: %v: %w", project, runID, err, ErrInvalidTransition)
 	}
 	line, err := json.Marshal(e)

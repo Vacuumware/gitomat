@@ -30,11 +30,13 @@ func (c Codex) bin() string {
 func (c Codex) Version(ctx context.Context) (string, error) { return versionOf(ctx, c.bin()) }
 
 // Args returns the command line for req, excluding the executable. Read-only
-// steps constrain the final message with --output-schema.
+// steps constrain the final message with --output-schema and ignore the user's
+// config.toml, so its MCP servers are not loaded; authentication still uses
+// CODEX_HOME.
 func (c Codex) Args(req Request) []string {
 	args := []string{"exec"}
 	if req.ReadOnly {
-		args = append(args, "--sandbox", "read-only", "--ephemeral")
+		args = append(args, "--sandbox", "read-only", "--ephemeral", "--ignore-user-config")
 		if req.OutputSchemaPath != "" {
 			args = append(args, "--output-schema", req.OutputSchemaPath)
 		}

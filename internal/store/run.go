@@ -68,6 +68,18 @@ func (s *Store) OpenArtifacts(project, runID string) (*os.Root, error) {
 	return dir, nil
 }
 
+// CreateEvaluatorArtifacts creates the subdirectory name of the run's artifacts
+// directory for one evaluator attempt. A change step can write to the parent,
+// so any existing entry, even an empty directory or a symlink, is an error.
+func (s *Store) CreateEvaluatorArtifacts(project, runID, name string) error {
+	dir, err := s.OpenArtifacts(project, runID)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Mkdir(name, 0o755)
+}
+
 // WorktreePath is where the run's detached-HEAD worktree of the registered
 // repo lives.
 func (s *Store) WorktreePath(project, runID string) string {

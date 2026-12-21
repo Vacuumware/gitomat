@@ -34,6 +34,62 @@ func appendOK(t *testing.T, st *Store, runID string, e runstate.Event) runstate.
 	return s
 }
 
+func TestReplayChecksFrozenWorkflow(t *testing.T) {
+	st, runID := newRunStore(t)
+	detail := map[string]any{"evaluator": "unit", "outcome": "pass"}
+	appendOK(t, st, runID, runstate.Event{Event: runstate.RunQueued, BaseSHA: "a", HeadSHA: "a", Detail: map[string]any{"workflow": "default"}})
+	appendOK(t, st, runID, runstate.Event{Event: runstate.EvaluatorStarted, Step: "test", Round: 1, CommitSHA: "a", Detail: detail})
+	appendOK(t, st, runID, runstate.Event{Event: runstate.EvaluatorFinished, Step: "test", Round: 1, CommitSHA: "a", Detail: detail})
+
+	snapshot := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(st.WorkflowSnapshotPath("demo", runID), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const wf = `---
+schema_version: 2
+name: default
+steps:
+  - name: test
+    check:
+      - {id: unit, run: ["true"]}
+      - {id: lint, run: ["true"]}
+---
+`
+	accept := runstate.Event{Event: runstate.Decision, Step: "test", Round: 1, CommitSHA: "a", Detail: map[string]any{"rule": "all_accepted", "outcome": "accepted"}}
+	wantUnacceptable := func(name string) {
+		t.Helper()
+		if _, _, err := st.AppendEvent("demo", runID, accept); !errors.Is(err, ErrInvalidTransition) {
+			t.Fatalf("%s: append err = %v, want ErrInvalidTransition", name, err)
+		}
+		events, err := st.ReadEvents("demo", runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, err := st.ReplayEvents("demo", runID, events); err != nil || s.Status != runstate.Checking {
+			t.Errorf("%s: unfinished run = %+v, %v", name, s, err)
+		}
+		if _, err := st.ReplayEvents("demo", runID, append(events, accept)); !errors.Is(err, ErrCorruptLog) {
+			t.Errorf("%s: replay err = %v, want ErrCorruptLog", name, err)
+		}
+	}
+	wantUnacceptable("missing snapshot")
+	snapshot("broken")
+	wantUnacceptable("invalid snapshot")
+	snapshot("---\nschema_version: 1\n---\n")
+	wantUnacceptable("v0.1 snapshot")
+	snapshot(wf)
+	wantUnacceptable("missing evaluator")
+
+	detail = map[string]any{"evaluator": "lint", "outcome": "pass"}
+	appendOK(t, st, runID, runstate.Event{Event: runstate.EvaluatorStarted, Step: "test", Round: 1, CommitSHA: "a", Detail: detail})
+	appendOK(t, st, runID, runstate.Event{Event: runstate.EvaluatorFinished, Step: "test", Round: 1, CommitSHA: "a", Detail: detail})
+	if s := appendOK(t, st, runID, accept); s.Status != runstate.Accepted {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
 func TestAppendEventAssignsSeqAndVerifiesTransitions(t *testing.T) {
 	st, runID := newRunStore(t)
 	s := appendOK(t, st, runID, runstate.Event{Event: runstate.RunQueued, BaseSHA: "a", HeadSHA: "a"})

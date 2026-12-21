@@ -9,16 +9,21 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 )
 
 // Claude runs the claude CLI in print mode with the prompt on stdin.
 //
-// Read-only review steps pass --tools "Read,Grep,Glob", which removes Bash,
-// Edit, and Write entirely (verified on the target VM; --allowedTools only
-// pre-approves tools), with --permission-mode dontAsk so nothing waits for
-// approval. The prompt therefore carries the diff and changed files. The
-// post-step Git check stays the authoritative read-only guard.
+// Read-only evaluators pass --tools "Read,Grep,Glob", which leaves no other
+// built-in tool (--allowedTools only pre-approves tools), with --permission-mode
+// dontAsk so nothing waits for approval. The prompt therefore carries the diff
+// and changed files. --tools does not cover MCP tools, so --strict-mcp-config
+// without any --mcp-config drops the operator's MCP servers. --setting-sources
+// user skips the project and local settings, hooks, and CLAUDE.md, which the
+// candidate under review controls; the operator's own user settings still
+// apply. Auto memory is disabled so no earlier session influences a verdict.
+// The worktree is reset after each evaluator, whatever it did.
 type Claude struct {
 	// Bin is the executable to run; empty means "claude" on PATH.
 	Bin string
@@ -40,6 +45,7 @@ func (c Claude) Args(req Request) []string {
 	var args []string
 	if req.ReadOnly {
 		args = []string{"-p", "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk",
+			"--strict-mcp-config", "--setting-sources", "user",
 			"--no-session-persistence", "--output-format", "json"}
 	} else {
 		args = []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits"}
@@ -56,6 +62,9 @@ func (c Claude) Args(req Request) []string {
 // looks like a verdict. Stdout is parsed for a non-zero exit too: claude
 // reports failures such as usage limits there and leaves stderr empty.
 func (c Claude) Run(ctx context.Context, req Request) (Result, error) {
+	if req.ReadOnly {
+		req.Env = append(slices.Clip(req.Env), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+	}
 	argv := append([]string{c.bin()}, c.Args(req)...)
 	res, err := runProcess(ctx, argv, strings.NewReader(req.Prompt), req)
 	if err != nil || res.TimedOut {

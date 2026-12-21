@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/vacuumware/gitomat/internal/gate"
@@ -376,6 +377,9 @@ type child struct {
 	start   func(runID string) (string, error)
 }
 
+// revisionFindings returns the evaluator findings a revision of parent should
+// address. Only an errored run, whose head may never have been evaluated, falls
+// back to feedback on an earlier commit.
 func revisionFindings(parent *run) string {
 	for _, verdict := range parent.state.CompletedVerdicts {
 		if verdict.Outcome == workflow.Fail {
@@ -383,21 +387,58 @@ func revisionFindings(parent *run) string {
 			return "Latest findings:\n" + string(data)
 		}
 	}
+	if parent.state.Status != runstate.Errored {
+		return headFindings(parent)
+	}
 	if parent.state.PendingFeedback != "" {
 		return parent.state.PendingFeedback
 	}
-	for i := len(parent.events) - 1; i >= 0; i-- {
-		ev := parent.events[i]
+	return olderFeedback(parent)
+}
+
+// headFindings returns the reports with findings on the run's head. A later
+// report of an evaluator replaces its earlier one, because a round without
+// edits evaluates the same commit again.
+func headFindings(r *run) string {
+	latest := map[string]map[string]any{}
+	for _, ev := range r.events {
+		if ev.Event != runstate.EvaluatorFinished || ev.CommitSHA != r.state.HeadSHA {
+			continue
+		}
+		id := detailString(ev, "evaluator")
+		delete(latest, id)
+		if findings, _ := ev.Detail["findings"].([]any); len(findings) > 0 {
+			latest[id] = ev.Detail
+		}
+	}
+	if len(latest) == 0 {
+		return ""
+	}
+	data, _ := json.Marshal(latest)
+	return "Latest findings:\n" + string(data)
+}
+
+// olderFeedback returns the most recent failure report of a step that has not
+// accepted a commit since, labelled with the round and commit it is about.
+func olderFeedback(r *run) string {
+	accepted := map[string]bool{}
+	for _, ev := range slices.Backward(r.events) {
+		if accepted[ev.Step] {
+			continue
+		}
+		feedback := ""
 		switch ev.Event {
 		case runstate.Decision:
-			if feedback := detailString(ev, "feedback"); feedback != "" {
-				return feedback
-			}
+			accepted[ev.Step] = detailString(ev, "rule") == workflow.RuleAllAccepted
+			feedback = detailString(ev, "feedback")
 		case runstate.EvaluatorFinished:
 			if detailString(ev, "outcome") == workflow.Fail {
 				data, _ := json.Marshal(ev.Detail)
-				return "Latest findings:\n" + string(data)
+				feedback = string(data)
 			}
+		}
+		if feedback != "" {
+			return fmt.Sprintf("Older findings (round %d, commit %s):\n%s", ev.Round, ev.CommitSHA, feedback)
 		}
 	}
 	return ""

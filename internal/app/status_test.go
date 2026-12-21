@@ -244,6 +244,34 @@ func TestShellQuote(t *testing.T) {
 	}
 }
 
+func TestLegacyRunDoesNotOccupyTicket(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{runstate.Running, runstate.WaitingGate} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			f := newRunFixture(t, workflowWithCmd(`["true"]`))
+			legacy := f.runNew("ticket-001")
+			f.appendEvents(legacy, runstate.Event{Event: runstate.RunStarted})
+			if status == runstate.WaitingGate {
+				f.appendEvents(legacy, runstate.Event{Event: runstate.GateWaiting, CommitSHA: f.load(legacy).state.HeadSHA})
+			}
+			if s := f.load(legacy).state; s.Status != status || s.Busy() {
+				t.Fatalf("state = %+v, busy = %t", s, s.Busy())
+			}
+			fresh := f.runNew("ticket-001")
+			if _, err := f.stop(fresh); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := TicketDelete(context.Background(), f.st, f.getenv, "demo/ticket-001"); err != nil {
+				t.Fatal(err)
+			}
+			if s := f.load(legacy).state.Status; s != status {
+				t.Fatalf("legacy run changed to %s", s)
+			}
+		})
+	}
+}
+
 func TestLegacyRunViewOnly(t *testing.T) {
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
 	id := f.runNew("ticket-001")

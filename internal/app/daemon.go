@@ -234,7 +234,8 @@ func (d *Daemon) reconcileProject(ctx context.Context, project string, startup b
 // claim reserves a queued run under project.lock → run.lock. The
 // project is reconciled again because it may have changed since the run was
 // listed. claim returns nil if the run is no longer schedulable (e.g. it was
-// stopped) or its frozen workflow is invalid, which fails the run.
+// stopped) or its frozen workflow is invalid, which fails the run. Any other
+// error leaves the run queued, so the next poll tries again.
 func (d *Daemon) claim(ctx context.Context, project, runID string) (*execution, error) {
 	l, err := d.st.LockProject(project)
 	if err != nil {
@@ -249,12 +250,16 @@ func (d *Daemon) claim(ctx context.Context, project, runID string) (*execution, 
 	r := queued[i]
 	var e *execution
 	err = withRunLock(r, func() error {
-		next, invalid := newExecution(d, r)
-		if invalid != nil {
+		next, err := newExecution(d, r)
+		var invalid *invalidWorkflowError
+		if errors.As(err, &invalid) {
 			return r.append(runstate.Event{
 				Event: runstate.RunEnded, Reason: runstate.WorkflowInvalid,
 				Detail: map[string]any{"message": invalid.Error(), "outcome": runstate.Errored},
 			})
+		}
+		if err != nil {
+			return err
 		}
 		d.setActive(r, true)
 		e = next
@@ -262,6 +267,9 @@ func (d *Daemon) claim(ctx context.Context, project, runID string) (*execution, 
 	})
 	return e, err
 }
+
+// invalidWorkflowError means a run can never execute its frozen workflow.
+type invalidWorkflowError struct{ error }
 
 func newExecution(d *Daemon, r *run) (*execution, error) {
 	q := r.queued()
@@ -271,7 +279,7 @@ func newExecution(d *Daemon, r *run) (*execution, error) {
 	}
 	wf, err := workflow.Parse(detailString(q, "workflow")+".md", data)
 	if err != nil {
-		return nil, err
+		return nil, &invalidWorkflowError{err}
 	}
 	ticket, err := os.ReadFile(d.st.TicketSnapshotPath(r.project, r.id))
 	if err != nil {
@@ -282,7 +290,7 @@ func newExecution(d *Daemon, r *run) (*execution, error) {
 		return nil, err
 	}
 	if r.state.StepIndex > len(wf.Steps) {
-		return nil, fmt.Errorf("cursor outside workflow %s", wf.Name)
+		return nil, &invalidWorkflowError{fmt.Errorf("cursor outside workflow %s", wf.Name)}
 	}
 	return &execution{
 		d: d, project: r.project, runID: r.id, queued: q,

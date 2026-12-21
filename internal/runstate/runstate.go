@@ -79,6 +79,8 @@ type State struct {
 	// a v2 run continues.
 	Step           string
 	Round, LastSeq int
+	// Legacy is set for v0.1 runs, which are view-only history.
+	Legacy bool
 
 	// V2 is set by the first event that only v2 runs record, so a run that was
 	// never claimed does not have it yet.
@@ -98,6 +100,8 @@ type State struct {
 	// must not be modified.
 	CompletedVerdicts map[string]workflow.EvalOutcome
 	erroredEvaluators map[string]bool
+	// activeEvaluator is the evaluator that started but has not finished.
+	activeEvaluator string
 
 	// stepNames lists the names of the steps reached so far, by index.
 	stepNames []string
@@ -110,17 +114,50 @@ func (s State) Stale(branch string) bool {
 	return (s.Status == WaitingGate || s.Status == Accepted || s.Status == Unchecked) && branch != s.BaseSHA
 }
 
+// Replay replays events, checking only that the log is consistent in itself.
 func Replay(events []Event) (State, error) {
+	return replayEach(events, (*State).Apply)
+}
+
+// ReplayWithWorkflow replays events and also checks every event against the
+// run's frozen workflow. A nil wf means that workflow is unavailable; the run
+// then cannot be accepted or unchecked, because its steps cannot be verified.
+func ReplayWithWorkflow(events []Event, wf *workflow.Workflow) (State, error) {
+	return replayEach(events, func(s *State, e Event) error { return s.ApplyWithWorkflow(e, wf) })
+}
+
+func replayEach(events []Event, apply func(*State, Event) error) (State, error) {
 	var s State
 	for _, e := range events {
 		if s.Final() {
 			break
 		}
-		if err := s.Apply(e); err != nil {
+		if err := apply(&s, e); err != nil {
 			return State{}, fmt.Errorf("seq %d: %w", e.Seq, err)
 		}
 	}
 	return s, nil
+}
+
+// ApplyWithWorkflow is Apply with the workflow check of ReplayWithWorkflow.
+func (s *State) ApplyWithWorkflow(e Event, wf *workflow.Workflow) error {
+	if s.Final() {
+		return nil
+	}
+	if wf != nil {
+		if err := s.checkWorkflow(e, *wf); err != nil {
+			return err
+		}
+	}
+	next := *s
+	if err := next.Apply(e); err != nil {
+		return err
+	}
+	if wf == nil && (next.Status == Accepted || next.Status == Unchecked) {
+		return fmt.Errorf("run %s without a valid frozen workflow", next.Status)
+	}
+	*s = next
+	return nil
 }
 
 // Apply applies one event. It leaves s unchanged if the event is invalid or
@@ -158,6 +195,7 @@ func (s *State) applyV1(e Event) error {
 		if err != nil {
 			return err
 		}
+		s.Legacy = d.StartStep != ""
 		s.PendingFeedback = d.InitialContext
 		s.BaseSHA = e.BaseSHA
 		s.HeadSHA = e.HeadSHA
@@ -182,6 +220,10 @@ func (s *State) applyV1(e Event) error {
 	case RunSuperseded:
 		s.Reason = Superseded
 		s.SupersededBy = e.SupersededBy
+	}
+	// Only queueing a run and stopping it while queued are common to v0.1 and v2.
+	if e.Event != RunQueued && e.Event != RunStopped {
+		s.Legacy = true
 	}
 	if e.Step != "" {
 		s.Step = e.Step

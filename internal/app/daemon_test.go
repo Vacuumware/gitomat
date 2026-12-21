@@ -397,7 +397,9 @@ func TestStopKillsGrandchildren(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			cmd, runners := `["sh", "-c", 'sleep 300 & echo $! > "$GM_ARTIFACTS_DIR/pid"; wait']`, fakes(say(""), say(passVerdict))
+			pidFile := "test-r1-a1/pid"
 			if agent {
+				pidFile = "pid"
 				bin := filepath.Join(t.TempDir(), "codex")
 				if err := os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n"+script+"\n"), 0o755); err != nil {
 					t.Fatal(err)
@@ -407,7 +409,7 @@ func TestStopKillsGrandchildren(t *testing.T) {
 			f := newRunFixture(t, workflowWithCmd(cmd))
 			f.runNew("ticket-001")
 			f.startDaemon(runners)
-			pid := readPID(t, filepath.Join(f.st.ArtifactsDir("demo", testRun), "pid"))
+			pid := readPID(t, filepath.Join(f.st.ArtifactsDir("demo", testRun), pidFile))
 			if _, err := f.stop(testRun); err != nil {
 				t.Fatal(err)
 			}
@@ -644,6 +646,171 @@ func TestClaimReconcilesFirst(t *testing.T) {
 	}
 	if s := f.load(child).state.Status; s != runstate.Queued {
 		t.Fatalf("child = %s", s)
+	}
+}
+
+func TestClaimErrorKeepsRunQueued(t *testing.T) {
+	t.Parallel()
+	for name, path := range map[string]func(*runFixture) string{
+		"settings": func(f *runFixture) string { return f.st.ConfigPath() },
+		"ticket":   func(f *runFixture) string { return f.st.TicketSnapshotPath("demo", testRun) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRunFixture(t, workflowWithCmd(`["true"]`))
+			f.runNew("ticket-001")
+			d := f.idleDaemon(nil)
+			file := path(f)
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A directory in place of the file makes reading it fail.
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(file, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if e, err := d.claim(context.Background(), "demo", testRun); e != nil || err == nil {
+				t.Fatalf("claim = %v, %v, want an error", e, err)
+			}
+			if r := f.load(testRun); r.state.Status != runstate.Queued || len(r.events) != 1 {
+				t.Fatalf("state = %+v, events = %v", r.state, eventNames(r))
+			}
+
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if e, err := d.claim(context.Background(), "demo", testRun); e == nil || err != nil {
+				t.Fatalf("claim after the repair = %v, %v", e, err)
+			}
+		})
+	}
+}
+
+func TestEvaluatorsGetOwnArtifactsDir(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, `---
+schema_version: 2
+name: default
+steps:
+  - name: review
+    check:
+      - {id: first, runner: codex}
+      - {id: second, runner: claude}
+---
+## first
+Review it.
+## second
+Review it.
+`)
+	dirs := map[string]string{}
+	review := func(id string) stepFunc {
+		return func(_ context.Context, req runner.Request) (runner.Result, error) {
+			dirs[id] = req.ArtifactsDir
+			if !slices.Contains(req.Env, "GM_ARTIFACTS_DIR="+req.ArtifactsDir) || !strings.Contains(req.Prompt, "GM_ARTIFACTS_DIR: "+req.ArtifactsDir+"\n") {
+				t.Errorf("%s: env = %q, prompt = %s", id, req.Env, req.Prompt)
+			}
+			if entries, err := os.ReadDir(req.ArtifactsDir); err != nil || len(entries) != 0 {
+				t.Errorf("%s: artifacts = %v, %v, want an empty directory", id, entries, err)
+			}
+			gittest.WriteFile(t, req.ArtifactsDir, "shot.png", id)
+			return runner.Result{FinalMessage: passVerdict}, nil
+		}
+	}
+	f.runNew("ticket-001")
+	stop := f.startDaemon(fakes(review("first"), review("second")))
+	r := f.waitSettled(testRun)
+	stop()
+	if r.state.Status != runstate.Accepted {
+		t.Fatal(eventNames(r))
+	}
+	root := f.st.ArtifactsDir("demo", testRun)
+	if dirs["first"] != filepath.Join(root, "first-r1-a1") || dirs["second"] != filepath.Join(root, "second-r1-a1") {
+		t.Fatalf("artifact directories = %v", dirs)
+	}
+	if got := f.runStatus(testRun).Artifacts; !slices.Equal(got, []string{"first-r1-a1/shot.png", "second-r1-a1/shot.png"}) {
+		t.Fatalf("listed artifacts = %q", got)
+	}
+}
+
+func TestEvaluatorRejectsPlantedArtifactsDir(t *testing.T) {
+	const planted = "review-r1-a1"
+	for _, c := range []struct {
+		name      string
+		plant     func(root, outside string) error
+		resumable bool
+	}{
+		{"directory", func(root, _ string) error {
+			return os.Mkdir(filepath.Join(root, planted), 0o755)
+		}, true},
+		{"symlink", func(root, outside string) error {
+			return os.Symlink(outside, filepath.Join(root, planted))
+		}, true},
+		{"dangling symlink", func(root, outside string) error {
+			return os.Symlink(filepath.Join(outside, "missing"), filepath.Join(root, planted))
+		}, true},
+		{"symlinked parent", func(root, outside string) error {
+			if err := os.Remove(root); err != nil {
+				return err
+			}
+			return os.Symlink(outside, root)
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRunFixture(t, `---
+schema_version: 2
+name: default
+steps:
+  - name: edit
+    change: {runner: codex}
+  - name: review
+    check: [{runner: claude}]
+---
+## edit
+Edit.
+## review
+Review it.
+`)
+			outside := t.TempDir()
+			edit := func(_ context.Context, req runner.Request) (runner.Result, error) {
+				gittest.WriteFile(t, req.Worktree, "feature.txt", "feature")
+				return runner.Result{}, c.plant(req.ArtifactsDir, outside)
+			}
+			var reviewed []string
+			review := func(_ context.Context, req runner.Request) (runner.Result, error) {
+				reviewed = append(reviewed, filepath.Base(req.ArtifactsDir))
+				return runner.Result{FinalMessage: passVerdict}, nil
+			}
+			f.runNew("ticket-001")
+			stop := f.startDaemon(fakes(edit, review))
+			r := f.waitSettled(testRun)
+			stop()
+			wantFailed(t, r, runstate.RunnerError)
+			if !slices.Contains(eventNames(r), runstate.ChangeFinished+":edit:1") || len(reviewed) != 0 {
+				t.Fatalf("events = %v, reviewed in %q", eventNames(r), reviewed)
+			}
+			if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+				t.Fatalf("symlink target = %v, %v, want it untouched", entries, err)
+			}
+			if !c.resumable {
+				return
+			}
+			if _, err := RunResume(t.Context(), f.st, f.getenv, "demo/"+testRun, "alice"); err != nil {
+				t.Fatal(err)
+			}
+			stop = f.startDaemon(fakes(edit, review))
+			r = f.waitSettled(testRun)
+			stop()
+			if r.state.Status != runstate.Accepted || !slices.Equal(reviewed, []string{"review-r1-a2"}) {
+				t.Fatalf("events = %v, reviewed in %q", eventNames(r), reviewed)
+			}
+		})
 	}
 }
 
