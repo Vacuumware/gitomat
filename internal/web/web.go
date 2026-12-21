@@ -77,8 +77,9 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 	s.log = log.New(opts.Log, "gm: web: ", 0)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", s.dashboard)
+	mux.HandleFunc("GET /{$}", s.allTickets)
 	mux.HandleFunc("GET /static/style.css", serveStylesheet)
+	mux.HandleFunc("GET /projects/{project}", s.projectTickets)
 	mux.HandleFunc("GET /projects/{project}/runs/{run}", s.withRun(s.runPage))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/diff.patch", s.withRun(s.diffPatch))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/artifacts/{file}", s.withRun(s.artifact))
@@ -113,13 +114,41 @@ func (s *server) withRun(next func(http.ResponseWriter, *http.Request, ids.Ref))
 	}
 }
 
-func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
-	res, err := app.Status(r.Context(), s.st, s.getenv, "", true)
+func (s *server) allTickets(w http.ResponseWriter, r *http.Request) {
+	s.ticketList(w, r, "")
+}
+
+func (s *server) projectTickets(w http.ResponseWriter, r *http.Request) {
+	project := r.PathValue("project")
+	if !ids.ValidProject(project) {
+		http.Error(w, "invalid project name", http.StatusBadRequest)
+		return
+	}
+	s.ticketList(w, r, project)
+}
+
+// ticketList shows the open or closed tickets of one project, or of all
+// projects if project is empty.
+func (s *server) ticketList(w http.ResponseWriter, r *http.Request, project string) {
+	tab := openTab
+	if q := r.URL.Query(); q.Has("state") {
+		tab = q.Get("state")
+	}
+	if tab != openTab && tab != closedTab {
+		http.Error(w, "invalid state: must be open or closed", http.StatusBadRequest)
+		return
+	}
+	projects, err := app.ProjectNames(s.st)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.render(w, http.StatusOK, "dashboard.html", newDashboard(res))
+	res, err := app.TicketList(r.Context(), s.st, s.getenv, project)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.render(w, http.StatusOK, "dashboard.html", newTicketListPage(projects, project, tab, res))
 }
 
 func (s *server) runPage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
@@ -161,7 +190,7 @@ func (s *server) ticketPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.render(w, http.StatusOK, "ticket.html", t)
+	s.render(w, http.StatusOK, "ticket.html", ticketPage{TicketDetail: t, AllRuns: allRuns(t)})
 }
 
 // actionFunc performs an operator action and returns the ID of the run to

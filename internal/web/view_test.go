@@ -1,40 +1,96 @@
 package web
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/runstate"
 )
 
-func TestDashboardGroups(t *testing.T) {
-	var runs []app.RunSummary
-	for _, state := range []string{runstate.Queued, runstate.Failed, runstate.Running, runstate.Landing, runstate.WaitingGate} {
-		runs = append(runs, app.RunSummary{RunID: state, State: state})
+func TestTicketListGroupsAndOrder(t *testing.T) {
+	early := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	late := early.Add(time.Hour)
+	var res app.TicketListResult
+	for _, c := range []struct {
+		project, number, phase string
+		updated                time.Time
+	}{
+		{"a", "001", runstate.NotStarted, late},
+		{"a", "002", runstate.NeedsYou, early},
+		{"a", "999", runstate.NeedsYou, early},
+		{"a", "1000", runstate.NeedsYou, early},
+		{"a", "004", runstate.Closed, early},
+		{"b", "001", runstate.NeedsYou, early},
+		{"b", "002", runstate.NeedsYou, late},
+		{"b", "003", runstate.InProgress, early},
+		{"b", "004", runstate.Closed, late},
+	} {
+		res.Tickets = append(res.Tickets, app.TicketDetail{
+			Ticket: app.Ticket{Project: c.project, TicketID: "ticket-" + c.number}, Phase: c.phase, UpdatedAt: c.updated,
+			Problems: []string{c.project + "/" + c.number},
+		})
 	}
-	runs = append(runs, app.RunSummary{RunID: runstate.Accepted, State: runstate.Accepted, HeadSHA: "new"})
-	for i := range maxRecentFinished {
-		runs = append(runs, app.RunSummary{RunID: fmt.Sprint(i), State: runstate.Merged})
+	for tab, want := range map[string][]string{
+		openTab:   {"Needs you: b/002 a/1000 a/999 a/002 b/001", "In progress: b/003", "Not started: a/001"},
+		closedTab: {"Closed: b/004 a/004"},
+	} {
+		page := newTicketListPage([]string{"a", "b"}, "", tab, res)
+		var got []string
+		listed := 0
+		for _, g := range page.Groups {
+			line := g.Title + ":"
+			for _, row := range g.Tickets {
+				line += " " + row.Handle()
+				listed++
+			}
+			got = append(got, line)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s tab = %q, want %q", tab, got, want)
+		}
+		if len(page.Problems) != listed {
+			t.Errorf("%s tab: problems = %q, want those of its %d tickets", tab, page.Problems, listed)
+		}
+		if page.Tabs[0].Label != "Open (7)" || page.Tabs[1].Label != "Closed (2)" {
+			t.Errorf("tabs = %+v", page.Tabs)
+		}
 	}
-	views := newDashboard(app.StatusResult{Projects: []app.ProjectStatus{{Project: "demo", Runs: runs}, {Project: "empty"}}})
-	if len(views) != 2 || len(views[1].Groups) != 0 {
-		t.Fatalf("views = %+v", views)
+}
+
+func TestNestedRuns(t *testing.T) {
+	run := func(number string) app.RunSummary {
+		return app.RunSummary{RunID: "ticket-001-run-" + number, State: runstate.Accepted}
 	}
-	var first []string
-	for _, g := range views[0].Groups {
-		first = append(first, g.Runs[0].RunID)
+	ticket := app.TicketDetail{
+		Ticket: app.Ticket{Project: "demo", TicketID: "ticket-001"},
+		Runs:   []app.RunSummary{run("1000"), run("999"), run("001")},
 	}
-	if !slices.Equal(first, []string{runstate.Accepted, runstate.Landing, runstate.Running, runstate.Queued, runstate.Failed}) {
-		t.Fatalf("groups start with %v", first)
+	nested := func(phase string, open ...string) []string {
+		ticket.Phase, ticket.OpenRuns = phase, open
+		row := newTicketRow(ticket)
+		var got []string
+		for _, r := range row.Nested {
+			got = append(got, r.RunID+" "+r.Label())
+		}
+		return got
 	}
-	if ready := views[0].Groups[0]; len(ready.Runs) != 1 {
-		t.Fatalf("ready to merge = %+v, want no legacy waiting_gate run", ready.Runs)
+	if got := nested(runstate.Closed); !slices.Equal(got, []string{"ticket-001-run-1000 accepted"}) {
+		t.Errorf("closed ticket nests %q, want its newest run", got)
 	}
-	if n := len(views[0].Groups[4].Runs); n != maxRecentFinished {
-		t.Fatalf("%d finished runs listed", n)
+	got := nested(runstate.NeedsYou, "ticket-001-run-999", "ticket-001-run-002", "ticket-001-run-001")
+	want := []string{"ticket-001-run-999 accepted", "ticket-001-run-002 unreadable", "ticket-001-run-001 accepted"}
+	if !slices.Equal(got, want) {
+		t.Errorf("open ticket nests %q, want its open runs %q", got, want)
+	}
+	if row := newTicketRow(ticket); row.RunCount != 4 {
+		t.Errorf("run count = %d, want the unreadable run included", row.RunCount)
+	}
+	ticket.Runs = nil
+	if got := nested(runstate.Closed); len(got) != 0 {
+		t.Errorf("ticket without readable runs nests %q", got)
 	}
 }
 
@@ -66,13 +122,5 @@ func TestOriginOf(t *testing.T) {
 		if got := originOf(raw); got != want {
 			t.Errorf("originOf(%q) = %q, want %q", raw, got, want)
 		}
-	}
-}
-
-func TestDashboardV2(t *testing.T) {
-	runs := []app.RunSummary{{State: "accepted", HeadSHA: "new"}, {State: "unchecked", HeadSHA: "new"}, {State: "changing"}, {State: "checking"}, {State: "accepted"}, {State: "rejected"}, {State: "errored"}, {State: "cancelled"}}
-	groups := newDashboard(app.StatusResult{Projects: []app.ProjectStatus{{Runs: runs}}})[0].Groups
-	if len(groups) != 3 || groups[0].Title != "Ready to merge" || len(groups[0].Runs) != 2 || len(groups[1].Runs) != 2 || len(groups[2].Runs) != 4 {
-		t.Fatal(groups)
 	}
 }

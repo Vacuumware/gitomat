@@ -1,39 +1,10 @@
-{{template "head" .RunID}}
+{{template "head" .Handle}}
 {{$path := runPath .Project .RunID}}
+<nav class="gm-crumbs" aria-label="Breadcrumb"><a class="gm-tap" href="/">All</a> / <a class="gm-tap" href="{{projectPath .Project}}">{{.Project}}</a> / <a class="gm-tap" href="{{ticketPath .Project .TicketID}}">{{ticketNumber .TicketID}}</a></nav>
 <h1 class="sb-headline-md">{{.Title}}</h1>
-<p class="sb-mono">{{.Project}}/{{.RunID}}</p>
-{{if eq .State "rejected"}}<p>{{.EvaluatorCount}} evaluator{{if ne .EvaluatorCount 1}}s{{end}} · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</p>{{end}}
+<p class="gm-meta"><span class="sb-mono">{{.Handle}}</span> {{template "state" .Label}} {{template "lineage" .}}</p>
 {{with .Error}}<p class="gm-notice gm-notice--error" role="alert">{{.}}</p>{{end}}
 {{if .Stale}}<p class="gm-notice gm-notice--attention">Stale: the target branch has moved since this run started.</p>{{end}}
-
-<section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Run</h2>{{template "state" .State}}</div>
-<div class="sb-card__body">
-<dl class="gm-facts">
-<dt>Commits</dt><dd class="sb-mono">{{short .BaseSHA}} → {{short .HeadSHA}}</dd>
-{{with .MergedSHA}}<dt>Merged as</dt><dd class="sb-mono">{{short .}}</dd>{{end}}
-{{with .Reason}}<dt>Reason</dt><dd>{{.}}</dd>{{end}}
-{{with .Message}}<dt>Message</dt><dd class="gm-text">{{.}}</dd>{{end}}
-{{with .SupersededBy}}<dt>Superseded by</dt><dd><a href="{{runPath $.Project .}}">{{.}}</a></dd>{{end}}
-{{with .ParentRunID}}<dt>Parent run</dt><dd><a href="{{runPath $.Project .}}">{{.}}</a></dd>{{end}}
-{{with .Step}}<dt>Step</dt><dd>{{.}}</dd>{{end}}
-<dt>Workflow</dt><dd>{{.Workflow}}</dd>
-<dt>Queued</dt><dd>{{utc .QueuedAt}}</dd>
-</dl>
-</div>
-</section>
-
-{{if .WorktreeCleanup}}
-<section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Failed worktree</h2></div>
-<div class="sb-card__body">
-<p>The worktree is kept for inspection at</p>
-<pre class="gm-code">{{.WorktreePath}}</pre>
-<p>Remove it with</p>
-<pre class="gm-code">{{.WorktreeCleanup}}</pre>
-</div>
-</section>
-{{end}}
 
 {{with .UpdateConflict}}
 <section class="sb-card">
@@ -45,22 +16,23 @@
 </div>
 </section>
 {{end}}
+{{if .Actions}}<p><a class="sb-btn sb-btn--secondary sb-btn--block gm-btn" href="#actions">Go to actions</a></p>{{end}}
 
+{{if eq .State "rejected"}}<p>{{.EvaluatorCount}} evaluator{{if ne .EvaluatorCount 1}}s{{end}} · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</p>{{end}}
 <section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Ticket</h2><a href="/projects/{{.Project}}/tickets/{{.TicketID}}">{{.TicketID}}</a></div>
-<div class="sb-card__body">{{if .Body}}<div class="gm-text">{{.Body}}</div>{{else}}No description.{{end}}</div>
-</section>
-
-<section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Checks</h2></div>
+<div class="sb-card__header"><h2 class="sb-card__title">Run</h2></div>
 <div class="sb-card__body">
-{{range .Checks}}
-<div class="gm-result">
-<p><span class="sb-badge {{if .Passed}}sb-badge--ok{{else}}sb-badge--error{{end}}">{{if .Passed}}pass{{else}}fail{{end}}</span> {{.Name}}{{with .Round}} · round {{.}}{{end}}{{with .Reason}} · {{.}}{{end}}</p>
-{{with .Message}}<p class="gm-text">{{.}}</p>{{end}}
-{{with .Paths}}<ul>{{range .}}<li class="sb-mono">{{.}}</li>{{end}}</ul>{{end}}
-</div>
-{{else}}No results for the current commit.{{end}}
+<dl class="gm-facts">
+<dt>Commits</dt><dd class="sb-mono">{{short .BaseSHA}} → {{short .HeadSHA}}</dd>
+{{with .MergedSHA}}<dt>Merged as</dt><dd class="sb-mono">{{short .}}</dd>{{end}}
+{{with .Reason}}<dt>Reason</dt><dd>{{.}}</dd>{{end}}
+{{with .Message}}<dt>Message</dt><dd class="gm-text">{{.}}</dd>{{end}}
+{{with .SupersededBy}}<dt>Superseded by</dt><dd><a href="{{runPath $.Project .}}">{{runNumber .}}</a></dd>{{end}}
+{{with .ParentRunID}}<dt>Parent run</dt><dd><a href="{{runPath $.Project .}}">{{runNumber .}}</a></dd>{{end}}
+{{with .Step}}<dt>Step</dt><dd>{{.}}</dd>{{end}}
+<dt>Workflow</dt><dd>{{.Workflow}}</dd>
+<dt>Queued</dt><dd>{{utc .QueuedAt}}</dd>
+</dl>
 </div>
 </section>
 
@@ -83,21 +55,25 @@
 {{if not .Verdicts}}{{range .Findings}}{{template "finding" .}}{{end}}{{end}}
 </div>
 </section>
+
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">Checks</h2></div>
+<div class="sb-card__body">
+{{range .Checks}}
+<div class="gm-result">
+<p><span class="sb-badge {{if .Passed}}sb-badge--ok{{else}}sb-badge--error{{end}}">{{if .Passed}}pass{{else}}fail{{end}}</span> {{.Name}}{{with .Round}} · round {{.}}{{end}}{{with .Reason}} · {{.}}{{end}}</p>
+{{with .Message}}<p class="gm-text">{{.}}</p>{{end}}
+{{with .Paths}}<ul>{{range .}}<li class="sb-mono">{{.}}</li>{{end}}</ul>{{end}}
+</div>
+{{else}}No results for the current commit.{{end}}
+</div>
+</section>
 {{with .Decisions}}
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Decision trace</h2></div>
 <div class="sb-card__body">
 {{range .}}<p>{{.Step}} · round {{.Round}} · {{.Detail.rule}} → {{if .Detail.next_step}}{{.Detail.next_step}} · round {{.Detail.next_round}}{{else}}{{.Detail.outcome}}{{end}}</p>{{end}}
 </div>
-</section>
-{{end}}
-{{if .Artifacts}}
-<section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Artifacts</h2></div>
-<div class="sb-card__body gm-artifacts">
-{{range .Artifacts}}{{if .Image}}<a href="{{.Image}}"><img src="{{.Image}}" alt="{{.Name}}" loading="lazy"><span>{{.Name}}</span></a>
-{{else}}<span>{{.Name}}</span>
-{{end}}{{end}}</div>
 </section>
 {{end}}
 
@@ -113,8 +89,34 @@
 {{else}}<p class="gm-empty">No changes.</p>
 {{end}}</section>
 
-{{if .Actions}}
+{{if .Artifacts}}
 <section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">Artifacts</h2></div>
+<div class="sb-card__body gm-artifacts">
+{{range .Artifacts}}{{if .Image}}<a href="{{.Image}}"><img src="{{.Image}}" alt="{{.Name}}" loading="lazy"><span>{{.Name}}</span></a>
+{{else}}<span>{{.Name}}</span>
+{{end}}{{end}}</div>
+</section>
+{{end}}
+{{if .WorktreeCleanup}}
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">Failed worktree</h2></div>
+<div class="sb-card__body">
+<p>The worktree is kept for inspection at</p>
+<pre class="gm-code">{{.WorktreePath}}</pre>
+<p>Remove it with</p>
+<pre class="gm-code">{{.WorktreeCleanup}}</pre>
+</div>
+</section>
+{{end}}
+
+<details class="sb-card gm-frozen">
+<summary>Ticket as given to this run</summary>
+<div class="sb-card__body">{{if .Body}}<div class="gm-text">{{.Body}}</div>{{else}}No description.{{end}}</div>
+</details>
+
+{{if .Actions}}
+<section class="sb-card" id="actions">
 <div class="sb-card__header"><h2 class="sb-card__title">Actions</h2></div>
 <div class="sb-card__body gm-actions">
 {{range .Actions}}{{$form := actionForm .Action}}<form method="post" action="{{$path}}/{{.Action}}">

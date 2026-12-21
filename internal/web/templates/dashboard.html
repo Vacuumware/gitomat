@@ -1,22 +1,34 @@
-{{template "head" "Projects"}}
-{{range .}}
-<section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">{{.Project}}</h2><span class="sb-card__meta">{{.Branch}} {{short .BranchSHA}}</span></div>
+{{template "head" .Title}}
+{{if .Projects}}
+<nav class="gm-pills" aria-label="Projects">
+{{range .Pills}}<a class="gm-pill" href="{{.Path}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
+{{end}}</nav>
+<nav class="gm-tabs" aria-label="Ticket state">
+{{range .Tabs}}<a class="gm-tab" href="{{.Path}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
+{{end}}</nav>
 {{range .Problems}}<p class="gm-notice gm-notice--error">{{.}}</p>
 {{end}}
-{{range .Groups}}
-<h3 class="sb-label-bold gm-group">{{.Title}}</h3>
-<ul class="gm-runs">
-{{range .Runs}}<li><a class="gm-run" href="{{runPath .Project .RunID}}">
-<span class="gm-run__id">{{.RunID}}</span> {{template "state" .State}}
-<span class="gm-run__note">{{short .BaseSHA}} → {{short .HeadSHA}} · {{utc .QueuedAt}}{{if .Stale}} · stale{{end}}{{if or (eq .State "running") (eq .State "changing") (eq .State "checking")}}{{with .Step}} · {{.}}{{end}}{{end}}{{with .SupersededBy}} · superseded by {{.}}{{else}}{{with .Reason}} · {{.}}{{end}}{{end}}</span>
-</a></li>
+{{range .Groups}}<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">{{.Title}}</h2></div>
+<ul class="gm-list">
+{{range .Tickets}}<li class="gm-ticket">
+<a class="gm-ticket__link" href="{{ticketPath .Project .TicketID}}"><span class="gm-ticket__title">{{.Title}}</span>
+<span class="gm-note">{{.Handle}} · {{.RunCount}} run{{if ne .RunCount 1}}s{{end}}</span></a>
+{{with .Nested}}<ul class="gm-list gm-nested">
+{{range .}}<li><a class="gm-run" href="{{runPath .Project .RunID}}"><span class="gm-run__id">{{runNumber .RunID}}</span> {{template "state" .Label}}
+{{with .Lineage}}<span class="gm-lineage">{{.}}</span>{{end}}
+{{with .Replacement}}<span class="gm-lineage">{{.}}</span>{{end}}
+{{with .CurrentStep}}<span class="gm-note">{{.}}</span>{{end}}
+{{if .Stale}}<span class="gm-note">stale</span>{{end}}</a></li>
 {{end}}</ul>
-{{else}}
-<p class="gm-empty">No runs yet.</p>
-{{end}}
-{{with .FailedWorktrees}}<p class="gm-footnote">{{.}} failed worktree{{if gt . 1}}s{{end}} on disk</p>{{end}}
+{{end}}</li>
+{{end}}</ul>
 </section>
+{{else}}<p>No {{.Tab}} tickets.</p>
+{{end}}
+<footer>
+{{range .Projects}}<p class="gm-footnote">{{.Project}} · {{.Branch}} {{short .BranchSHA}}{{with .FailedWorktrees}} · {{.}} failed worktree{{if gt . 1}}s{{end}} on disk{{end}}</p>
+{{end}}</footer>
 {{else}}
 <p>No projects yet. Register one with <code>gm init</code>.</p>
 {{end}}

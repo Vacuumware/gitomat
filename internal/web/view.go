@@ -1,34 +1,48 @@
 package web
 
 import (
+	"cmp"
+	"fmt"
 	"html/template"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/gate"
+	"github.com/vacuumware/gitomat/internal/ids"
 	"github.com/vacuumware/gitomat/internal/runstate"
 )
 
-// maxRecentFinished bounds the finished runs listed per project.
-const maxRecentFinished = 10
-
 var templateFuncs = template.FuncMap{
-	"runPath": runPath,
+	"projectPath":  projectPath,
+	"ticketPath":   ticketPath,
+	"runPath":      runPath,
+	"ticketNumber": ids.TicketNumber,
+	"runNumber":    ids.RunNumber,
 	"short": func(sha string) string {
 		return sha[:min(7, len(sha))]
 	},
 	"utc":        func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
 	"message":    errorMessage,
-	"badge":      func(state string) string { return stateBadges[state] },
+	"badge":      func(label string) string { return stateBadges[label] },
+	"phaseTitle": func(phase string) string { return phaseTitles[phase] },
 	"actionForm": func(action string) actionForm { return actionForms[action] },
 }
 
-func runPath(project, runID string) string {
-	return "/projects/" + project + "/runs/" + runID
+func projectPath(project string) string { return "/projects/" + project }
+
+func ticketPath(project, ticketID string) string {
+	return projectPath(project) + "/tickets/" + ticketID
 }
 
-// stateBadges maps run states to badge modifiers of the stylesheet.
+func runPath(project, runID string) string {
+	return projectPath(project) + "/runs/" + runID
+}
+
+// stateBadges maps run state labels to badge modifiers of the stylesheet.
+// Labels without an entry get the plain badge.
 var stateBadges = map[string]string{
 	runstate.Changing:    "sb-badge--info",
 	runstate.Checking:    "sb-badge--info",
@@ -36,12 +50,12 @@ var stateBadges = map[string]string{
 	runstate.Accepted:    "sb-badge--ok",
 	runstate.Rejected:    "sb-badge--attention",
 	runstate.Unchecked:   "sb-badge--attention",
-	runstate.Cancelled:   "",
 	runstate.WaitingGate: "sb-badge--attention",
 	runstate.Landing:     "sb-badge--info",
 	runstate.Running:     "sb-badge--info",
 	runstate.Merged:      "sb-badge--ok",
 	runstate.Failed:      "sb-badge--error",
+	unreadable:           "sb-badge--error",
 }
 
 type actionForm struct {
@@ -93,54 +107,143 @@ func errorMessage(code string) string {
 	return "The action failed."
 }
 
-type runGroup struct {
-	Title string
-	Runs  []app.RunSummary
+// The values of the state parameter of the ticket lists.
+const (
+	openTab   = "open"
+	closedTab = "closed"
+)
+
+// phaseTitles names the ticket phases for people.
+var phaseTitles = map[string]string{
+	runstate.NeedsYou:   "Needs you",
+	runstate.InProgress: "In progress",
+	runstate.NotStarted: "Not started",
+	runstate.Closed:     "Closed",
 }
 
-type projectView struct {
-	app.ProjectStatus
-	Groups []runGroup
+// unreadable is shown in place of the state of a run whose log cannot be read.
+const unreadable = "unreadable"
+
+// navLink is a project pill or a tab.
+type navLink struct {
+	Label, Path string
+	Current     bool
 }
 
-// newDashboard arranges the runs of each project by what they need from the
-// operator.
-func newDashboard(res app.StatusResult) []projectView {
-	views := make([]projectView, 0, len(res.Projects))
-	for _, p := range res.Projects {
-		byState := map[string][]app.RunSummary{}
-		var ready, finished []app.RunSummary
-		for _, r := range p.Runs {
-			switch r.State {
-			case runstate.Accepted, runstate.Unchecked:
-				if r.HeadSHA != r.BaseSHA {
-					ready = append(ready, r)
-				} else {
-					finished = append(finished, r)
-				}
-			case runstate.Changing, runstate.Checking:
-				byState[runstate.Running] = append(byState[runstate.Running], r)
-			case runstate.Landing, runstate.Running, runstate.Queued:
-				byState[r.State] = append(byState[r.State], r)
-			default:
-				finished = append(finished, r)
-			}
-		}
-		v := projectView{ProjectStatus: p}
-		for _, g := range []runGroup{
-			{"Ready to merge", ready},
-			{"Landing", byState[runstate.Landing]},
-			{"Running", byState[runstate.Running]},
-			{"Queued", byState[runstate.Queued]},
-			{"Recently finished", finished[:min(maxRecentFinished, len(finished))]},
-		} {
-			if len(g.Runs) > 0 {
-				v.Groups = append(v.Groups, g)
-			}
-		}
-		views = append(views, v)
+// ticketRow is a ticket as listed, with the runs that are nested below it.
+type ticketRow struct {
+	app.TicketDetail
+	RunCount int
+	Nested   []app.RunSummary
+}
+
+type ticketGroup struct {
+	Title   string
+	Tickets []ticketRow
+}
+
+type ticketListPage struct {
+	Title       string
+	Pills, Tabs []navLink
+	Problems    []string
+	Groups      []ticketGroup
+	// Tab is the selected tab, openTab or closedTab.
+	Tab      string
+	Projects []app.TicketProject
+}
+
+// newTicketListPage arranges the tickets of project, or of all projects if it
+// is empty, by what they need from the operator. projects names every
+// registered project.
+func newTicketListPage(projects []string, project, tab string, res app.TicketListResult) ticketListPage {
+	p := ticketListPage{Title: "Tickets", Tab: tab, Projects: res.Projects}
+	if project != "" {
+		p.Title = project
 	}
-	return views
+	p.Pills = []navLink{{Label: "All", Path: listPath("", tab), Current: project == ""}}
+	for _, name := range projects {
+		p.Pills = append(p.Pills, navLink{Label: name, Path: listPath(name, tab), Current: name == project})
+	}
+	for _, listed := range res.Projects {
+		p.Problems = append(p.Problems, listed.Problems...)
+	}
+
+	tickets := slices.Clone(res.Tickets)
+	slices.SortFunc(tickets, func(a, b app.TicketDetail) int {
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), strings.Compare(a.Project, b.Project), ids.CompareTickets(b.TicketID, a.TicketID))
+	})
+	closed := 0
+	byPhase := map[string][]ticketRow{}
+	for _, t := range tickets {
+		ticketTab := openTab
+		if t.Phase == runstate.Closed {
+			ticketTab = closedTab
+			closed++
+		}
+		if ticketTab == tab {
+			p.Problems = append(p.Problems, t.Problems...)
+			byPhase[t.Phase] = append(byPhase[t.Phase], newTicketRow(t))
+		}
+	}
+	p.Tabs = []navLink{
+		{Label: fmt.Sprintf("Open (%d)", len(tickets)-closed), Path: listPath(project, openTab), Current: tab == openTab},
+		{Label: fmt.Sprintf("Closed (%d)", closed), Path: listPath(project, closedTab), Current: tab == closedTab},
+	}
+	for _, phase := range []string{runstate.NeedsYou, runstate.InProgress, runstate.NotStarted, runstate.Closed} {
+		if rows := byPhase[phase]; len(rows) > 0 {
+			p.Groups = append(p.Groups, ticketGroup{Title: phaseTitles[phase], Tickets: rows})
+		}
+	}
+	return p
+}
+
+// listPath returns the address of a ticket list. The open tab is the default
+// and needs no parameter.
+func listPath(project, tab string) string {
+	path := "/"
+	if project != "" {
+		path = projectPath(project)
+	}
+	if tab == closedTab {
+		path += "?state=" + closedTab
+	}
+	return path
+}
+
+// newTicketRow nests the open runs of an open ticket, or the newest run of a
+// closed one.
+func newTicketRow(t app.TicketDetail) ticketRow {
+	runs := allRuns(t)
+	row := ticketRow{TicketDetail: t, RunCount: len(runs)}
+	if t.Phase == runstate.Closed {
+		row.Nested = runs[:min(1, len(runs))]
+		return row
+	}
+	for _, r := range runs {
+		if slices.Contains(t.OpenRuns, r.RunID) {
+			row.Nested = append(row.Nested, r)
+		}
+	}
+	return row
+}
+
+// allRuns returns the runs of a ticket, newest first. It includes the open runs
+// that have no summary because they cannot be read.
+func allRuns(t app.TicketDetail) []app.RunSummary {
+	runs := slices.Clone(t.Runs)
+	for _, id := range t.OpenRuns {
+		if !slices.ContainsFunc(t.Runs, func(r app.RunSummary) bool { return r.RunID == id }) {
+			runs = append(runs, app.RunSummary{Project: t.Project, TicketID: t.TicketID, RunID: id, State: unreadable})
+		}
+	}
+	slices.SortFunc(runs, func(a, b app.RunSummary) int { return ids.CompareRuns(b.RunID, a.RunID) })
+	return runs
+}
+
+// ticketPage is a ticket with all its runs, including unreadable ones.
+type ticketPage struct {
+	app.TicketDetail
+	AllRuns []app.RunSummary
 }
 
 type artifactView struct {

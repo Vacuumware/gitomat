@@ -8,7 +8,6 @@ import (
 	"unicode"
 
 	"github.com/vacuumware/gitomat/internal/app"
-	"github.com/vacuumware/gitomat/internal/runstate"
 )
 
 func runStatus(inv *invocation) (output, error) {
@@ -124,8 +123,8 @@ func runNote(r app.RunSummary) string {
 		note = "merged as " + short(r.MergedSHA)
 	case r.Stale:
 		note = "stale"
-	case r.State == runstate.Running || r.State == runstate.Changing || r.State == runstate.Checking:
-		note = r.Step
+	case r.CurrentStep() != "":
+		note = r.CurrentStep()
 	}
 	lineage := r.Lineage()
 	if lineage != "" && note != "" {

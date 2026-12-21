@@ -1,10 +1,27 @@
-{{template "head" .TicketID}}
+{{template "head" .Handle}}
+<nav class="gm-crumbs" aria-label="Breadcrumb"><a class="gm-tap" href="/">All</a> / <a class="gm-tap" href="{{projectPath .Project}}">{{.Project}}</a></nav>
 <h1 class="sb-headline-md">{{.Title}}</h1>
-<p class="sb-mono">{{.Project}}/{{.TicketID}}{{if .Deleted}} <span class="sb-badge">deleted</span>{{end}}</p>
+<p class="gm-meta"><span class="sb-mono">{{.Handle}}</span> <span class="sb-badge">{{phaseTitle .Phase}}</span>{{if .Deleted}} <span class="sb-badge">deleted</span>{{end}}</p>
 {{range .Problems}}<p class="gm-notice gm-notice--error">{{.}}</p>
 {{end}}
 <section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Ticket</h2></div>
+<div class="sb-card__header"><h2 class="sb-card__title">Runs</h2></div>
+{{if .AllRuns}}<ul class="gm-list">
+{{range .AllRuns}}<li class="gm-run-item">
+<a class="gm-run" href="{{runPath .Project .RunID}}"><span class="gm-run__id">{{runNumber .RunID}}</span> {{template "state" .Label}}
+{{if not .QueuedAt.IsZero}}<span class="gm-note gm-note--line">{{short .BaseSHA}} → {{short .HeadSHA}} · queued {{utc .QueuedAt}}{{with .MergedSHA}} · merged as {{short .}}{{end}}</span>{{end}}</a>
+{{template "lineage" .}}
+</li>
+{{end}}</ul>
+{{else if or .Deleted (ne .Phase "not_started")}}<p class="gm-empty">No runs to show.</p>
+{{else}}<div class="sb-card__body">
+<p>No runs yet. Start one with</p>
+<pre class="gm-code">gm run new {{.Project}}/{{.TicketID}}</pre>
+</div>
+{{end}}</section>
+
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">Description</h2></div>
 <div class="sb-card__body">
 {{if not .CreatedAt.IsZero}}<dl class="gm-facts">
 <dt>Workflow</dt><dd>{{.Workflow}}</dd>

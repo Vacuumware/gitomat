@@ -107,6 +107,19 @@ func TestHandles(t *testing.T) {
 	if got := RunNumber("ticket-020-run-0003"); got != "0003" {
 		t.Errorf("RunNumber = %q", got)
 	}
+	if got := TicketNumber("ticket-0020"); got != "0020" {
+		t.Errorf("TicketNumber = %q", got)
+	}
+}
+
+func TestCompareRuns(t *testing.T) {
+	want := []string{"ticket-020-run-001", "ticket-020-run-0002", "ticket-020-run-002", "ticket-020-run-999", "ticket-020-run-1000"}
+	got := slices.Clone(want)
+	slices.Reverse(got)
+	slices.SortFunc(got, CompareRuns)
+	if !slices.Equal(got, want) {
+		t.Errorf("sorted = %v", got)
+	}
 }
 
 func TestCompareTickets(t *testing.T) {

@@ -51,12 +51,25 @@ func RunNumber(runID string) string {
 	return number
 }
 
+// TicketNumber returns the digits of a ticket ID, which name a ticket where its
+// project is already known.
+func TicketNumber(ticketID string) string { return strings.TrimPrefix(ticketID, "ticket-") }
+
 // CompareTickets orders ticket IDs by number, however large. IDs with the same
 // number, such as ticket-001 and ticket-0001, are ordered as text.
 func CompareTickets(a, b string) int {
-	x := strings.TrimLeft(strings.TrimPrefix(a, "ticket-"), "0")
-	y := strings.TrimLeft(strings.TrimPrefix(b, "ticket-"), "0")
-	return cmp.Or(cmp.Compare(len(x), len(y)), strings.Compare(x, y), strings.Compare(a, b))
+	return cmp.Or(compareNumbers(TicketNumber(a), TicketNumber(b)), strings.Compare(a, b))
+}
+
+// CompareRuns orders the run IDs of one ticket like CompareTickets orders
+// ticket IDs.
+func CompareRuns(a, b string) int {
+	return cmp.Or(compareNumbers(RunNumber(a), RunNumber(b)), strings.Compare(a, b))
+}
+
+func compareNumbers(a, b string) int {
+	a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+	return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b))
 }
 
 // ParseTicketRef parses "<project>/ticket-NNN" or its handle "<project>/NNN".

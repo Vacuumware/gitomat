@@ -19,6 +19,7 @@ import (
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/cli"
 	"github.com/vacuumware/gitomat/internal/gittest"
+	"github.com/vacuumware/gitomat/internal/ids"
 	"github.com/vacuumware/gitomat/internal/runner"
 	"github.com/vacuumware/gitomat/internal/runstate"
 )
@@ -119,69 +120,142 @@ func wantEqual(t *testing.T, what string, got, want []string) {
 	}
 }
 
-// dashboardRuns returns the runs listed in part of the dashboard, sorted.
-func dashboardRuns(part string) []string {
+var phaseTitles = map[string]string{
+	"needs_you": "Needs you", "in_progress": "In progress", "not_started": "Not started", "closed": "Closed",
+}
+
+// listedTickets returns the rows of a ticket list, sorted: each ticket after the
+// title of its group, and each nested run after its ticket.
+func listedTickets(body string) []string {
+	pattern := regexp.MustCompile(`(?s)<h2 class="sb-card__title">(.*?)</h2>|<a class="(gm-ticket__link|gm-run)" href="([^"]*)">(.*?)</a>`)
 	var rows []string
-	for _, m := range regexp.MustCompile(`(?s)<a class="gm-run" href="([^"]*)">(.*?)</a>`).FindAllStringSubmatch(part, -1) {
-		rows = append(rows, m[1]+" "+visible(m[2]))
+	group, ticket := "", ""
+	for _, m := range pattern.FindAllStringSubmatch(body, -1) {
+		switch m[2] {
+		case "":
+			group = visible(m[1])
+		case "gm-ticket__link":
+			ticket = m[3]
+			rows = append(rows, group+": "+m[3]+" "+visible(m[4]))
+		default:
+			rows = append(rows, ticket+" > "+m[3]+" "+visible(m[4]))
+		}
 	}
 	slices.Sort(rows)
 	return rows
 }
 
-// wantDashboardRuns returns what dashboardRuns must find for runs.
-func wantDashboardRuns(runs []app.RunSummary) []string {
+// wantListedTickets returns what listedTickets must find for tickets, all of
+// whose runs are readable.
+func wantListedTickets(tickets []app.TicketDetail) []string {
 	var rows []string
-	for _, r := range runs {
-		row := fmt.Sprintf("%s %s %s %s → %s · %s", pathOf(r.RunID), r.RunID, r.State, short(r.BaseSHA), short(r.HeadSHA), utc(r.QueuedAt))
-		if (r.State == "changing" || r.State == "checking" || r.State == "running") && r.Step != "" {
-			row += " · " + r.Step
+	for _, t := range tickets {
+		path := "/projects/" + t.Project + "/tickets/" + t.TicketID
+		plural := "s"
+		if len(t.Runs) == 1 {
+			plural = ""
 		}
-		if r.Stale {
-			row += " · stale"
+		rows = append(rows, fmt.Sprintf("%s: %s %s %s · %d run%s", phaseTitles[t.Phase], path, collapse(t.Title), t.Handle(), len(t.Runs), plural))
+		for i, r := range t.Runs {
+			if nested := slices.Contains(t.OpenRuns, r.RunID) || t.Phase == runstate.Closed && i == 0; !nested {
+				continue
+			}
+			row := path + " > " + pathOf(r.RunID) + " " + runText(r)
+			if (r.State == "changing" || r.State == "checking" || r.State == "running") && r.Step != "" {
+				row += " " + r.Step
+			}
+			if r.Stale {
+				row += " stale"
+			}
+			rows = append(rows, row)
 		}
-		if r.SupersededBy != "" {
-			row += " · superseded by " + r.SupersededBy
-		} else if r.Reason != "" {
-			row += " · " + r.Reason
-		}
-		rows = append(rows, row)
 	}
 	slices.Sort(rows)
 	return rows
 }
 
-// checkDashboard compares the dashboard with gm status --json, which lists the
-// active runs, and gm status --all --json, which also lists finished ones.
-func (f *fixture) checkDashboard() app.StatusResult {
+// runText returns the number, label, and lineage that every list shows for r.
+func runText(r app.RunSummary) string {
+	return collapse(strings.Join([]string{ids.RunNumber(r.RunID), r.Label(), r.Lineage(), r.Replacement()}, " "))
+}
+
+// checkTicketLists compares the ticket lists of all projects and of each one
+// with gm ticket list --json, and their footers with gm status --json.
+func (f *fixture) checkTicketLists() app.TicketListResult {
 	f.t.Helper()
-	active := cliData[app.StatusResult](f, "status")
-	everything := cliData[app.StatusResult](f, "status", "--all")
-	sections := cards(f.page("/"))
-	if len(sections) != len(everything.Projects) || len(active.Projects) != len(everything.Projects) {
-		f.t.Fatalf("%d projects on the page, %d in status, %d in status --all", len(sections), len(active.Projects), len(everything.Projects))
+	everything := cliData[app.TicketListResult](f, "ticket", "list")
+	status := cliData[app.StatusResult](f, "status")
+	if len(status.Projects) != len(everything.Projects) {
+		f.t.Fatalf("%d projects in status, %d in ticket list", len(status.Projects), len(everything.Projects))
 	}
-	for i, p := range everything.Projects {
-		section := sections[i]
-		wantEqual(f.t, p.Project+" header", all(headerPattern, section), []string{p.Project + " " + p.Branch + " " + short(p.BranchSHA)})
-		wantEqual(f.t, p.Project+" runs", dashboardRuns(section), wantDashboardRuns(p.Runs))
-		unfinished, _, _ := strings.Cut(section, "Recently finished")
-		wantEqual(f.t, p.Project+" active runs", dashboardRuns(unfinished), wantDashboardRuns(slices.DeleteFunc(active.Projects[i].Runs, func(r app.RunSummary) bool { return r.State == runstate.Errored })))
-
-		var footnote []string
+	footers := map[string]string{}
+	for _, p := range status.Projects {
+		footer := p.Project + " · " + p.Branch + " " + short(p.BranchSHA)
 		switch n := p.FailedWorktrees; n {
 		case 0:
 		case 1:
-			footnote = []string{"1 failed worktree on disk"}
+			footer += " · 1 failed worktree on disk"
 		default:
-			footnote = []string{fmt.Sprintf("%d failed worktrees on disk", n)}
+			footer += fmt.Sprintf(" · %d failed worktrees on disk", n)
 		}
-		wantEqual(f.t, p.Project+" failed worktrees", all(`<p class="gm-footnote">(.*?)</p>`, section), footnote)
-		if active.Projects[i].FailedWorktrees != p.FailedWorktrees {
-			f.t.Errorf("%s: failed_worktrees depends on --all", p.Project)
+		footers[p.Project] = footer
+	}
+
+	check := func(path string, list app.TicketListResult) {
+		f.t.Helper()
+		var open, closed []app.TicketDetail
+		for _, t := range list.Tickets {
+			if t.Phase == runstate.Closed {
+				closed = append(closed, t)
+			} else {
+				open = append(open, t)
+			}
+		}
+		var wantFooters []string
+		for _, p := range list.Projects {
+			wantFooters = append(wantFooters, footers[p.Project])
+		}
+		tabs := []string{fmt.Sprintf("Open (%d)", len(open)), fmt.Sprintf("Closed (%d)", len(closed))}
+		for target, tickets := range map[string][]app.TicketDetail{path: open, path + "?state=closed": closed} {
+			body := f.page(target)
+			wantEqual(f.t, target+" tabs", all(`<a class="gm-tab"[^>]*>(.*?)</a>`, body), tabs)
+			wantEqual(f.t, target+" tickets", listedTickets(body), wantListedTickets(tickets))
+			wantEqual(f.t, target+" footer", all(`<p class="gm-footnote">(.*?)</p>`, body), wantFooters)
 		}
 	}
+	check("/", everything)
+	for _, p := range everything.Projects {
+		check("/projects/"+p.Project, cliData[app.TicketListResult](f, "ticket", "list", p.Project))
+	}
 	return everything
+}
+
+// checkTicketPage compares the ticket page with gm ticket show --json.
+func (f *fixture) checkTicketPage(ticketID string) {
+	f.t.Helper()
+	d := cliData[app.TicketDetail](f, "ticket", "show", "demo/"+ticketID)
+	body := f.page("/projects/demo/tickets/" + ticketID)
+	wantEqual(f.t, ticketID+" title", all(`<h1 class="sb-headline-md">(.*?)</h1>`, body), []string{collapse(d.Title)})
+	wantEqual(f.t, ticketID+" phase", all(`<p class="gm-meta">(.*?)</p>`, body), []string{d.Handle() + " " + phaseTitles[d.Phase]})
+
+	var links, runs []string
+	for _, r := range d.Runs {
+		links = append(links, pathOf(r.RunID))
+		row := fmt.Sprintf("%s %s %s → %s · queued %s", ids.RunNumber(r.RunID), r.Label(), short(r.BaseSHA), short(r.HeadSHA), utc(r.QueuedAt))
+		if r.MergedSHA != "" {
+			row += " · merged as " + short(r.MergedSHA)
+		}
+		for _, other := range []struct{ runID, text string }{{r.ParentRunID, r.Lineage()}, {r.SupersededBy, r.Replacement()}} {
+			if other.runID != "" {
+				links = append(links, pathOf(other.runID))
+				row += " " + other.text
+			}
+		}
+		runs = append(runs, row)
+	}
+	section := card(body, "Runs")
+	wantEqual(f.t, ticketID+" runs", all(`<li class="gm-run-item">(.*?)</li>`, section), runs)
+	wantEqual(f.t, ticketID+" links", all(`href="([^"]*)"`, section), links)
 }
 
 // checkRunPage compares the run page with gm status <run> --json and its diff
@@ -196,7 +270,8 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	}
 
 	check("title", all(`<h1 class="sb-headline-md">(.*?)</h1>`, body), []string{collapse(d.Title)})
-	check("state", all(headerPattern, card(body, "Run")), []string{"Run " + d.State})
+	check("state", all(`<p class="gm-meta">(.*?)</p>`, body),
+		[]string{collapse(strings.Join([]string{d.Handle(), d.Label(), d.Lineage(), d.Replacement()}, " "))})
 	if got := strings.Contains(body, "Stale: the target branch has moved"); got != d.Stale {
 		f.t.Errorf("%s: stale warning shown = %t, stale = %t", runID, got, d.Stale)
 	}
@@ -215,11 +290,11 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	}
 	check("update conflict", all(`<(?:span class="sb-card__meta"|li class="sb-mono"|code)>(.*?)</(?:span|li|code)>`, card(body, "Update conflict")), conflict)
 
-	ticket := "Ticket " + d.TicketID + " No description."
+	ticket := "No description."
 	if d.Body != "" {
-		ticket = collapse("Ticket " + d.TicketID + " " + d.Body)
+		ticket = collapse(d.Body)
 	}
-	check("ticket", []string{visible(card(body, "Ticket"))}, []string{ticket})
+	check("frozen ticket", all(`<details class="sb-card gm-frozen">\s*<summary>.*?</summary>(.*?)</details>`, body), []string{ticket})
 
 	const resultPattern = `<div class="gm-result">(.*?)</div>`
 	var checks, reviews, actions []string
@@ -295,8 +370,8 @@ func checkFacts(t *testing.T, body string, d app.RunDetail) {
 		"Commits":       short(d.BaseSHA) + " → " + short(d.HeadSHA),
 		"Reason":        d.Reason,
 		"Message":       collapse(d.Message),
-		"Superseded by": d.SupersededBy,
-		"Parent run":    d.ParentRunID,
+		"Superseded by": ids.RunNumber(d.SupersededBy),
+		"Parent run":    ids.RunNumber(d.ParentRunID),
 		"Step":          d.Step,
 		"Workflow":      d.Workflow,
 		"Queued":        utc(d.QueuedAt),
@@ -392,9 +467,12 @@ func TestStatusParity(t *testing.T) {
 	gittest.WriteFile(t, f.st.ArtifactsDir("demo", fresh), "notes.txt", "notes")
 	gittest.WriteFile(t, f.st.ArtifactsDir("demo", fresh), "shot.png", png)
 
-	demo := f.checkDashboard().Projects[0]
-	if demo.Project != "demo" || demo.FailedWorktrees != 1 || len(demo.Runs) != 7 {
-		t.Errorf("status = %+v", demo)
+	list := f.checkTicketLists()
+	if demo := list.Projects[0]; demo.Project != "demo" || demo.FailedWorktrees != 1 || len(list.Tickets) != 6 {
+		t.Errorf("ticket list = %+v", list)
+	}
+	for _, ticket := range list.Tickets {
+		f.checkTicketPage(ticket.TicketID)
 	}
 	for _, c := range []struct {
 		name, run string
@@ -428,7 +506,7 @@ func TestStatusParity(t *testing.T) {
 	}
 
 	gittest.Git(t, f.repo, "worktree", "remove", "--force", f.st.WorktreePath("demo", failed))
-	if n := f.checkDashboard().Projects[0].FailedWorktrees; n != 0 {
+	if n := f.checkTicketLists().Projects[0].FailedWorktrees; n != 0 {
 		t.Errorf("failed_worktrees = %d after removing the worktree", n)
 	}
 	if d := f.checkRunPage(failed); d.WorktreePresent {

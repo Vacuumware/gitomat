@@ -77,6 +77,14 @@ func (s RunSummary) Replacement() string {
 	return "→ " + ids.RunNumber(s.SupersededBy)
 }
 
+// CurrentStep is the step the run is working on, or "" unless it is executing.
+func (s RunSummary) CurrentStep() string {
+	if (runstate.State{Status: s.State}).Executing() {
+		return s.Step
+	}
+	return ""
+}
+
 // ProjectStatus is one project of `gm status`. Problems lists what could not
 // be read, such as a corrupt run log, so one broken run or repo does not hide
 // everything else.
@@ -560,6 +568,9 @@ func openRun(st *store.Store, ref string) (*run, error) {
 	}
 	return r, nil
 }
+
+// ProjectNames returns the names of every registered project in order.
+func ProjectNames(st *store.Store) ([]string, error) { return projectNames(st, "") }
 
 // projectNames returns project if it is registered, or the names of every
 // registered project in order when it is empty.

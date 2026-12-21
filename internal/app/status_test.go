@@ -202,6 +202,17 @@ func TestRunLabelAndLineage(t *testing.T) {
 	}
 }
 
+func TestCurrentStep(t *testing.T) {
+	for state, want := range map[string]string{
+		runstate.Queued: "", runstate.Changing: "test", runstate.Checking: "test", runstate.Running: "test",
+		runstate.Landing: "", runstate.Accepted: "", runstate.Errored: "",
+	} {
+		if got := (RunSummary{State: state, Step: "test"}).CurrentStep(); got != want {
+			t.Errorf("%s: current step %q, want %q", state, got, want)
+		}
+	}
+}
+
 func TestRunStatusOfFailedChecks(t *testing.T) {
 	t.Parallel()
 	f := newRunFixture(t, workflowWithCmd(`["false"]`))

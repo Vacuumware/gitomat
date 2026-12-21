@@ -17,3 +17,6 @@
 {{end}}
 
 {{define "state"}}<span class="sb-badge {{badge .}}">{{.}}</span>{{end}}
+
+{{define "lineage"}}{{with .ParentRunID}}<a class="gm-tap gm-lineage" href="{{runPath $.Project .}}">{{$.Lineage}}</a>{{end}}
+{{with .SupersededBy}}<a class="gm-tap gm-lineage" href="{{runPath $.Project .}}">{{$.Replacement}}</a>{{end}}{{end}}

@@ -1,0 +1,185 @@
+package web_test
+
+import (
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/vacuumware/gitomat/internal/app"
+	"github.com/vacuumware/gitomat/internal/gittest"
+	"github.com/vacuumware/gitomat/internal/runstate"
+	"github.com/vacuumware/gitomat/internal/store"
+	"github.com/vacuumware/gitomat/internal/web"
+)
+
+const firstTicketPath = "/projects/demo/tickets/ticket-001"
+
+func wantMissing(t *testing.T, body string, unwanted ...string) {
+	t.Helper()
+	for _, s := range unwanted {
+		if strings.Contains(body, s) {
+			t.Errorf("unexpected %q in\n%s", s, body)
+		}
+	}
+}
+
+func TestTicketListNavigation(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	cliData[app.InitResult](f, "init", gittest.NewRepo(t, "other", "main"))
+	const current = ` aria-current="page"`
+	for target, want := range map[string][]string{
+		"/": {
+			`href="/"` + current + `>All<`, `href="/projects/demo">demo<`, `href="/projects/other">other<`,
+			`href="/"` + current + `>Open (1)<`, `href="/?state=closed">Closed (0)<`,
+		},
+		"/?state=closed": {
+			`href="/?state=closed"` + current + `>All<`, `href="/projects/demo?state=closed">demo<`,
+			`href="/">Open (1)<`, `href="/?state=closed"` + current + `>Closed (0)<`, "No closed tickets.",
+		},
+		"/projects/other": {
+			`href="/">All<`, `href="/projects/demo">demo<`, `href="/projects/other"` + current + `>other<`,
+			`href="/projects/other"` + current + `>Open (0)<`, `href="/projects/other?state=closed">Closed (0)<`, "No open tickets.",
+		},
+		"/projects/demo?state=closed": {
+			`href="/projects/demo?state=closed"` + current + `>demo<`, `href="/projects/demo">Open (1)<`,
+		},
+	} {
+		body := f.page(target)
+		wantContains(t, body, want...)
+		if n := strings.Count(body, current); n != 2 {
+			t.Errorf("GET %s marks %d links as current, want a pill and a tab", target, n)
+		}
+	}
+}
+
+func TestTicketListWithoutProjects(t *testing.T) {
+	t.Parallel()
+	getenv := func(string) string { return "" }
+	st := store.New(filepath.Join(t.TempDir(), "state"), getenv)
+	f := &fixture{t: t, st: st, getenv: getenv, handler: web.Handler(st, getenv, web.Options{})}
+	wantContains(t, f.page("/"), "No projects yet.", "<code>gm init</code>")
+	if rec := f.get("/projects/demo"); rec.Code != http.StatusNotFound {
+		t.Errorf("GET /projects/demo = %d, want 404", rec.Code)
+	}
+}
+
+// TestLineage follows a revised run through the ticket list and the ticket and
+// run pages.
+func TestLineage(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	stopDaemon := f.startDaemon(writeFeature)
+	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
+	stopDaemon()
+	const childPath = "/projects/demo/runs/ticket-001-run-002"
+	if loc := f.post(firstRunPath+"/revise", url.Values{"sha": {head}, "comment": {"Say goodbye."}}); loc != childPath {
+		t.Fatalf("revise redirects to %s", loc)
+	}
+
+	parentLink := `href="` + firstRunPath + `">← 001 (revise)</a>`
+	childLink := `href="` + childPath + `">→ 002</a>`
+	list := f.page("/")
+	wantContains(t, list, "In progress", "demo/001 · 2 runs", `href="`+childPath+`"`, "← 001 (revise)")
+	wantMissing(t, list, "superseded", `href="`+firstRunPath+`"`)
+
+	ticket := f.page(firstTicketPath)
+	wantContains(t, ticket, parentLink, childLink, "superseded")
+	wantMissing(t, ticket, "cancelled")
+	if strings.Index(ticket, `href="`+childPath+`"`) > strings.Index(ticket, `href="`+firstRunPath+`"`) {
+		t.Error("the runs are not listed newest first")
+	}
+
+	wantContains(t, f.page(childPath), parentLink, "demo/001-002")
+	parent := f.page(firstRunPath)
+	wantContains(t, parent, childLink, "demo/001-001", `<span class="sb-badge ">superseded</span>`)
+	wantMissing(t, parent, "Go to actions", "<form")
+
+	if loc := f.post(childPath+"/stop", nil); loc != childPath {
+		t.Fatalf("stop redirects to %s", loc)
+	}
+	closed := f.page("/projects/demo?state=closed")
+	wantContains(t, closed, `href="`+childPath+`"`, "cancelled")
+	wantMissing(t, closed, `href="`+firstRunPath+`"`, "superseded")
+}
+
+func TestTicketsWithoutRunsAndDeletedTickets(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	cliData[app.Ticket](f, "ticket", "new", "demo", "--title", "Later", "--body", "**Not** <b>rendered</b>", "--actor", "alice")
+	const (
+		path    = "/projects/demo/tickets/ticket-002"
+		command = "gm run new demo/ticket-002"
+	)
+	wantContains(t, f.page("/"), "Not started", `href="`+path+`"`, "demo/002 · 0 runs")
+	wantContains(t, f.page(path), "Not started", command, "**Not** &lt;b&gt;rendered&lt;/b&gt;")
+
+	cliData[app.TicketDeleteResult](f, "ticket", "delete", "demo/ticket-002")
+	for _, target := range []string{"/", "/?state=closed", "/projects/demo", "/projects/demo?state=closed"} {
+		wantMissing(t, f.page(target), path)
+	}
+	body := f.page(path)
+	wantContains(t, body, "Later", `<span class="sb-badge">deleted</span>`)
+	wantMissing(t, body, command)
+}
+
+func TestDamagedTicketsStayListed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	corrupt := f.newRun("Corrupt log")
+	invalid := f.newRun("Invalid file")
+	if err := os.WriteFile(f.st.EventsPath("demo", corrupt), []byte("not json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.st.TicketPath("demo", "ticket-003"), []byte("not a ticket"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := f.page("/")
+	wantContains(t, body, "Open (3)", "Add &lt;feature&gt;", "Corrupt log", "unreadable", "gm-notice--error", "invalid ticket ",
+		`<span class="gm-ticket__title">ticket-003</span>`, `href="`+pathOf(corrupt)+`"`, `href="`+pathOf(invalid)+`"`)
+
+	ticket := f.page("/projects/demo/tickets/ticket-002")
+	wantContains(t, ticket, "gm-notice--error", "unreadable", `href="`+pathOf(corrupt)+`"`)
+	wantMissing(t, ticket, "gm run new", "0001-01-01")
+}
+
+func TestRunPageOrder(t *testing.T) {
+	t.Parallel()
+	f := workflowFixture(t, `---
+schema_version: 2
+name: default
+steps:
+  - {name: implement, change: {runner: codex}}
+  - {name: test, check: [{run: ["false"]}]}
+---
+
+## implement
+Implement it.
+`)
+	wantContains(t, f.page(firstRunPath), ">Stop</button>")
+	f.startDaemon(writeFeature)
+	f.waitFor(firstRun, runstate.Rejected)
+	gittest.WriteFile(t, f.st.ArtifactsDir("demo", firstRun), "notes.txt", "notes")
+
+	body := f.page(firstRunPath)
+	at := 0
+	for _, part := range []string{
+		`aria-label="Breadcrumb"`, `<a class="gm-tap" href="/">All</a>`, `href="/projects/demo">demo</a>`, `href="` + firstTicketPath + `">001</a>`,
+		`<h1 class="sb-headline-md">Add &lt;feature&gt;</h1>`, "demo/001-001", ">rejected</span>",
+		`href="#actions">Go to actions</a>`, "1 evaluator · 1 finding", ">Run</h2>", ">Review</h2>", ">Checks</h2>",
+		">Decision trace</h2>", ">Diff</h2>", ">Artifacts</h2>", `<details class="sb-card gm-frozen">`, "The ticket body.",
+		`id="actions"`, `action="` + firstRunPath + `/revise"`, `action="` + firstRunPath + `/stop"`, ">Stop</button>",
+	} {
+		i := strings.Index(body[at:], part)
+		if i < 0 {
+			t.Fatalf("%q is missing or out of order in\n%s", part, body)
+		}
+		at += i + len(part)
+	}
+	if n := strings.Count(body, "<form"); n != 2 {
+		t.Errorf("%d forms, want revise and stop", n)
+	}
+}

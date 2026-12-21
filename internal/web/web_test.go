@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -175,6 +176,10 @@ func (f *fixture) get(target string) *httptest.ResponseRecorder {
 	return f.do(httptest.NewRequest(http.MethodGet, target, nil))
 }
 
+// activeAttribute matches a tag with an event handler, an inline style, or a
+// meta refresh.
+var activeAttribute = regexp.MustCompile(`<[^>]*\s(on[a-z]+|style|http-equiv)\s*=[^>]*>`)
+
 // page fetches an HTML page and checks what holds for all of them.
 func (f *fixture) page(target string) string {
 	f.t.Helper()
@@ -194,6 +199,9 @@ func (f *fixture) page(target string) string {
 		if strings.Contains(lower, banned) {
 			f.t.Errorf("GET %s contains %q", target, banned)
 		}
+	}
+	if attr := activeAttribute.FindString(lower); attr != "" {
+		f.t.Errorf("GET %s contains the tag %q", target, attr)
 	}
 	return body
 }
@@ -232,9 +240,9 @@ func TestPhoneLoop(t *testing.T) {
 	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
 
 	body := f.page("/")
-	wantContains(t, body, "Ready to merge", `href="`+firstRunPath+`"`)
+	wantContains(t, body, "Needs you", `href="`+firstRunPath+`"`)
 	if strings.Contains(body, "on disk") {
-		t.Error("dashboard mentions failed worktrees although there are none")
+		t.Error("the ticket list mentions failed worktrees although there are none")
 	}
 
 	body = f.page(firstRunPath)
@@ -352,7 +360,7 @@ func TestFailedRunShowsWorktreeCleanup(t *testing.T) {
 	if !strings.Contains(body, "/resume") {
 		t.Error("missing resume action")
 	}
-	wantContains(t, f.page("/"), "Recently finished", "1 failed worktree on disk")
+	wantContains(t, f.page("/"), "Needs you", "errored", "1 failed worktree on disk")
 	stop()
 	if loc := f.post(firstRunPath+"/resume", url.Values{}); loc != firstRunPath {
 		t.Fatal(loc)
@@ -376,7 +384,8 @@ func TestQueuedRunOffersOnlyStop(t *testing.T) {
 	if e := events[len(events)-1]; e.Event != runstate.RunStopped || e.Actor != "web" {
 		t.Fatalf("run_stopped = %+v", e)
 	}
-	wantContains(t, f.page("/"), "Recently finished", "stopped")
+	wantContains(t, f.page("/"), "No open tickets.", "Closed (1)")
+	wantContains(t, f.page("/?state=closed"), `href="`+firstRunPath+`"`, "cancelled")
 }
 
 func TestInvalidTicketFilePage(t *testing.T) {
@@ -425,7 +434,7 @@ func TestStylesheet(t *testing.T) {
 	if !strings.HasPrefix(css, string(vendored)) {
 		t.Error("the stylesheet does not start with the unchanged s-bahn.css")
 	}
-	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add")
+	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add", ".gm-pill", ".gm-tab", ".gm-nested", ".gm-lineage")
 	if strings.Contains(css, "http://") || strings.Contains(css, "https://") {
 		t.Error("the stylesheet contains an external URL")
 	}
@@ -503,13 +512,34 @@ func TestRouting(t *testing.T) {
 		{"/projects/demo/runs/ticket-001-run-009/diff.patch", http.StatusNotFound},
 		{"/projects/other/runs/" + firstRun, http.StatusNotFound},
 		{"/projects/demo/tickets/ticket-009", http.StatusNotFound},
-		{"/projects/demo", http.StatusNotFound},
+		{"/", http.StatusOK},
+		{"/?state=open", http.StatusOK},
+		{"/?state=closed", http.StatusOK},
+		{"/?state=", http.StatusBadRequest},
+		{"/?state=Open", http.StatusBadRequest},
+		{"/projects/demo", http.StatusOK},
+		{"/projects/demo?state=closed", http.StatusOK},
+		{"/projects/demo?state=all", http.StatusBadRequest},
+		{"/projects/Demo", http.StatusBadRequest},
+		{"/projects/other", http.StatusNotFound},
+		{"/projects/demo/tickets", http.StatusNotFound},
+		{"/projects/demo/tickets/001", http.StatusBadRequest},
+		{"/projects/demo/runs/001-001", http.StatusBadRequest},
 		{"/manifest.json", http.StatusNotFound},
 		{"/static/s-bahn.css", http.StatusNotFound},
 		{firstRunPath + "/approve", http.StatusMethodNotAllowed},
 	} {
 		if rec := f.get(c.target); rec.Code != c.want {
 			t.Errorf("GET %s = %d, want %d", c.target, rec.Code, c.want)
+		}
+	}
+	for _, target := range []string{
+		"/", "/projects/demo", "/projects/demo/tickets", "/projects/demo/tickets/ticket-001",
+		"/projects/demo/tickets/ticket-001/runs", "/projects/demo/runs", firstRunPath,
+	} {
+		rec := f.do(postRequest(target, url.Values{"title": {"New"}}))
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s = %d, want no route that creates tickets or runs", target, rec.Code)
 		}
 	}
 	for _, action := range []string{"approve", "revise", "update", "stop"} {
