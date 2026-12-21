@@ -64,19 +64,25 @@ func TestRunNewAndStopCLI(t *testing.T) {
 	if r := h.run("run", "new", "demo/ticket-001", "--actor", "a", "--json"); r.code != 2 || r.errorCode(t) != "ticket_busy" {
 		t.Fatalf("exit %d %s", r.code, r.stdout)
 	}
+	if r := h.run("run", "new", "demo/001", "--actor", "a"); r.stderr != "gm: ticket_busy: demo/001 has an active run demo/001-001 (queued)\n" {
+		t.Fatalf("exit %d %q", r.code, r.stderr)
+	}
 	if r := h.run("ticket", "delete", "demo/ticket-001", "--json"); r.code != 2 || r.errorCode(t) != "ticket_has_active_run" {
 		t.Fatalf("exit %d %s", r.code, r.stdout)
 	}
 
 	stop := []string{"run", "stop", "demo/ticket-001-run-001", "--actor", "a"}
-	if r := h.run(stop...); r.code != 0 || r.stdout != "stopped demo/ticket-001-run-001\n" {
+	if r := h.run(stop...); r.code != 0 || r.stdout != "stopped demo/001-001\n" {
 		t.Fatalf("exit %d %q %s", r.code, r.stdout, r.stderr)
 	}
 	d = h.run(append(stop, "--json")...).data(t)
 	if len(d) != 3 || d["run_id"] != "ticket-001-run-001" || d["state"] != "cancelled" || d["idempotent"] != true {
 		t.Fatalf("run stop = %v", d)
 	}
-	if r := h.run("run", "new", "demo/ticket-001", "--actor", "a"); r.stdout != "queued demo/ticket-001-run-002\n" {
+	if r := h.run("run", "stop", "demo/001-001", "--actor", "a"); r.stdout != "stopped demo/001-001 (already stopped)\n" {
+		t.Fatalf("exit %d %q %s", r.code, r.stdout, r.stderr)
+	}
+	if r := h.run("run", "new", "demo/001", "--actor", "a"); r.stdout != "queued demo/001-002\n" {
 		t.Fatalf("stdout = %q %s", r.stdout, r.stderr)
 	}
 	if r := h.run("run", "stop", "ticket-001-run-001", "--actor", "a", "--json"); r.code != 1 || r.errorCode(t) != "usage_error" {

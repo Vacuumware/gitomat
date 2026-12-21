@@ -2,12 +2,16 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vacuumware/gitomat/internal/gittest"
+	"github.com/vacuumware/gitomat/internal/runstate"
 	"github.com/vacuumware/gitomat/internal/store"
 )
 
@@ -93,7 +97,7 @@ func TestTicketNewFailures(t *testing.T) {
 		}
 		wantCode(t, err, c.code)
 	}
-	if tickets, _ := st.ListTickets("demo"); len(tickets) != 0 {
+	if tickets, _ := st.ListTicketIDs("demo"); len(tickets) != 0 {
 		t.Fatalf("failed requests wrote tickets: %+v", tickets)
 	}
 }
@@ -136,19 +140,19 @@ func TestTicketListShowDelete(t *testing.T) {
 		t.Fatalf("repeat delete = %+v, %v", res, err)
 	}
 
-	list, err := TicketList(st, "demo")
+	list, err := TicketList(ctx, st, getenv, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(list.Tickets) != 2 || list.Tickets[0].TicketID != "ticket-001" || list.Tickets[1].TicketID != "ticket-003" {
 		t.Fatalf("list = %+v", list)
 	}
-	all, err := TicketList(st, "")
+	all, err := TicketList(ctx, st, getenv, "")
 	if err != nil || len(all.Tickets) != 2 {
 		t.Fatalf("list all = %+v, %v", all, err)
 	}
 
-	shown, err := TicketShow(st, "demo/ticket-002")
+	shown, err := TicketShow(ctx, st, getenv, "demo/ticket-002")
 	if err != nil || !shown.Deleted || shown.Title != "two" {
 		t.Fatalf("show = %+v, %v", shown, err)
 	}
@@ -176,13 +180,13 @@ func TestTicketDeleteKeepsBodyAndFields(t *testing.T) {
 	if _, err := TicketDelete(context.Background(), st, getenv, "demo/ticket-001"); err != nil {
 		t.Fatal(err)
 	}
-	after, err := TicketShow(st, "demo/ticket-001")
+	after, err := TicketShow(context.Background(), st, getenv, "demo/ticket-001")
 	if err != nil {
 		t.Fatal(err)
 	}
 	orig.Deleted = true
-	if after != orig {
-		t.Fatalf("after delete:\n got %+v\nwant %+v", after, orig)
+	if after.Ticket != orig {
+		t.Fatalf("after delete:\n got %+v\nwant %+v", after.Ticket, orig)
 	}
 	data, err := os.ReadFile(st.TicketPath("demo", "ticket-001"))
 	if err != nil || !strings.Contains(string(data), "\ndeleted: true\n---\n\nline 1\n\nline 2\n") {
@@ -196,6 +200,10 @@ func TestTicketRefErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	for ref, code := range map[string]string{
+		"001":                         CodeUsage,
+		"demo/01":                     CodeUsage,
+		"demo/001-001":                CodeUsage,
+		"demo/002":                    CodeNotFound,
 		"ticket-001":                  CodeUsage,
 		"demo/ticket-1":               CodeUsage,
 		"demo/ticket-001-run-001":     CodeUsage,
@@ -206,30 +214,183 @@ func TestTicketRefErrors(t *testing.T) {
 		"demo/ticket-001/../x":        CodeUsage,
 		"../../etc/passwd/ticket-001": CodeUsage,
 	} {
-		_, err := TicketShow(st, ref)
+		_, err := TicketShow(context.Background(), st, getenv, ref)
 		wantCode(t, err, code)
 		_, err = TicketDelete(context.Background(), st, getenv, ref)
 		wantCode(t, err, code)
 	}
-	_, err := TicketList(st, "nope")
+	_, err := TicketList(context.Background(), st, getenv, "nope")
 	wantCode(t, err, CodeNotFound)
-	_, err = TicketList(st, "Bad!")
+	_, err = TicketList(context.Background(), st, getenv, "Bad!")
 	wantCode(t, err, CodeUsage)
 }
 
 func TestTicketListEmpty(t *testing.T) {
-	st, _ := newStore(t)
-	res, err := TicketList(st, "")
-	if err != nil || res.Tickets == nil || len(res.Tickets) != 0 {
-		t.Fatalf("list = %+v, %v", res, err)
+	st, getenv := newStore(t)
+	res, err := TicketList(context.Background(), st, getenv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := json.Marshal(res); string(data) != `{"projects":[],"tickets":[]}` {
+		t.Fatalf("list = %s", data)
 	}
 }
 
-func TestTicketListCorruptFile(t *testing.T) {
-	st, _, _ := newProject(t)
-	if err := os.WriteFile(st.TicketPath("demo", "ticket-001"), []byte("not a ticket"), 0o644); err != nil {
+func (f *runFixture) ticketList() TicketListResult {
+	f.t.Helper()
+	res, err := TicketList(context.Background(), f.st, f.getenv, "demo")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return res
+}
+
+func (f *runFixture) ticketShow(ticketID string) TicketDetail {
+	f.t.Helper()
+	d, err := TicketShow(context.Background(), f.st, f.getenv, "demo/"+ticketID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return d
+}
+
+func TestTicketDetailFollowsItsRuns(t *testing.T) {
+	t.Parallel()
+	f, head := waitingFixture(t)
+	check := func(phase string, runs, openRuns []string) TicketDetail {
+		t.Helper()
+		d := f.ticketShow("ticket-001")
+		if d.Phase != phase || !slices.Equal(runIDsOf(d.Runs), runs) || !slices.Equal(d.OpenRuns, openRuns) || d.OpenRuns == nil || len(d.Problems) != 0 {
+			t.Fatalf("detail = %+v, want %s with runs %v, open %v", d, phase, runs, openRuns)
+		}
+		if last := lastOf(f.load(runs[0])).TS; d.UpdatedAt.Before(last) {
+			t.Fatalf("updated_at = %s, last event at %s", d.UpdatedAt, last)
+		}
+		if listed := f.ticketList().Tickets[0]; !reflect.DeepEqual(listed, d) {
+			t.Fatalf("list and show differ:\n%+v\n%+v", listed, d)
+		}
+		return d
+	}
+	check(runstate.NeedsYou, []string{testRun}, []string{testRun})
+
+	res, err := f.revise(testRun, head, "Say more.")
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err := TicketList(st, "demo")
-	wantCode(t, err, CodeValidation)
+	child := res.RunID
+	d := check(runstate.InProgress, []string{child, testRun}, []string{child})
+	if r := d.Runs[0]; r.ParentRunID != testRun || r.ParentKind != "revise" || r.Lineage() != "← 001 (revise)" {
+		t.Fatalf("child = %+v", r)
+	}
+	if r := d.Runs[1]; r.State != runstate.Cancelled || r.Label() != "superseded" || r.Replacement() != "→ 002" {
+		t.Fatalf("parent = %+v", r)
+	}
+
+	if _, err := f.stop(child); err != nil {
+		t.Fatal(err)
+	}
+	if d := check(runstate.Closed, []string{child, testRun}, []string{}); d.Runs[0].Label() != "cancelled" {
+		t.Fatalf("stopped run = %+v", d.Runs[0])
+	}
+	again := f.runNew("ticket-001")
+	check(runstate.InProgress, []string{again, child, testRun}, []string{again})
+
+	fresh := f.ticketShow(f.newTicket("Fresh"))
+	if fresh.Phase != runstate.NotStarted || fresh.Runs == nil || !fresh.UpdatedAt.Equal(fresh.CreatedAt) {
+		t.Fatalf("fresh ticket = %+v", fresh)
+	}
+	list := f.ticketList()
+	want := []TicketProject{{Project: "demo", Branch: "main", BranchSHA: f.git("rev-parse", "main")}}
+	if !reflect.DeepEqual(list.Projects, want) {
+		t.Fatalf("projects = %+v", list.Projects)
+	}
+}
+
+func TestDamagedTicketFilesAreProblems(t *testing.T) {
+	t.Parallel()
+	f, _ := waitingFixture(t)
+	corrupt := f.newTicket("Corrupt log")
+	corruptRun := f.runNew(corrupt)
+	invalid := f.newTicket("Invalid file")
+	missing := f.newTicket("Missing file")
+	missingRun := f.runNew(missing)
+	gone := f.newTicket("Gone")
+	healthy := f.newTicket("Healthy")
+
+	if err := os.WriteFile(f.st.EventsPath("demo", corruptRun), []byte("not json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.st.TicketPath("demo", invalid), []byte("not a ticket"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{missing, gone} {
+		if err := os.Remove(f.st.TicketPath("demo", id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Without a run_queued event, a run directory does not make a ticket exist.
+	if err := f.st.CreateRunDir("demo", gone+"-run-001"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := TicketShow(context.Background(), f.st, f.getenv, "demo/"+gone)
+	wantCode(t, err, CodeNotFound)
+
+	list := f.ticketList()
+	want := []struct {
+		id, title, phase string
+		runs, openRuns   []string
+		problem          string
+	}{
+		{"ticket-001", "Add feature", runstate.NeedsYou, []string{testRun}, []string{testRun}, ""},
+		{corrupt, "Corrupt log", runstate.NeedsYou, nil, []string{corruptRun}, corruptRun},
+		{invalid, invalid, runstate.NotStarted, nil, nil, invalid + ".md"},
+		{missing, missing, runstate.InProgress, []string{missingRun}, []string{missingRun}, "demo/004: ticket not found"},
+		{healthy, "Healthy", runstate.NotStarted, nil, nil, ""},
+	}
+	if len(list.Tickets) != len(want) || len(list.Projects[0].Problems) != 0 {
+		t.Fatalf("list = %+v", list)
+	}
+	for i, w := range want {
+		d := list.Tickets[i]
+		if d.Project != "demo" || d.TicketID != w.id || d.Title != w.title || d.Phase != w.phase ||
+			!slices.Equal(runIDsOf(d.Runs), w.runs) || !slices.Equal(d.OpenRuns, w.openRuns) {
+			t.Errorf("%s = %+v", w.id, d)
+		}
+		if w.problem == "" && len(d.Problems) != 0 || w.problem != "" && (len(d.Problems) != 1 || !strings.Contains(d.Problems[0], w.problem)) {
+			t.Errorf("%s: problems = %q", w.id, d.Problems)
+		}
+		if shown := f.ticketShow(w.id); !reflect.DeepEqual(shown, d) {
+			t.Errorf("list and show differ:\n%+v\n%+v", d, shown)
+		}
+	}
+	if d := list.Tickets[2]; d.Workflow != "" || d.CreatedBy != "" || d.Body != "" || !d.CreatedAt.IsZero() {
+		t.Errorf("invalid ticket = %+v", d)
+	}
+	if d := list.Tickets[1]; !d.UpdatedAt.Equal(d.CreatedAt) {
+		t.Errorf("updated_at of a ticket without readable runs = %s", d.UpdatedAt)
+	}
+}
+
+func TestTicketsWithUnreadableBranch(t *testing.T) {
+	t.Parallel()
+	f, _ := waitingFixture(t)
+	f.commitOnMain("x.txt", "x\n")
+	if d := f.ticketShow("ticket-001"); !d.Runs[0].Stale {
+		t.Fatalf("run = %+v, want it stale", d.Runs[0])
+	}
+	f.setConfig(func(c *store.Config) {
+		p := c.Projects["demo"]
+		p.Branch = "gone"
+		c.Projects["demo"] = p
+	})
+	list := f.ticketList()
+	if p := list.Projects[0]; p.BranchSHA != "" || len(p.Problems) != 1 || !strings.Contains(p.Problems[0], "gone") {
+		t.Fatalf("project = %+v", p)
+	}
+	if len(list.Tickets) != 1 || len(list.Tickets[0].Runs) != 1 || list.Tickets[0].Runs[0].Stale {
+		t.Fatalf("tickets = %+v", list.Tickets)
+	}
+	if d := f.ticketShow("ticket-001"); len(d.Problems) != 1 || !strings.Contains(d.Problems[0], "gone") || d.Runs[0].Stale {
+		t.Fatalf("detail = %+v", d)
+	}
 }

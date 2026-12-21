@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/vacuumware/gitomat/internal/app"
+	"github.com/vacuumware/gitomat/internal/ids"
 	"github.com/vacuumware/gitomat/internal/store"
 )
 
@@ -81,7 +82,7 @@ func runTicketNew(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	return output{data: t, text: fmt.Sprintf("created %s/%s\n", t.Project, t.TicketID)}, nil
+	return output{data: t, text: "created " + t.Handle() + "\n"}, nil
 }
 
 func runTicketList(inv *invocation) (output, error) {
@@ -93,25 +94,38 @@ func runTicketList(inv *invocation) (output, error) {
 	if len(inv.args.positional) == 1 {
 		project = inv.args.positional[0]
 	}
-	res, err := app.TicketList(st, project)
+	res, err := app.TicketList(inv.ctx, st, inv.getenv, project)
 	if err != nil {
 		return output{}, err
 	}
-	return output{data: res, text: ticketTable(res.Tickets)}, nil
+	return output{data: res, text: ticketListText(res)}, nil
 }
 
-func ticketTable(tickets []app.Ticket) string {
-	if len(tickets) == 0 {
-		return "(no tickets)\n"
-	}
+func ticketListText(res app.TicketListResult) string {
 	var b strings.Builder
-	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "TICKET\tWORKFLOW\tCREATED_BY\tTITLE")
-	for _, t := range tickets {
-		fmt.Fprintf(w, "%s/%s\t%s\t%s\t%s\n", t.Project, t.TicketID, t.Workflow, t.CreatedBy, t.Title)
+	if len(res.Tickets) == 0 {
+		b.WriteString("(no tickets)\n")
+	} else {
+		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "TICKET\tPHASE\tWORKFLOW\tCREATED_BY\tTITLE")
+		for _, t := range res.Tickets {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", t.Handle(), t.Phase, orNone(t.Workflow), orNone(t.CreatedBy), t.Title)
+		}
+		w.Flush()
 	}
-	w.Flush()
+	for _, p := range res.Projects {
+		writeProblems(&b, p.Problems)
+	}
+	for _, t := range res.Tickets {
+		writeProblems(&b, t.Problems)
+	}
 	return b.String()
+}
+
+func writeProblems(b *strings.Builder, problems []string) {
+	for _, problem := range problems {
+		fmt.Fprintf(b, "problem     %s\n", oneLine(problem))
+	}
 }
 
 func runTicketShow(inv *invocation) (output, error) {
@@ -119,24 +133,36 @@ func runTicketShow(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	t, err := app.TicketShow(st, inv.args.positional[0])
+	t, err := app.TicketShow(inv.ctx, st, inv.getenv, inv.args.positional[0])
 	if err != nil {
 		return output{}, err
 	}
 	return output{data: t, text: ticketText(t)}, nil
 }
 
-func ticketText(t app.Ticket) string {
+func ticketText(t app.TicketDetail) string {
 	var b strings.Builder
-	marker := ""
+	marker, createdAt := "", ""
 	if t.Deleted {
 		marker = " [deleted]"
 	}
-	fmt.Fprintf(&b, "ticket      %s/%s%s\n", t.Project, t.TicketID, marker)
+	if !t.CreatedAt.IsZero() {
+		createdAt = t.CreatedAt.Format(time.RFC3339)
+	}
+	fmt.Fprintf(&b, "ticket      %s%s\n", t.Handle(), marker)
 	fmt.Fprintf(&b, "title       %s\n", t.Title)
-	fmt.Fprintf(&b, "workflow    %s\n", t.Workflow)
-	fmt.Fprintf(&b, "created_at  %s\n", t.CreatedAt.Format(time.RFC3339))
-	fmt.Fprintf(&b, "created_by  %s\n", t.CreatedBy)
+	fmt.Fprintf(&b, "phase       %s\n", t.Phase)
+	fmt.Fprintf(&b, "workflow    %s\n", orNone(t.Workflow))
+	fmt.Fprintf(&b, "created_at  %s\n", orNone(createdAt))
+	fmt.Fprintf(&b, "created_by  %s\n", orNone(t.CreatedBy))
+	writeProblems(&b, t.Problems)
+	b.WriteString("\n")
+	if len(t.Runs) == 0 {
+		b.WriteString("(no runs)\n")
+	} else {
+		// The ticket is named above, so the run number is enough.
+		b.WriteString(runTable(t.Runs, func(r app.RunSummary) string { return ids.RunNumber(r.RunID) }))
+	}
 	if t.Body != "" {
 		b.WriteString("\n" + t.Body)
 		if !strings.HasSuffix(t.Body, "\n") {
@@ -155,9 +181,9 @@ func runTicketDelete(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	text := fmt.Sprintf("deleted %s/%s\n", res.Project, res.TicketID)
+	text := "deleted " + handle(res.Project, res.TicketID)
 	if res.Idempotent {
-		text = fmt.Sprintf("deleted %s/%s (already deleted)\n", res.Project, res.TicketID)
+		text += " (already deleted)"
 	}
-	return output{data: res, text: text}, nil
+	return output{data: res, text: text + "\n"}, nil
 }

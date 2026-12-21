@@ -171,6 +171,9 @@ func TestRunStatusDiffAndLog(t *testing.T) {
 		len(d.Verdicts) != 4 || !d.Verdicts[1].Stale || d.Verdicts[3].Stale || len(d.Decisions) != 4 {
 		t.Fatal(d)
 	}
+	if d.Verdicts[0].Runner != "" || d.Verdicts[1].Runner != "claude" {
+		t.Fatalf("runners = %q, %q", d.Verdicts[0].Runner, d.Verdicts[1].Runner)
+	}
 	diff, err := RunDiff(context.Background(), f.st, f.getenv, "demo/"+testRun)
 	if err != nil || len(diff.Files) != 2 || diff.Files[0].Path != "a.txt" || !strings.Contains(diff.Files[1].Patch, "+++ b/b.txt") {
 		t.Fatalf("diff = %+v, %v", diff, err)
@@ -178,6 +181,24 @@ func TestRunStatusDiffAndLog(t *testing.T) {
 	log, err := RunLog(f.st, "demo/"+testRun)
 	if err != nil || len(log.Events) != len(r.events) || log.Events[0].Event != runstate.RunQueued {
 		t.Fatalf("log = %+v, %v", log, err)
+	}
+}
+
+func TestRunLabelAndLineage(t *testing.T) {
+	for _, c := range []struct {
+		run                         RunSummary
+		label, lineage, replacement string
+	}{
+		{RunSummary{State: runstate.Accepted}, "accepted", "", ""},
+		{RunSummary{State: runstate.Cancelled, Reason: runstate.Stopped}, "cancelled", "", ""},
+		{RunSummary{State: runstate.Cancelled, Reason: runstate.Superseded, SupersededBy: "ticket-001-run-003"}, "superseded", "", "→ 003"},
+		{RunSummary{State: runstate.Queued, ParentRunID: "ticket-001-run-002", ParentKind: "revise"}, "queued", "← 002 (revise)", ""},
+		{RunSummary{State: runstate.Merged, ParentRunID: "ticket-001-run-1000", ParentKind: "update"}, "merged", "← 1000 (update)", ""},
+		{RunSummary{State: runstate.Failed, ParentRunID: "ticket-001-run-002"}, "failed", "← 002", ""},
+	} {
+		if r := c.run; r.Label() != c.label || r.Lineage() != c.lineage || r.Replacement() != c.replacement {
+			t.Errorf("%+v: %q, %q, %q", r, r.Label(), r.Lineage(), r.Replacement())
+		}
 	}
 }
 

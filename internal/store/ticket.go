@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -157,7 +157,7 @@ func (s *Store) ReadTicket(project, id string) (Ticket, error) {
 	path := s.TicketPath(project, id)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return Ticket{}, fmt.Errorf("%s/%s: %w", project, id, ErrTicketNotFound)
+		return Ticket{}, fmt.Errorf("%s: %w", ids.Ref{Project: project, ID: id}.Handle(), ErrTicketNotFound)
 	}
 	if err != nil {
 		return Ticket{}, err
@@ -165,31 +165,10 @@ func (s *Store) ReadTicket(project, id string) (Ticket, error) {
 	return DecodeTicket(path, data)
 }
 
-// ListTickets returns every ticket of a project, including deleted ones, in
-// ascending numeric order. A project without a tickets/ directory has none.
-func (s *Store) ListTickets(project string) ([]Ticket, error) {
-	nums, err := s.ticketNumbers(project)
-	if err != nil {
-		return nil, err
-	}
-	tickets := make([]Ticket, 0, len(nums))
-	for _, n := range nums {
-		t, err := s.ReadTicket(project, n.id)
-		if err != nil {
-			return nil, err
-		}
-		tickets = append(tickets, t)
-	}
-	return tickets, nil
-}
-
-type ticketNumber struct {
-	id string
-	n  uint64
-}
-
-// ticketNumbers lists the ticket files in tickets/ sorted by number.
-func (s *Store) ticketNumbers(project string) ([]ticketNumber, error) {
+// ListTicketIDs returns the ID of every ticket file of a project, including
+// deleted and invalid ones, in ascending numeric order. A project without a
+// tickets/ directory has none.
+func (s *Store) ListTicketIDs(project string) ([]string, error) {
 	entries, err := os.ReadDir(s.TicketsDir(project))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -197,20 +176,15 @@ func (s *Store) ticketNumbers(project string) ([]ticketNumber, error) {
 	if err != nil {
 		return nil, err
 	}
-	var nums []ticketNumber
+	var ticketIDs []string
 	for _, e := range entries {
 		id, ok := strings.CutSuffix(e.Name(), ".md")
-		if !ok || !ids.ValidTicket(id) || !e.Type().IsRegular() {
-			continue
+		if ok && ids.ValidTicket(id) && e.Type().IsRegular() {
+			ticketIDs = append(ticketIDs, id)
 		}
-		n, err := strconv.ParseUint(strings.TrimPrefix(id, "ticket-"), 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("ticket number out of range: %s", e.Name())
-		}
-		nums = append(nums, ticketNumber{id: id, n: n})
 	}
-	sort.Slice(nums, func(i, j int) bool { return nums[i].n < nums[j].n })
-	return nums, nil
+	slices.SortFunc(ticketIDs, ids.CompareTickets)
+	return ticketIDs, nil
 }
 
 // CreateTicket allocates the next ticket ID (max existing + 1) under
@@ -228,13 +202,18 @@ func (s *Store) CreateTicket(project string, t Ticket) (Ticket, error) {
 	}
 	defer l.Release()
 
-	nums, err := s.ticketNumbers(project)
+	existing, err := s.ListTicketIDs(project)
 	if err != nil {
 		return Ticket{}, err
 	}
 	next := uint64(1)
-	if len(nums) > 0 {
-		next = nums[len(nums)-1].n + 1
+	if len(existing) > 0 {
+		last := existing[len(existing)-1]
+		n, err := strconv.ParseUint(strings.TrimPrefix(last, "ticket-"), 10, 64)
+		if err != nil {
+			return Ticket{}, fmt.Errorf("ticket number out of range: %s.md", last)
+		}
+		next = n + 1
 	}
 	t.ID = fmt.Sprintf("ticket-%03d", next)
 	data, err := EncodeTicket(t)

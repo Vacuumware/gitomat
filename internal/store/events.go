@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/vacuumware/gitomat/internal/ids"
 	"github.com/vacuumware/gitomat/internal/runstate"
 	"github.com/vacuumware/gitomat/internal/workflow"
 )
@@ -157,7 +158,7 @@ func (s *Store) AppendEvent(project, runID string, e runstate.Event) (runstate.E
 		return e, runstate.State{}, err
 	}
 	if state.Final() {
-		return e, state, fmt.Errorf("%s/%s is %s: %w", project, runID, state.Status, ErrRunTerminal)
+		return e, state, fmt.Errorf("%s is %s: %w", ids.Ref{Project: project, ID: runID}.Handle(), state.Status, ErrRunTerminal)
 	}
 
 	e.Seq = len(events) + 1
@@ -166,7 +167,7 @@ func (s *Store) AppendEvent(project, runID string, e runstate.Event) (runstate.E
 	}
 	next := state
 	if err := next.ApplyWithWorkflow(e, wf); err != nil {
-		return e, state, fmt.Errorf("%s/%s: %v: %w", project, runID, err, ErrInvalidTransition)
+		return e, state, fmt.Errorf("%s: %v: %w", ids.Ref{Project: project, ID: runID}.Handle(), err, ErrInvalidTransition)
 	}
 	line, err := json.Marshal(e)
 	if err != nil {

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -121,7 +122,7 @@ func TestTicketNewPayloadAndPlainText(t *testing.T) {
 
 	// Interspersed flags before the positional argument, plain output.
 	r = h.run("ticket", "new", "--actor", "op", "--title", "Second", "--workflow", "feature", "demo")
-	if r.code != 0 || r.stdout != "created demo/ticket-002\n" {
+	if r.code != 0 || r.stdout != "created demo/002\n" {
 		t.Fatalf("plain: exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
 }
@@ -284,38 +285,70 @@ func TestTicketLifecyclePlain(t *testing.T) {
 	h.run("ticket", "new", "demo", "--title", "Second", "--workflow", "feature")
 
 	r = h.run("ticket", "list", "demo")
-	want := "TICKET           WORKFLOW  CREATED_BY  TITLE\n" +
-		"demo/ticket-001  default   op          First ticket\n" +
-		"demo/ticket-002  feature   op          Second\n"
+	want := "TICKET    PHASE        WORKFLOW  CREATED_BY  TITLE\n" +
+		"demo/001  not_started  default   op          First ticket\n" +
+		"demo/002  not_started  feature   op          Second\n"
 	if r.code != 0 || r.stdout != want {
 		t.Fatalf("list:\n%s\nwant:\n%s", r.stdout, want)
 	}
 
 	r = h.run("ticket", "show", "demo/ticket-001")
-	for _, line := range []string{"ticket      demo/ticket-001\n", "title       First ticket\n", "workflow    default\n", "created_by  op\n", "\nDetails here.\n"} {
+	for _, line := range []string{"ticket      demo/001\n", "title       First ticket\n", "phase       not_started\n", "workflow    default\n", "created_by  op\n", "\n(no runs)\n\nDetails here.\n"} {
 		if !strings.Contains(r.stdout, line) {
 			t.Errorf("show missing %q:\n%s", line, r.stdout)
 		}
+	}
+	if short := h.run("ticket", "show", "demo/001"); short != r {
+		t.Errorf("the handle shows\n%s\nwant\n%s", short.stdout, r.stdout)
 	}
 	if strings.Contains(r.stdout, "[deleted]") {
 		t.Fatalf("live ticket marked deleted:\n%s", r.stdout)
 	}
 
 	r = h.run("ticket", "delete", "demo/ticket-001")
-	if r.code != 0 || r.stdout != "deleted demo/ticket-001\n" {
+	if r.code != 0 || r.stdout != "deleted demo/001\n" {
 		t.Fatalf("delete: %q", r.stdout)
 	}
-	r = h.run("ticket", "delete", "demo/ticket-001")
-	if r.code != 0 || r.stdout != "deleted demo/ticket-001 (already deleted)\n" {
+	r = h.run("ticket", "delete", "demo/001")
+	if r.code != 0 || r.stdout != "deleted demo/001 (already deleted)\n" {
 		t.Fatalf("repeat delete: %q", r.stdout)
 	}
 	r = h.run("ticket", "show", "demo/ticket-001")
-	if !strings.HasPrefix(r.stdout, "ticket      demo/ticket-001 [deleted]\n") {
+	if !strings.HasPrefix(r.stdout, "ticket      demo/001 [deleted]\n") {
 		t.Fatalf("show deleted:\n%s", r.stdout)
 	}
 	r = h.run("ticket", "list")
-	if strings.Contains(r.stdout, "ticket-001") || !strings.Contains(r.stdout, "demo/ticket-002") {
+	if strings.Contains(r.stdout, "demo/001") || !strings.Contains(r.stdout, "demo/002") {
 		t.Fatalf("list after delete:\n%s", r.stdout)
+	}
+}
+
+func TestInvalidTicketFileCLI(t *testing.T) {
+	h := newTicketHarness(t)
+	h.env["GM_ACTOR"] = "op"
+	h.run("ticket", "new", "demo", "--title", "Broken")
+	h.run("ticket", "new", "demo", "--title", "Fine")
+	path := store.New(h.state, func(string) string { return "" }).TicketPath("demo", "ticket-001")
+	if err := os.WriteFile(path, []byte("not a ticket"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := h.run("ticket", "list")
+	want := "TICKET    PHASE        WORKFLOW  CREATED_BY  TITLE\n" +
+		"demo/001  not_started  -         -           ticket-001\n" +
+		"demo/002  not_started  default   op          Fine\n" +
+		"problem     invalid ticket " + path + ": "
+	if r.code != 0 || !strings.HasPrefix(r.stdout, want) {
+		t.Fatalf("list: exit %d\n%s\nwant:\n%s", r.code, r.stdout, want)
+	}
+	r = h.run("ticket", "show", "demo/001")
+	if r.code != 0 || !strings.Contains(r.stdout, "title       ticket-001\n") || !strings.Contains(r.stdout, "created_at  -\n") ||
+		!strings.Contains(r.stdout, "problem     invalid ticket "+path) {
+		t.Fatalf("show: exit %d\n%s", r.code, r.stdout)
+	}
+	d := h.run("ticket", "show", "demo/001", "--json").data(t)
+	if d["ticket_id"] != "ticket-001" || len(d["problems"].([]any)) != 1 {
+		t.Fatalf("show --json = %v", d)
 	}
 }
 
@@ -325,6 +358,10 @@ func TestTicketRefErrorsCLI(t *testing.T) {
 	cases := []struct {
 		ref, code string
 	}{
+		{"001", "usage_error"},
+		{"demo/01", "usage_error"},
+		{"demo/001-001", "usage_error"},
+		{"demo/999", "not_found"},
 		{"ticket-001", "usage_error"},
 		{"demo/ticket-1", "usage_error"},
 		{"demo/TICKET-001", "usage_error"},

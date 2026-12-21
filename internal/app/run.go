@@ -25,6 +25,11 @@ type run struct {
 
 func (r *run) queued() runstate.Event { return r.events[0] }
 func (r *run) ticketID() string       { return store.TicketOfRun(r.id) }
+func (r *run) handle() string         { return runHandle(r.project, r.id) }
+
+func runHandle(project, runID string) string {
+	return ids.Ref{Project: project, ID: runID}.Handle()
+}
 
 // loadRun replays a run's log. It returns nil for a run directory without a
 // run_queued event, which every reader ignores.
@@ -91,7 +96,7 @@ func activeRun(runs []*run) *run {
 func activeRunError(code string, ticket ids.Ref, active *run) error {
 	return &Error{
 		Code:    code,
-		Message: ticket.String() + " has an active run " + active.id + " (" + active.state.Status + ")",
+		Message: ticket.Handle() + " has an active run " + active.handle() + " (" + active.state.Status + ")",
 		Detail:  map[string]any{"run_id": active.id, "state": active.state.Status},
 	}
 }
@@ -155,7 +160,7 @@ func RunNew(ctx context.Context, st *store.Store, getenv func(string) string, re
 		return RunNewResult{}, ticketStoreError(err)
 	}
 	if ticket.Deleted {
-		return RunNewResult{}, Errorf(CodeTicketDeleted, "%s is deleted", ticketRef)
+		return RunNewResult{}, Errorf(CodeTicketDeleted, "%s is deleted", ticketRef.Handle())
 	}
 	if active := activeRun(runs); active != nil {
 		return RunNewResult{}, activeRunError(CodeTicketBusy, ticketRef, active)
@@ -288,7 +293,7 @@ func parseRunRef(st *store.Store, ref string) (ids.Ref, error) {
 }
 
 func runNotFound(ref ids.Ref) error {
-	return Errorf(CodeNotFound, "run %s not found", ref)
+	return Errorf(CodeNotFound, "run %s not found", ref.Handle())
 }
 
 // RunStopResult is the payload of `gm run stop`.
@@ -333,11 +338,11 @@ func RunStop(ctx context.Context, st *store.Store, getenv func(string) string, r
 	return res, nil
 }
 
-func describeState(s runstate.State) string {
-	if s.SupersededBy != "" {
-		return "superseded by " + s.SupersededBy
+func (r *run) describeState() string {
+	if child := r.state.SupersededBy; child != "" {
+		return "superseded by " + runHandle(r.project, child)
 	}
-	return s.Status
+	return r.state.Status
 }
 
 func (r *run) legacy() bool { return r.state.Legacy }

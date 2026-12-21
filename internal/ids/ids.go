@@ -1,8 +1,9 @@
-// Package ids validates Gitomat identifiers and parses qualified
-// <project>/<id> references (spec §2.2).
+// Package ids validates Gitomat identifiers, parses qualified <project>/<id>
+// references, and converts stored IDs to their short display handles.
 package ids
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"strings"
@@ -15,6 +16,9 @@ var (
 	runRe      = regexp.MustCompile(`^ticket-[0-9]{3,}-run-[0-9]{3,}$`)
 	stepRe     = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 	actorRe    = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+	shortTicketRe = regexp.MustCompile(`^[0-9]{3,}$`)
+	shortRunRe    = regexp.MustCompile(`^([0-9]{3,})-([0-9]{3,})$`)
 )
 
 func ValidProject(s string) bool  { return projectRe.MatchString(s) }
@@ -24,7 +28,8 @@ func ValidRun(s string) bool      { return runRe.MatchString(s) }
 func ValidStep(s string) bool     { return stepRe.MatchString(s) }
 func ValidActor(s string) bool    { return actorRe.MatchString(s) }
 
-// Ref is a qualified <project>/<id> reference to a ticket or run.
+// Ref is a qualified <project>/<id> reference to a ticket or run. ID is always
+// a stored ID, never its short form.
 type Ref struct {
 	Project string
 	ID      string
@@ -32,17 +37,58 @@ type Ref struct {
 
 func (r Ref) String() string { return r.Project + "/" + r.ID }
 
-// ParseTicketRef parses "<project>/ticket-NNN".
+// Handle returns the short display form: <project>/NNN for a ticket and
+// <project>/NNN-MMM for a run. Digits are kept exactly, so handles are as
+// unique as the IDs they stand for.
+func (r Ref) Handle() string {
+	return r.Project + "/" + strings.Replace(strings.TrimPrefix(r.ID, "ticket-"), "-run-", "-", 1)
+}
+
+// RunNumber returns the digits after "-run-", which name a run where its
+// ticket is already known.
+func RunNumber(runID string) string {
+	_, number, _ := strings.Cut(runID, "-run-")
+	return number
+}
+
+// CompareTickets orders ticket IDs by number, however large. IDs with the same
+// number, such as ticket-001 and ticket-0001, are ordered as text.
+func CompareTickets(a, b string) int {
+	x := strings.TrimLeft(strings.TrimPrefix(a, "ticket-"), "0")
+	y := strings.TrimLeft(strings.TrimPrefix(b, "ticket-"), "0")
+	return cmp.Or(cmp.Compare(len(x), len(y)), strings.Compare(x, y), strings.Compare(a, b))
+}
+
+// ParseTicketRef parses "<project>/ticket-NNN" or its handle "<project>/NNN".
 func ParseTicketRef(s string) (Ref, error) {
-	return parseRef(s, "ticket", ValidTicket)
+	return parseRef(s, "ticket", storedTicket)
 }
 
-// ParseRunRef parses "<project>/ticket-NNN-run-MMM".
+// ParseRunRef parses "<project>/ticket-NNN-run-MMM" or its handle
+// "<project>/NNN-MMM".
 func ParseRunRef(s string) (Ref, error) {
-	return parseRef(s, "run", ValidRun)
+	return parseRef(s, "run", storedRun)
 }
 
-func parseRef(s, kind string, valid func(string) bool) (Ref, error) {
+// storedTicket returns the stored form of a long or short ticket ID and
+// whether it is valid.
+func storedTicket(id string) (string, bool) {
+	if shortTicketRe.MatchString(id) {
+		id = "ticket-" + id
+	}
+	return id, ValidTicket(id)
+}
+
+// storedRun returns the stored form of a long or short run ID and whether it
+// is valid.
+func storedRun(id string) (string, bool) {
+	if m := shortRunRe.FindStringSubmatch(id); m != nil {
+		id = "ticket-" + m[1] + "-run-" + m[2]
+	}
+	return id, ValidRun(id)
+}
+
+func parseRef(s, kind string, stored func(string) (string, bool)) (Ref, error) {
 	project, id, ok := strings.Cut(s, "/")
 	if !ok {
 		return Ref{}, fmt.Errorf("%s reference %q must be qualified as <project>/<%s-id>", kind, s, kind)
@@ -50,10 +96,11 @@ func parseRef(s, kind string, valid func(string) bool) (Ref, error) {
 	if !ValidProject(project) {
 		return Ref{}, fmt.Errorf("invalid project name %q in %s reference %q", project, kind, s)
 	}
-	if !valid(id) {
+	storedID, ok := stored(id)
+	if !ok {
 		return Ref{}, fmt.Errorf("invalid %s id %q in reference %q", kind, id, s)
 	}
-	return Ref{Project: project, ID: id}, nil
+	return Ref{Project: project, ID: storedID}, nil
 }
 
 // ValidBranch reports whether name is a valid Git branch name, following the

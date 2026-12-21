@@ -156,7 +156,7 @@ func (s *server) ticketPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid project or ticket ID", http.StatusBadRequest)
 		return
 	}
-	t, err := app.TicketShow(s.st, ref.String())
+	t, err := app.TicketShow(r.Context(), s.st, s.getenv, ref.String())
 	if err != nil {
 		s.fail(w, err)
 		return

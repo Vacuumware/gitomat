@@ -156,7 +156,7 @@ func (d *Daemon) schedule(ctx context.Context, wg *sync.WaitGroup) {
 			return
 		}
 		e, err := d.claim(ctx, r.project, r.id)
-		d.report("claim "+r.project+"/"+r.id, err)
+		d.report("claim "+r.handle(), err)
 		if e == nil {
 			<-d.slots
 			continue
@@ -215,13 +215,13 @@ func (d *Daemon) reconcileProject(ctx context.Context, project string, startup b
 	d.report("reconcile "+project, failed[""])
 	for id, err := range failed {
 		if id != "" {
-			d.report("run "+project+"/"+id, err)
+			d.report("run "+runHandle(project, id), err)
 		}
 	}
 	var queued []*run
 	for _, r := range runs {
 		if failed[r.id] == nil {
-			d.report("run "+project+"/"+r.id, nil)
+			d.report("run "+r.handle(), nil)
 		}
 		parentID := r.queued().ParentRunID
 		if r.state.Status == runstate.Queued && !d.isActive(project, r.id) && !r.legacy() && (parentID == "" || failed[parentID] == nil) {

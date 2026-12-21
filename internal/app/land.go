@@ -162,7 +162,7 @@ func RemoveRunWorktree(ctx context.Context, st *store.Store, getenv func(string)
 		return err
 	}
 	if err := gitx.RemoveWorktree(ctx, repo, st.WorktreePath(project, runID)); err != nil {
-		return Errorf(CodeIO, "remove worktree of %s/%s: %v", project, runID, err)
+		return Errorf(CodeIO, "remove worktree of %s: %v", runHandle(project, runID), err)
 	}
 	return nil
 }

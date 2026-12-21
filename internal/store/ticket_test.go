@@ -129,13 +129,9 @@ func TestCreateTicketAllocatesSequentialIDs(t *testing.T) {
 		t.Fatalf("after ticket-1000: %+v, %v", got, err)
 	}
 
-	all, err := s.ListTickets("demo")
+	listed, err := s.ListTicketIDs("demo")
 	if err != nil {
 		t.Fatal(err)
-	}
-	var listed []string
-	for _, tk := range all {
-		listed = append(listed, tk.ID)
 	}
 	want := "ticket-001,ticket-002,ticket-003,ticket-004,ticket-999,ticket-1000,ticket-1001"
 	if strings.Join(listed, ",") != want {
@@ -205,7 +201,13 @@ func TestCreateTicketConcurrentReadersNeverSeePartialFile(t *testing.T) {
 				return
 			default:
 			}
-			if _, err := s.ListTickets("demo"); err != nil {
+			listed, err := s.ListTicketIDs("demo")
+			for _, id := range listed {
+				if err == nil {
+					_, err = s.ReadTicket("demo", id)
+				}
+			}
+			if err != nil {
 				readerErr <- err
 				return
 			}
@@ -222,9 +224,12 @@ func TestCreateTicketConcurrentReadersNeverSeePartialFile(t *testing.T) {
 		t.Fatalf("reader saw invalid ticket: %v", err)
 	}
 	assertNoTempFiles(t, s.TicketsDir("demo"))
-	all, err := s.ListTickets("demo")
-	if err != nil || len(all) != 50 || all[49].Body != body {
-		t.Fatalf("list = %d tickets, %v", len(all), err)
+	listed, err := s.ListTicketIDs("demo")
+	if err != nil || len(listed) != 50 {
+		t.Fatalf("list = %d tickets, %v", len(listed), err)
+	}
+	if last, err := s.ReadTicket("demo", listed[49]); err != nil || last.Body != body {
+		t.Fatalf("last ticket = %s, %v", last.ID, err)
 	}
 }
 
@@ -242,7 +247,7 @@ func TestCreateTicketRefusesExistingFile(t *testing.T) {
 	if err != nil || got.ID != "ticket-002" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	all, err := s.ListTickets("demo")
+	all, err := s.ListTicketIDs("demo")
 	if err != nil || len(all) != 2 {
 		t.Fatalf("list = %v, %v", all, err)
 	}
@@ -262,7 +267,7 @@ func TestReadTicketNotFoundAndEmptyProject(t *testing.T) {
 	if _, err := s.ReadTicket("demo", "ticket-001"); !errors.Is(err, ErrTicketNotFound) {
 		t.Fatalf("err = %v", err)
 	}
-	tickets, err := s.ListTickets("demo")
+	tickets, err := s.ListTicketIDs("demo")
 	if err != nil || len(tickets) != 0 {
 		t.Fatalf("list = %v, %v", tickets, err)
 	}

@@ -89,41 +89,49 @@ func statusText(res app.StatusResult, detailed, all bool) string {
 		for _, problem := range p.Problems {
 			fmt.Fprintf(&b, "problem           %s\n", oneLine(problem))
 		}
-		b.WriteString(runTable(p.Runs, all))
+		switch {
+		case len(p.Runs) > 0:
+			b.WriteString(runTable(p.Runs, app.RunSummary.Handle))
+		case all:
+			b.WriteString("(no runs)\n")
+		default:
+			b.WriteString("(no active runs)\n")
+		}
 	}
 	return b.String()
 }
 
-func runTable(runs []app.RunSummary, all bool) string {
-	if len(runs) == 0 {
-		if all {
-			return "(no runs)\n"
-		}
-		return "(no active runs)\n"
-	}
+// runTable renders runs under the names that name gives them.
+func runTable(runs []app.RunSummary, name func(app.RunSummary) string) string {
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "RUN\tSTATE\tWORKFLOW\tBASE\tHEAD\tNOTE")
 	for _, r := range runs {
-		fmt.Fprintf(w, "%s/%s\t%s\t%s\t%s\t%s\t%s\n",
-			r.Project, r.RunID, r.State, r.Workflow, short(r.BaseSHA), short(r.HeadSHA), orNone(runNote(r)))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			name(r), r.Label(), r.Workflow, short(r.BaseSHA), short(r.HeadSHA), orNone(runNote(r)))
 	}
 	w.Flush()
 	return b.String()
 }
 
+// runNote puts the lineage of a run before what is notable about its state.
 func runNote(r app.RunSummary) string {
+	note := r.Reason
 	switch {
 	case r.SupersededBy != "":
-		return "superseded by " + r.SupersededBy
+		note = r.Replacement()
 	case r.MergedSHA != "":
-		return "merged as " + short(r.MergedSHA)
+		note = "merged as " + short(r.MergedSHA)
 	case r.Stale:
-		return "stale"
+		note = "stale"
 	case r.State == runstate.Running || r.State == runstate.Changing || r.State == runstate.Checking:
-		return r.Step
+		note = r.Step
 	}
-	return r.Reason
+	lineage := r.Lineage()
+	if lineage != "" && note != "" {
+		lineage += "; "
+	}
+	return lineage + note
 }
 
 func runText(r app.RunDetail) string {
@@ -133,15 +141,15 @@ func runText(r app.RunDetail) string {
 			fmt.Fprintf(&b, "%-15s  %s\n", name, value)
 		}
 	}
-	field("run", r.Project+"/"+r.RunID)
-	field("state", r.State)
+	field("run", r.Handle())
+	field("state", r.Label())
 	field("reason", r.Reason)
 	field("message", oneLine(r.Message))
-	field("superseded_by", r.SupersededBy)
-	field("ticket", r.Project+"/"+r.TicketID)
+	field("superseded_by", r.Replacement())
+	field("ticket", handle(r.Project, r.TicketID))
 	field("workflow", r.Workflow)
 	field("step", r.Step)
-	field("parent_run", r.ParentRunID)
+	field("parent_run", r.Lineage())
 	field("base_sha", short(r.BaseSHA))
 	field("head_sha", short(r.HeadSHA))
 	field("merged_sha", short(r.MergedSHA))

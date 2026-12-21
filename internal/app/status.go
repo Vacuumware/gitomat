@@ -28,6 +28,7 @@ type RunSummary struct {
 	TicketID        string    `json:"ticket_id"`
 	RunID           string    `json:"run_id"`
 	ParentRunID     string    `json:"parent_run_id,omitempty"`
+	ParentKind      string    `json:"parent_kind,omitempty"`
 	State           string    `json:"state"`
 	Reason          string    `json:"reason,omitempty"`
 	Message         string    `json:"message,omitempty"`
@@ -41,6 +42,39 @@ type RunSummary struct {
 	Stale           bool      `json:"stale"`
 	WorktreePresent bool      `json:"worktree_present"`
 	WorktreePath    string    `json:"worktree_path,omitempty"`
+}
+
+// Handle is the short display form of the run's qualified ID.
+func (s RunSummary) Handle() string { return runHandle(s.Project, s.RunID) }
+
+// Label is the state as shown to people. It tells a run replaced by a child
+// from one that somebody stopped, which are both cancelled.
+func (s RunSummary) Label() string {
+	if s.State == runstate.Cancelled && s.Reason == runstate.Superseded {
+		return runstate.Superseded
+	}
+	return s.State
+}
+
+// Lineage says which run of the same ticket this one continues and why, such as
+// "← 002 (revise)". It is "" for a run without a parent.
+func (s RunSummary) Lineage() string {
+	if s.ParentRunID == "" {
+		return ""
+	}
+	text := "← " + ids.RunNumber(s.ParentRunID)
+	if s.ParentKind != "" {
+		text += " (" + s.ParentKind + ")"
+	}
+	return text
+}
+
+// Replacement names the run that superseded this one, such as "→ 003", or is "".
+func (s RunSummary) Replacement() string {
+	if s.SupersededBy == "" {
+		return ""
+	}
+	return "→ " + ids.RunNumber(s.SupersededBy)
 }
 
 // ProjectStatus is one project of `gm status`. Problems lists what could not
@@ -82,48 +116,93 @@ func Status(ctx context.Context, st *store.Store, getenv func(string) string, pr
 }
 
 func projectStatus(ctx context.Context, st *store.Store, getenv func(string) string, name string, all bool) (ProjectStatus, error) {
-	p, repo, err := projectRepo(st, getenv, name)
+	p, err := loadProject(ctx, st, getenv, name, "")
 	if err != nil {
 		return ProjectStatus{}, err
 	}
-	res := ProjectStatus{Project: name, RepoPath: repo, Branch: p.Branch, Workflows: []WorkflowRef{}, Runs: []RunSummary{}}
+	res := ProjectStatus{
+		Project: name, RepoPath: p.repo, Branch: p.branch, BranchSHA: p.branchSHA,
+		Workflows: []WorkflowRef{}, FailedWorktrees: p.failedWorktrees(), Runs: []RunSummary{},
+	}
 	problem := func(err error) { res.Problems = append(res.Problems, err.Error()) }
 
-	if res.BranchSHA, err = branchTip(ctx, repo, name, p); err != nil {
-		problem(err)
-	} else if refs, err := listWorkflows(ctx, repo, res.BranchSHA); err != nil {
+	if p.branchErr != nil {
+		problem(p.branchErr)
+	} else if refs, err := listWorkflows(ctx, p.repo, p.branchSHA); err != nil {
 		problem(err)
 	} else {
 		res.Workflows = refs
 	}
+	for _, r := range p.runs {
+		if r.err != nil {
+			problem(r.err)
+		} else if all || !r.state.Final() {
+			res.Runs = append(res.Runs, r.summary)
+		}
+	}
+	slices.SortStableFunc(res.Runs, func(a, b RunSummary) int { return b.QueuedAt.Compare(a.QueuedAt) })
+	return res, nil
+}
+
+// projectView is what the status and ticket reads share: a project's target
+// branch and its runs in ascending order. branchSHA is "" if branchErr is set.
+type projectView struct {
+	repo, branch, branchSHA string
+	branchErr               error
+	runs                    []runView
+}
+
+// runView is a run as far as it could be read. If err is set, there is no
+// summary, and state is the zero State unless the log itself was readable.
+type runView struct {
+	id        string
+	state     runstate.State
+	updatedAt time.Time
+	summary   RunSummary
+	err       error
+}
+
+// loadProject reads a project with the runs of one ticket, or with all its runs
+// if ticketID is empty.
+func loadProject(ctx context.Context, st *store.Store, getenv func(string) string, name, ticketID string) (projectView, error) {
+	p, repo, err := projectRepo(st, getenv, name)
+	if err != nil {
+		return projectView{}, err
+	}
+	v := projectView{repo: repo, branch: p.Branch}
+	v.branchSHA, v.branchErr = branchTip(ctx, repo, name, p)
 
 	runIDs, err := st.ListRunIDs(name)
 	if err != nil {
-		return ProjectStatus{}, Errorf(CodeIO, "%v", err)
+		return projectView{}, Errorf(CodeIO, "%v", err)
 	}
 	for _, id := range runIDs {
+		if ticketID != "" && store.TicketOfRun(id) != ticketID {
+			continue
+		}
 		r, err := loadRun(st, name, id)
 		if err != nil {
-			problem(err)
+			v.runs = append(v.runs, runView{id: id, err: err})
 			continue
 		}
 		if r == nil {
 			continue
 		}
-		s, err := summarize(r, res.BranchSHA)
-		if err != nil {
-			problem(err)
-			continue
-		}
-		if (s.State == runstate.Failed || s.State == runstate.Errored) && s.WorktreePresent {
-			res.FailedWorktrees++
-		}
-		if all || !r.state.Final() {
-			res.Runs = append(res.Runs, s)
+		view := runView{id: id, state: r.state, updatedAt: r.events[len(r.events)-1].TS}
+		view.summary, view.err = summarize(r, v.branchSHA)
+		v.runs = append(v.runs, view)
+	}
+	return v, nil
+}
+
+func (p projectView) failedWorktrees() int {
+	n := 0
+	for _, r := range p.runs {
+		if s := r.summary; (s.State == runstate.Failed || s.State == runstate.Errored) && s.WorktreePresent {
+			n++
 		}
 	}
-	slices.SortStableFunc(res.Runs, func(a, b RunSummary) int { return b.QueuedAt.Compare(a.QueuedAt) })
-	return res, nil
+	return n
 }
 
 // summarize describes a run given the target branch tip, which is "" if it is
@@ -131,7 +210,7 @@ func projectStatus(ctx context.Context, st *store.Store, getenv func(string) str
 func summarize(r *run, branchSHA string) (RunSummary, error) {
 	q := r.queued()
 	s := RunSummary{
-		Project: r.project, TicketID: r.ticketID(), RunID: r.id, ParentRunID: q.ParentRunID,
+		Project: r.project, TicketID: r.ticketID(), RunID: r.id, ParentRunID: q.ParentRunID, ParentKind: q.ParentKind,
 		State: r.state.Status, Reason: r.state.Reason, SupersededBy: r.state.SupersededBy, Step: r.state.Step,
 		Workflow: detailString(q, "workflow"), QueuedAt: q.TS,
 		BaseSHA: r.state.BaseSHA, HeadSHA: r.state.HeadSHA, MergedSHA: r.state.MergedSHA,
@@ -193,11 +272,14 @@ type Review struct {
 	Summary string `json:"summary"`
 }
 
+// EvaluatorVerdict is one recorded result of an evaluator. Runner is the agent
+// that gave it, or "" for a command.
 type EvaluatorVerdict struct {
 	Step      string            `json:"step"`
 	Round     int               `json:"round"`
 	CommitSHA string            `json:"commit_sha"`
 	Evaluator string            `json:"evaluator"`
+	Runner    string            `json:"runner,omitempty"`
 	Outcome   string            `json:"outcome"`
 	Summary   string            `json:"summary"`
 	Findings  []verdict.Finding `json:"findings"`
@@ -268,7 +350,7 @@ func RunStatus(ctx context.Context, st *store.Store, getenv func(string) string,
 		case runstate.Decision:
 			res.Decisions = append(res.Decisions, e)
 		case runstate.EvaluatorFinished:
-			v := EvaluatorVerdict{Step: e.Step, Round: e.Round, CommitSHA: e.CommitSHA, Stale: staleVerdict(e, r.state.HeadSHA), Evaluator: detailString(e, "evaluator"), Outcome: detailString(e, "outcome"), Summary: detailString(e, "summary")}
+			v := EvaluatorVerdict{Step: e.Step, Round: e.Round, CommitSHA: e.CommitSHA, Stale: staleVerdict(e, r.state.HeadSHA), Evaluator: detailString(e, "evaluator"), Runner: e.Runner, Outcome: detailString(e, "outcome"), Summary: detailString(e, "summary")}
 			if err := decodeDetail(r, e, "findings", &v.Findings); err != nil {
 				return RunDetail{}, err
 			}
@@ -376,7 +458,7 @@ func decodeDetail(r *run, e runstate.Event, key string, out any) error {
 		err = json.Unmarshal(data, out)
 	}
 	if err != nil {
-		return Errorf(CodeCorruptLog, "%s/%s: seq %d: detail.%s: %v", r.project, r.id, e.Seq, key, err)
+		return Errorf(CodeCorruptLog, "%s: seq %d: detail.%s: %v", r.handle(), e.Seq, key, err)
 	}
 	return nil
 }

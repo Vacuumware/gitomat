@@ -120,7 +120,7 @@ func (s *Store) CreateRunDir(project, runID string) error {
 	dir := s.RunDir(project, runID)
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("%s/%s: %w", project, runID, ErrRunExists)
+			return fmt.Errorf("%s: %w", ids.Ref{Project: project, ID: runID}.Handle(), ErrRunExists)
 		}
 		return err
 	}

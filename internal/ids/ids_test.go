@@ -1,6 +1,7 @@
 package ids
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -67,6 +68,54 @@ func TestParseRefs(t *testing.T) {
 		if _, err := ParseRunRef(s); err == nil {
 			t.Errorf("ParseRunRef(%q) should fail", s)
 		}
+	}
+}
+
+func TestHandles(t *testing.T) {
+	for _, c := range []struct {
+		ref    Ref
+		handle string
+		parse  func(string) (Ref, error)
+	}{
+		{Ref{"gitomat", "ticket-020"}, "gitomat/020", ParseTicketRef},
+		{Ref{"gitomat", "ticket-1000"}, "gitomat/1000", ParseTicketRef},
+		{Ref{"gitomat", "ticket-0020"}, "gitomat/0020", ParseTicketRef},
+		{Ref{"app-020", "ticket-001"}, "app-020/001", ParseTicketRef},
+		{Ref{"gitomat", "ticket-020-run-003"}, "gitomat/020-003", ParseRunRef},
+		{Ref{"my.app-2", "ticket-1234-run-0002"}, "my.app-2/1234-0002", ParseRunRef},
+		{Ref{"ticket-001-run-001", "ticket-002-run-003"}, "ticket-001-run-001/002-003", ParseRunRef},
+	} {
+		if got := c.ref.Handle(); got != c.handle {
+			t.Errorf("%s: handle %q, want %q", c.ref, got, c.handle)
+		}
+		for _, input := range []string{c.handle, c.ref.String()} {
+			if got, err := c.parse(input); err != nil || got != c.ref {
+				t.Errorf("parse %q = %+v, %v", input, got, err)
+			}
+		}
+	}
+	for _, s := range []string{"020", "gitomat/20", "gitomat/020-003", "gitomat/020 ", "gitomat/020\n", "gitomat/+20", "gitomat/٠٢٠", "/020", "gitomat/x/020"} {
+		if _, err := ParseTicketRef(s); err == nil {
+			t.Errorf("ParseTicketRef(%q) should fail", s)
+		}
+	}
+	for _, s := range []string{"020-003", "gitomat/020", "gitomat/020-3", "gitomat/20-003", "gitomat/020-003-001", "gitomat/020-run-003", "gitomat/ticket-020-003"} {
+		if _, err := ParseRunRef(s); err == nil {
+			t.Errorf("ParseRunRef(%q) should fail", s)
+		}
+	}
+	if got := RunNumber("ticket-020-run-0003"); got != "0003" {
+		t.Errorf("RunNumber = %q", got)
+	}
+}
+
+func TestCompareTickets(t *testing.T) {
+	want := []string{"ticket-000", "ticket-0001", "ticket-001", "ticket-002", "ticket-999", "ticket-1000", "ticket-99999999999999999999999"}
+	got := slices.Clone(want)
+	slices.Reverse(got)
+	slices.SortFunc(got, CompareTickets)
+	if !slices.Equal(got, want) {
+		t.Errorf("sorted = %v", got)
 	}
 }
 

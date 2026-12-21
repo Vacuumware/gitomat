@@ -379,6 +379,19 @@ func TestQueuedRunOffersOnlyStop(t *testing.T) {
 	wantContains(t, f.page("/"), "Recently finished", "stopped")
 }
 
+func TestInvalidTicketFilePage(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	if err := os.WriteFile(f.st.TicketPath("demo", "ticket-001"), []byte("not a ticket"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := f.page("/projects/demo/tickets/ticket-001")
+	wantContains(t, body, `<h1 class="sb-headline-md">ticket-001</h1>`, "gm-notice--error", "invalid ticket ")
+	if strings.Contains(body, "Created") {
+		t.Errorf("the page shows fields that could not be read:\n%s", body)
+	}
+}
+
 func TestUnknownErrorCodeIsNotEchoed(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

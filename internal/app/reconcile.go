@@ -134,7 +134,7 @@ func recoverLanding(ctx context.Context, st *store.Store, getenv func(string) st
 	}
 	squash, expected := detailString(requested, "squash_sha"), detailString(requested, "expected_branch_sha")
 	if squash == "" || expected == "" {
-		return Errorf(CodeCorruptLog, "%s: land_requested lacks squash_sha or expected_branch_sha", r.id)
+		return Errorf(CodeCorruptLog, "%s: land_requested lacks squash_sha or expected_branch_sha", r.handle())
 	}
 	current, err := gitx.BranchSHA(ctx, repo, p.Branch)
 	if err != nil {

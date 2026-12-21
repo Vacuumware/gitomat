@@ -81,7 +81,7 @@ func (e *execution) execute(ctx context.Context) {
 	if err == nil && e.state.Status != runstate.Errored {
 		err = RemoveRunWorktree(ctx, e.d.st, e.d.getenv, e.project, e.runID)
 	}
-	e.d.report("execute "+e.project+"/"+e.runID, err)
+	e.d.report("execute "+runHandle(e.project, e.runID), err)
 }
 
 func (e *execution) prepareWorktree(ctx context.Context) error {

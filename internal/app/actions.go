@@ -190,7 +190,7 @@ func (a *gateAction) workflowChanged(ctx context.Context) (bool, error) {
 
 // decisionError explains why the gate rules rejected an action on r.
 func decisionError(code, action string, r *run) error {
-	why := "run is " + describeState(r.state)
+	why := "run is " + r.describeState()
 	switch code {
 	case CodeUsage:
 		why = "--sha must be 7 to 40 lowercase hex characters"
@@ -211,7 +211,7 @@ func decisionError(code, action string, r *run) error {
 	case CodeWorkflowChanged:
 		why = "the workflow changed on the target branch; stop this run and start a new one"
 	}
-	return Errorf(code, "cannot %s %s/%s: %s", action, r.project, r.id, why)
+	return Errorf(code, "cannot %s %s: %s", action, r.handle(), why)
 }
 
 // RunApproveResult is the payload of `gm run approve`.
@@ -363,8 +363,8 @@ func (a *gateAction) recordConflict(latest string, files []string) error {
 	archived := gitx.ArchivedRef(r.id)
 	return &Error{
 		Code: CodeMergeConflict,
-		Message: fmt.Sprintf("%s/%s conflicts with branch %s in %s; its commits stay at %s",
-			r.project, r.id, a.project.Branch, strings.Join(files, ", "), archived),
+		Message: fmt.Sprintf("%s conflicts with branch %s in %s; its commits stay at %s",
+			r.handle(), a.project.Branch, strings.Join(files, ", "), archived),
 		Detail: map[string]any{"conflict_files": files, "archived_ref": archived},
 	}
 }
@@ -458,7 +458,7 @@ func (a *gateAction) supersede(ctx context.Context, c child) (RunChildResult, er
 	}
 	wf, err := workflow.Parse(detailString(parent.queued(), "workflow")+".md", workflowData)
 	if err != nil {
-		return RunChildResult{}, Errorf(CodeValidation, "frozen workflow of %s: %v", parent.id, err)
+		return RunChildResult{}, Errorf(CodeValidation, "frozen workflow of %s: %v", parent.handle(), err)
 	}
 	detail := map[string]any{"workflow": wf.Name, "initial_context": "The prior candidate is already updated onto the moved target branch. Make no edits unless needed to adapt to the new base."}
 	if c.comment != "" {

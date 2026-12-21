@@ -25,6 +25,9 @@ func TestStatusUsageErrors(t *testing.T) {
 		{[]string{"status", "--log"}, "usage_error"},
 		{[]string{"status", "ticket-001-run-001/"}, "usage_error"},
 		{[]string{"status", "demo/ticket-001"}, "usage_error"},
+		{[]string{"status", "demo/001"}, "usage_error"},
+		{[]string{"status", "demo/001-1"}, "usage_error"},
+		{[]string{"status", "demo/001-009"}, "not_found"},
 		{[]string{"status", "nope"}, "not_found"},
 		{[]string{"status", "demo/ticket-001-run-009"}, "not_found"},
 		{[]string{"run", "approve", runRef}, "usage_error"},
@@ -53,7 +56,7 @@ func TestStatusPlainList(t *testing.T) {
 	}
 	h.run("run", "new", "demo/ticket-001")
 	r := h.run("status")
-	if !strings.HasPrefix(r.stdout, want+"RUN ") || !strings.Contains(r.stdout, "demo/ticket-001-run-001  queued  quick     "+base[:7]) {
+	if !strings.HasPrefix(r.stdout, want+"RUN ") || !strings.Contains(r.stdout, "demo/001-001  queued  quick     "+base[:7]) {
 		t.Fatalf("stdout = %s", r.stdout)
 	}
 	h.run("run", "stop", "demo/ticket-001-run-001")
@@ -124,13 +127,94 @@ func TestUpdateAndConflictCLI(t *testing.T) {
 
 	gittest.Git(t, repo, "rm", "--quiet", "feature.txt")
 	gittest.Git(t, repo, "commit", "--quiet", "-m", "resolve")
-	if r := h.run("run", "update", run, "--sha", head); r.code != 0 || r.stdout != "queued demo/ticket-001-run-002\n" {
+	if r := h.run("run", "update", run, "--sha", head); r.code != 0 || r.stdout != "queued demo/001-002\n" {
 		t.Fatalf("exit %d %q %s", r.code, r.stdout, r.stderr)
+	}
+	if r := h.run("run", "merge", run, "--sha", head); r.stderr != "gm: superseded: cannot merge demo/001-001: run is superseded by demo/001-002\n" {
+		t.Fatalf("exit %d %q", r.code, r.stderr)
 	}
 	head = h.waitRun("ticket-001-run-002", "accepted")["head_sha"].(string)
 	r = h.run("run", "approve", "demo/ticket-001-run-002", "--sha", head)
-	if want := "merged demo/ticket-001-run-002 as " + gittest.Git(t, repo, "rev-parse", "main")[:7] + "\n"; r.stdout != want {
+	merged := gittest.Git(t, repo, "rev-parse", "main")[:7]
+	if want := "merged demo/001-002 as " + merged + "\n"; r.stdout != want {
 		t.Fatalf("exit %d %q, want %q %s", r.code, r.stdout, want, r.stderr)
+	}
+	checkUpdatedTicket(t, h, merged)
+}
+
+// checkUpdatedTicket checks how the CLI presents a ticket whose first run was
+// replaced by an update that merged.
+func checkUpdatedTicket(t *testing.T, h *harness, merged string) {
+	t.Helper()
+	for _, c := range []struct {
+		args  []string
+		wants []string
+	}{
+		{[]string{"status", "--all"}, []string{
+			"demo/001-001  superseded  quick ", "  → 002\n",
+			"demo/001-002  merged      quick ", "  ← 001 (update); merged as " + merged + "\n",
+		}},
+		{[]string{"status", "demo/001-001"}, []string{
+			"run              demo/001-001\n", "state            superseded\n", "superseded_by    → 002\n", "ticket           demo/001\n",
+		}},
+		{[]string{"status", "demo/001-002"}, []string{"parent_run       ← 001 (update)\n"}},
+		{[]string{"ticket", "list"}, []string{"demo/001  closed  quick "}},
+		{[]string{"ticket", "show", "demo/001"}, []string{
+			"phase       closed\n", "\n\nRUN  STATE ", "\n002  merged      quick ", "\n001  superseded  quick ", "  ← 001 (update); merged as " + merged + "\n",
+		}},
+	} {
+		r := h.run(c.args...)
+		for _, want := range c.wants {
+			if !strings.Contains(r.stdout, want) {
+				t.Errorf("gm %v lacks %q:\n%s%s", c.args, want, r.stdout, r.stderr)
+			}
+		}
+	}
+	for _, args := range [][2]string{{"demo/001-002", "demo/ticket-001-run-002"}, {"demo/001-001", "demo/ticket-001-run-001"}} {
+		for _, flags := range [][]string{nil, {"--json"}, {"--diff"}, {"--log"}} {
+			short, long := h.run(append([]string{"status", args[0]}, flags...)...), h.run(append([]string{"status", args[1]}, flags...)...)
+			if short != long || short.code != 0 {
+				t.Errorf("status %v %v differ:\n%s\n%s", args, flags, short.stdout, long.stdout)
+			}
+		}
+	}
+
+	shown := h.run("ticket", "show", "demo/001", "--json").data(t)
+	if shown["project"] != "demo" || shown["ticket_id"] != "ticket-001" || shown["phase"] != "closed" || len(shown["open_runs"].([]any)) != 0 {
+		t.Fatalf("ticket show --json = %v", shown)
+	}
+	runs := shown["runs"].([]any)
+	child, parent := runs[0].(map[string]any), runs[1].(map[string]any)
+	if child["run_id"] != "ticket-001-run-002" || child["parent_run_id"] != "ticket-001-run-001" || child["parent_kind"] != "update" {
+		t.Errorf("child = %v", child)
+	}
+	if parent["run_id"] != "ticket-001-run-001" || parent["state"] != "cancelled" || parent["reason"] != "superseded" || parent["superseded_by"] != "ticket-001-run-002" {
+		t.Errorf("parent = %v", parent)
+	}
+	if log := h.run("status", "demo/001-002", "--log").stdout; !strings.Contains(log, "parent=ticket-001-run-001") {
+		t.Errorf("--log must keep stored IDs:\n%s", log)
+	}
+}
+
+func TestRunNote(t *testing.T) {
+	child := app.RunSummary{State: runstate.Accepted, ParentRunID: "ticket-001-run-002", ParentKind: "revise"}
+	stale := child
+	stale.Stale = true
+	replaced := child
+	replaced.State, replaced.Reason, replaced.SupersededBy = runstate.Cancelled, runstate.Superseded, "ticket-001-run-004"
+	for _, c := range []struct {
+		run  app.RunSummary
+		want string
+	}{
+		{app.RunSummary{State: runstate.Accepted}, ""},
+		{app.RunSummary{State: runstate.Cancelled, Reason: runstate.Stopped}, "stopped"},
+		{child, "← 002 (revise)"},
+		{stale, "← 002 (revise); stale"},
+		{replaced, "← 002 (revise); → 004"},
+	} {
+		if got := runNote(c.run); got != c.want {
+			t.Errorf("runNote(%+v) = %q, want %q", c.run, got, c.want)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/vacuumware/gitomat/internal/app"
+	"github.com/vacuumware/gitomat/internal/ids"
 )
 
 func runRunNew(inv *invocation) (output, error) {
@@ -20,7 +21,22 @@ func runRunNew(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	return output{data: res, text: fmt.Sprintf("queued %s/%s\n", res.Project, res.RunID)}, nil
+	return output{data: res, text: "queued " + handle(res.Project, res.RunID) + "\n"}, nil
+}
+
+// handle returns the short display form of a stored ticket or run ID.
+func handle(project, id string) string {
+	return ids.Ref{Project: project, ID: id}.Handle()
+}
+
+// typedRunHandle returns the handle of a run argument that a use-case has
+// already accepted, whichever form was typed.
+func typedRunHandle(ref string) string {
+	r, err := ids.ParseRunRef(ref)
+	if err != nil {
+		return ref
+	}
+	return r.Handle()
 }
 
 // actionRequest parses the arguments shared by the gate actions.
@@ -49,7 +65,7 @@ func runRunMerge(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	text := fmt.Sprintf("merged %s as %s", req.Run, short(res.MergedSHA))
+	text := fmt.Sprintf("merged %s as %s", typedRunHandle(req.Run), short(res.MergedSHA))
 	if res.Idempotent {
 		text += " (already merged)"
 	}
@@ -89,7 +105,7 @@ func childOutput(res app.RunChildResult, err error) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	return output{data: res, text: fmt.Sprintf("queued %s/%s\n", res.Project, res.RunID)}, nil
+	return output{data: res, text: "queued " + handle(res.Project, res.RunID) + "\n"}, nil
 }
 
 func runRunStop(inv *invocation) (output, error) {
@@ -106,11 +122,11 @@ func runRunStop(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	text := fmt.Sprintf("stopped %s\n", ref)
+	text := "stopped " + typedRunHandle(ref)
 	if res.Idempotent {
-		text = fmt.Sprintf("stopped %s (already stopped)\n", ref)
+		text += " (already stopped)"
 	}
-	return output{data: res, text: text}, nil
+	return output{data: res, text: text + "\n"}, nil
 }
 
 func runRunResume(inv *invocation) (output, error) {
@@ -127,7 +143,7 @@ func runRunResume(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	return output{data: res, text: "resumed " + ref + "\n"}, nil
+	return output{data: res, text: "resumed " + typedRunHandle(ref) + "\n"}, nil
 }
 
 func runWorkflowExplain(inv *invocation) (output, error) {

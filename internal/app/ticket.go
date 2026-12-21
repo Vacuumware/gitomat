@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/vacuumware/gitomat/internal/gitx"
 	"github.com/vacuumware/gitomat/internal/ids"
+	"github.com/vacuumware/gitomat/internal/runstate"
 	"github.com/vacuumware/gitomat/internal/store"
 )
 
@@ -26,6 +28,9 @@ type Ticket struct {
 	Body      string    `json:"body"`
 	Deleted   bool      `json:"deleted,omitempty"`
 }
+
+// Handle is the short display form of the ticket's qualified ID.
+func (t Ticket) Handle() string { return ids.Ref{Project: t.Project, ID: t.TicketID}.Handle() }
 
 func ticketView(project string, t store.Ticket) Ticket {
 	return Ticket{
@@ -153,44 +158,154 @@ func listWorkflows(ctx context.Context, repo, rev string) ([]WorkflowRef, error)
 	return refs, nil
 }
 
+// TicketDetail is a ticket with everything derived from its runs, highest run
+// number first. UpdatedAt is the last event of any readable run, or else when
+// the ticket was created. OpenRuns lists the runs that keep the ticket open,
+// including unreadable ones, which have no RunSummary. Problems lists what could
+// not be read.
+type TicketDetail struct {
+	Ticket
+	Phase     string       `json:"phase"`
+	UpdatedAt time.Time    `json:"updated_at"`
+	Runs      []RunSummary `json:"runs"`
+	OpenRuns  []string     `json:"open_runs"`
+	Problems  []string     `json:"problems,omitempty"`
+}
+
+// loadTicket builds a ticket from its file and its runs, given in ascending
+// order. A ticket file that cannot be read is a problem of the ticket, whose ID
+// then serves as its title. Without a file and runs, the ticket does not exist.
+func loadTicket(st *store.Store, ref ids.Ref, runs []runView) (TicketDetail, error) {
+	d := TicketDetail{Runs: []RunSummary{}, OpenRuns: []string{}}
+	t, err := st.ReadTicket(ref.Project, ref.ID)
+	switch {
+	case err == nil:
+		d.Ticket = ticketView(ref.Project, t)
+	case errors.Is(err, store.ErrTicketNotFound) && len(runs) == 0:
+		return TicketDetail{}, ticketStoreError(err)
+	default:
+		d.Ticket = Ticket{Project: ref.Project, TicketID: ref.ID, Title: ref.ID}
+		d.Problems = append(d.Problems, err.Error())
+	}
+
+	var states []runstate.State
+	var latest time.Time
+	for _, r := range slices.Backward(runs) {
+		states = append(states, r.state)
+		if !r.state.Settled() {
+			d.OpenRuns = append(d.OpenRuns, r.id)
+		}
+		if r.updatedAt.After(latest) {
+			latest = r.updatedAt
+		}
+		if r.err != nil {
+			d.Problems = append(d.Problems, r.err.Error())
+		} else {
+			d.Runs = append(d.Runs, r.summary)
+		}
+	}
+	d.Phase = runstate.Phase(states)
+	d.UpdatedAt = d.CreatedAt
+	if !latest.IsZero() {
+		d.UpdatedAt = latest.UTC()
+	}
+	return d, nil
+}
+
+// TicketProject is a project whose tickets are listed. FailedWorktrees counts
+// all its runs, including those of deleted tickets.
+type TicketProject struct {
+	Project         string   `json:"project"`
+	Branch          string   `json:"branch"`
+	BranchSHA       string   `json:"branch_sha"`
+	FailedWorktrees int      `json:"failed_worktrees"`
+	Problems        []string `json:"problems,omitempty"`
+}
+
 // TicketListResult is the payload of `gm ticket list`.
 type TicketListResult struct {
-	Tickets []Ticket `json:"tickets"`
+	Projects []TicketProject `json:"projects"`
+	Tickets  []TicketDetail  `json:"tickets"`
 }
 
 // TicketList returns the non-deleted tickets of one project, or of every
 // registered project in name order when project is empty.
-func TicketList(st *store.Store, project string) (TicketListResult, error) {
+func TicketList(ctx context.Context, st *store.Store, getenv func(string) string, project string) (TicketListResult, error) {
 	names, err := projectNames(st, project)
 	if err != nil {
 		return TicketListResult{}, err
 	}
-	res := TicketListResult{Tickets: []Ticket{}}
+	res := TicketListResult{Projects: []TicketProject{}, Tickets: []TicketDetail{}}
 	for _, name := range names {
-		tickets, err := st.ListTickets(name)
+		v, err := loadProject(ctx, st, getenv, name, "")
 		if err != nil {
-			return TicketListResult{}, ticketStoreError(err)
+			return TicketListResult{}, err
 		}
-		for _, t := range tickets {
-			if !t.Deleted {
-				res.Tickets = append(res.Tickets, ticketView(name, t))
-			}
+		p := TicketProject{Project: name, Branch: v.branch, BranchSHA: v.branchSHA, FailedWorktrees: v.failedWorktrees()}
+		if v.branchErr != nil {
+			p.Problems = append(p.Problems, v.branchErr.Error())
 		}
+		res.Projects = append(res.Projects, p)
+
+		tickets, err := loadTickets(st, name, v.runs)
+		if err != nil {
+			return TicketListResult{}, err
+		}
+		res.Tickets = append(res.Tickets, tickets...)
 	}
 	return res, nil
 }
 
+// loadTickets returns the non-deleted tickets of a project in ascending order,
+// including those that are only known from their runs.
+func loadTickets(st *store.Store, project string, runs []runView) ([]TicketDetail, error) {
+	ticketIDs, err := st.ListTicketIDs(project)
+	if err != nil {
+		return nil, Errorf(CodeIO, "%v", err)
+	}
+	byTicket := map[string][]runView{}
+	for _, r := range runs {
+		id := store.TicketOfRun(r.id)
+		byTicket[id] = append(byTicket[id], r)
+		ticketIDs = append(ticketIDs, id)
+	}
+	slices.SortFunc(ticketIDs, ids.CompareTickets)
+
+	var tickets []TicketDetail
+	for _, id := range slices.Compact(ticketIDs) {
+		t, err := loadTicket(st, ids.Ref{Project: project, ID: id}, byTicket[id])
+		if hasCode(err, CodeNotFound) {
+			// The file was removed after it was listed.
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !t.Deleted {
+			tickets = append(tickets, t)
+		}
+	}
+	return tickets, nil
+}
+
 // TicketShow returns one ticket, including a soft-deleted one.
-func TicketShow(st *store.Store, ref string) (Ticket, error) {
+func TicketShow(ctx context.Context, st *store.Store, getenv func(string) string, ref string) (TicketDetail, error) {
 	r, err := parseTicketRef(st, ref)
 	if err != nil {
-		return Ticket{}, err
+		return TicketDetail{}, err
 	}
-	t, err := st.ReadTicket(r.Project, r.ID)
+	v, err := loadProject(ctx, st, getenv, r.Project, r.ID)
 	if err != nil {
-		return Ticket{}, ticketStoreError(err)
+		return TicketDetail{}, err
 	}
-	return ticketView(r.Project, t), nil
+	t, err := loadTicket(st, r, v.runs)
+	if err != nil {
+		return TicketDetail{}, err
+	}
+	if v.branchErr != nil {
+		t.Problems = append(t.Problems, v.branchErr.Error())
+	}
+	return t, nil
 }
 
 // TicketDeleteResult is the payload of `gm ticket delete`.
