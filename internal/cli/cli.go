@@ -18,15 +18,21 @@ type invocation struct {
 	ctx    context.Context
 	args   parsedArgs
 	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+	json   bool
 	getenv func(string) string
 }
 
 // output is a successful command result: data is the --json payload, text the
-// plain stdout rendering, and hint optional guidance printed on stderr.
+// plain stdout rendering, and hint optional guidance printed on stderr. A
+// long-running command that already wrote its result sets written.
 type output struct {
 	data any
 	text string
 	hint string
+
+	written bool
 }
 
 // envelope is the single JSON object written to stdout with --json (spec §6.1).
@@ -49,14 +55,13 @@ var conflictCodes = map[string]bool{
 // can tell a set-but-empty GM_WORKER_RUN from an unset one.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) int {
 	jsonOut := wantsJSON(args)
-	out, err := dispatch(context.Background(), args, stdin, lookupEnv)
+	out, err := dispatch(&invocation{ctx: context.Background(), stdin: stdin, stdout: stdout, stderr: stderr, json: jsonOut}, args, lookupEnv)
 	if err != nil {
-		return writeError(stdout, stderr, jsonOut, err)
+		// stdout carries only one JSON object, so a late error goes to stderr.
+		return writeError(stdout, stderr, jsonOut && !out.written, err)
 	}
-	if jsonOut {
-		writeJSON(stdout, envelope{OK: true, Data: out.data})
-	} else if out.text != "" {
-		io.WriteString(stdout, out.text)
+	if !out.written {
+		writeOutput(stdout, jsonOut, out)
 	}
 	if out.hint != "" {
 		io.WriteString(stderr, out.hint)
@@ -64,7 +69,15 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer, lookupEnv fu
 	return 0
 }
 
-func dispatch(ctx context.Context, args []string, stdin io.Reader, lookupEnv func(string) (string, bool)) (output, error) {
+func writeOutput(stdout io.Writer, jsonOut bool, out output) {
+	if jsonOut {
+		writeJSON(stdout, envelope{OK: true, Data: out.data})
+	} else {
+		io.WriteString(stdout, out.text)
+	}
+}
+
+func dispatch(inv *invocation, args []string, lookupEnv func(string) (string, bool)) (output, error) {
 	cmd, rest, usage, err := resolveCommand(args)
 	if err != nil {
 		return output{}, err
@@ -95,11 +108,12 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, lookupEnv fun
 	if cmd.run == nil {
 		return output{}, app.Errorf(app.CodeNotImplemented, "gm %s is not implemented yet", cmd.name)
 	}
-	getenv := func(key string) string {
+	inv.args = parsed
+	inv.getenv = func(key string) string {
 		v, _ := lookupEnv(key)
 		return v
 	}
-	return cmd.run(&invocation{ctx: ctx, args: parsed, stdin: stdin, getenv: getenv})
+	return cmd.run(inv)
 }
 
 // resolveCommand finds the leaf command named by args and returns it with the

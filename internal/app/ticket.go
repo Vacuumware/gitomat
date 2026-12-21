@@ -76,6 +76,14 @@ func TicketNew(ctx context.Context, st *store.Store, getenv func(string) string,
 		return Ticket{}, err
 	}
 
+	l, err := st.LockProject(req.Project)
+	if err != nil {
+		return Ticket{}, Errorf(CodeIO, "%v", err)
+	}
+	// A new ticket depends on no run, so repairs that fail are left to the daemon.
+	reconcile(ctx, st, getenv, req.Project, cliReconcile(st))
+	l.Release()
+
 	t, err := st.CreateTicket(req.Project, store.Ticket{
 		Title:     title,
 		Workflow:  workflow,
@@ -196,17 +204,17 @@ type TicketDeleteResult struct {
 }
 
 // TicketDelete soft-deletes a ticket by writing deleted: true into its
-// frontmatter under project.lock. The file stays on disk so IDs are never
+// frontmatter under project.lock, refusing while a run of it is active. The file stays on disk so IDs are never
 // reused. Deleting an already deleted ticket succeeds as idempotent. It
 // touches no Git refs or worktrees.
-func TicketDelete(st *store.Store, ref string) (TicketDeleteResult, error) {
+func TicketDelete(ctx context.Context, st *store.Store, getenv func(string) string, ref string) (TicketDeleteResult, error) {
 	r, err := parseTicketRef(st, ref)
 	if err != nil {
 		return TicketDeleteResult{}, err
 	}
-	l, err := st.LockProject(r.Project)
+	l, runs, err := lockTicket(ctx, st, getenv, r)
 	if err != nil {
-		return TicketDeleteResult{}, Errorf(CodeIO, "%v", err)
+		return TicketDeleteResult{}, err
 	}
 	defer l.Release()
 
@@ -217,6 +225,9 @@ func TicketDelete(st *store.Store, ref string) (TicketDeleteResult, error) {
 	res := TicketDeleteResult{Project: r.Project, TicketID: r.ID, Deleted: true, Idempotent: t.Deleted}
 	if t.Deleted {
 		return res, nil
+	}
+	if active := activeRun(runs); active != nil {
+		return TicketDeleteResult{}, activeRunError(CodeTicketHasActiveRun, r, active)
 	}
 	t.Deleted = true
 	if err := st.WriteTicket(r.Project, t); err != nil {

@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"00000000-0000-0000-0000-000000000000","tools":["Read","Edit","Write"]}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Working on it."}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":30100,"num_turns":5,"result":"Implemented the feature and added tests."}

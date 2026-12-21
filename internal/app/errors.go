@@ -22,6 +22,14 @@ const (
 	CodeLandPending       = "land_pending"
 	CodeAncestryViolation = "ancestry_violation"
 	CodeProtectedPath     = "protected_path"
+
+	CodeTicketBusy         = "ticket_busy"
+	CodeTicketDeleted      = "ticket_deleted"
+	CodeTicketHasActiveRun = "ticket_has_active_run"
+	CodeInvalidState       = "invalid_state"
+	CodeSuperseded         = "superseded"
+	CodeCorruptLog         = "corrupt_log"
+	CodeDaemonRunning      = "daemon_running"
 )
 
 // Error is a use-case failure with a stable code, a human message, and

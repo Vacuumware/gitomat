@@ -127,11 +127,11 @@ func TestTicketListShowDelete(t *testing.T) {
 		}
 	}
 
-	res, err := TicketDelete(st, "demo/ticket-002")
+	res, err := TicketDelete(context.Background(), st, getenv, "demo/ticket-002")
 	if err != nil || res != (TicketDeleteResult{Project: "demo", TicketID: "ticket-002", Deleted: true}) {
 		t.Fatalf("delete = %+v, %v", res, err)
 	}
-	res, err = TicketDelete(st, "demo/ticket-002")
+	res, err = TicketDelete(context.Background(), st, getenv, "demo/ticket-002")
 	if err != nil || !res.Idempotent || !res.Deleted {
 		t.Fatalf("repeat delete = %+v, %v", res, err)
 	}
@@ -158,7 +158,7 @@ func TestTicketListShowDelete(t *testing.T) {
 		t.Fatalf("next = %+v, %v", next, err)
 	}
 	// Deleting the highest ticket must not let its number be reused.
-	if _, err := TicketDelete(st, "demo/ticket-004"); err != nil {
+	if _, err := TicketDelete(context.Background(), st, getenv, "demo/ticket-004"); err != nil {
 		t.Fatal(err)
 	}
 	next, err = TicketNew(ctx, st, getenv, TicketNewRequest{Project: "demo", Title: "five", Actor: "op"})
@@ -173,7 +173,7 @@ func TestTicketDeleteKeepsBodyAndFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := TicketDelete(st, "demo/ticket-001"); err != nil {
+	if _, err := TicketDelete(context.Background(), st, getenv, "demo/ticket-001"); err != nil {
 		t.Fatal(err)
 	}
 	after, err := TicketShow(st, "demo/ticket-001")
@@ -208,7 +208,7 @@ func TestTicketRefErrors(t *testing.T) {
 	} {
 		_, err := TicketShow(st, ref)
 		wantCode(t, err, code)
-		_, err = TicketDelete(st, ref)
+		_, err = TicketDelete(context.Background(), st, getenv, ref)
 		wantCode(t, err, code)
 	}
 	_, err := TicketList(st, "nope")

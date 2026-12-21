@@ -151,7 +151,7 @@ func runTicketDelete(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	res, err := app.TicketDelete(st, inv.args.positional[0])
+	res, err := app.TicketDelete(inv.ctx, st, inv.getenv, inv.args.positional[0])
 	if err != nil {
 		return output{}, err
 	}

@@ -58,7 +58,7 @@ var commands = map[string]*command{
 	"run new": {
 		synopsis: "gm run new <project>/<ticket-id> [--actor <name>]",
 		flags:    flagSpec{"actor": true},
-		minArgs:  1, maxArgs: 1, mutating: true,
+		minArgs:  1, maxArgs: 1, mutating: true, run: runRunNew,
 	},
 	"run revise": {
 		synopsis: "gm run revise <project>/<run-id> --sha <sha> [--comment <text> | --comment -] [--actor <name>]",
@@ -78,12 +78,12 @@ var commands = map[string]*command{
 	"run stop": {
 		synopsis: "gm run stop <project>/<run-id> [--actor <name>]",
 		flags:    flagSpec{"actor": true},
-		minArgs:  1, maxArgs: 1, mutating: true,
+		minArgs:  1, maxArgs: 1, mutating: true, run: runRunStop,
 	},
 	"up": {
 		synopsis: "gm up [--listen <addr>]",
 		flags:    flagSpec{"listen": true},
-		mutating: true,
+		mutating: true, run: runUp,
 	},
 }
 

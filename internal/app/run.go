@@ -1,0 +1,285 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+
+	"github.com/vacuumware/gitomat/internal/gate"
+	"github.com/vacuumware/gitomat/internal/gitx"
+	"github.com/vacuumware/gitomat/internal/ids"
+	"github.com/vacuumware/gitomat/internal/runstate"
+	"github.com/vacuumware/gitomat/internal/store"
+	"github.com/vacuumware/gitomat/internal/workflow"
+)
+
+// run is a run loaded from its event log. queued is its run_queued event.
+type run struct {
+	st      *store.Store
+	project string
+	id      string
+	events  []runstate.Event
+	state   runstate.State
+}
+
+func (r *run) queued() runstate.Event { return r.events[0] }
+func (r *run) ticketID() string       { return store.TicketOfRun(r.id) }
+
+// loadRun replays a run's log. It returns nil for a run directory without a
+// run_queued event, which every reader ignores.
+func loadRun(st *store.Store, project, runID string) (*run, error) {
+	events, err := st.ReadEvents(project, runID)
+	if err != nil {
+		return nil, runLogError(err)
+	}
+	if len(events) == 0 {
+		return nil, nil
+	}
+	state, err := st.ReplayEvents(project, runID, events)
+	if err != nil {
+		return nil, runLogError(err)
+	}
+	return &run{st: st, project: project, id: runID, events: events, state: state}, nil
+}
+
+// append writes one event for the run and advances its state. The caller
+// holds the run's run.lock.
+func (r *run) append(e runstate.Event) error {
+	e.Project, e.TicketID, e.RunID = r.project, r.ticketID(), r.id
+	e, state, err := r.st.AppendEvent(r.project, r.id, e)
+	if err != nil {
+		return runLogError(err)
+	}
+	r.events, r.state = append(r.events, e), state
+	return nil
+}
+
+func runLogError(err error) error {
+	if errors.Is(err, store.ErrCorruptLog) {
+		return Errorf(CodeCorruptLog, "%v", err)
+	}
+	return Errorf(CodeIO, "%v", err)
+}
+
+// activeRun returns the non-terminal run among runs, or nil.
+func activeRun(runs []*run) *run {
+	for _, r := range runs {
+		if !r.state.Terminal() {
+			return r
+		}
+	}
+	return nil
+}
+
+func activeRunError(code string, ticket ids.Ref, active *run) error {
+	return &Error{
+		Code:    code,
+		Message: ticket.String() + " has an active run " + active.id + " (" + active.state.Status + ")",
+		Detail:  map[string]any{"run_id": active.id, "state": active.state.Status},
+	}
+}
+
+// lockTicket acquires project.lock, reconciles the project, and returns the
+// ticket's runs. A run of this ticket that cannot be read or repaired is an
+// error; problems of unrelated tickets are left to the daemon, which reports
+// them. A landing that stays pending is a valid state, not an error.
+func lockTicket(ctx context.Context, st *store.Store, getenv func(string) string, ticket ids.Ref) (*store.Lock, []*run, error) {
+	l, err := st.LockProject(ticket.Project)
+	if err != nil {
+		return nil, nil, Errorf(CodeIO, "%v", err)
+	}
+	all, problems := reconcile(ctx, st, getenv, ticket.Project, cliReconcile(st))
+	for _, p := range problems {
+		var appErr *Error
+		pending := errors.As(p.err, &appErr) && appErr.Code == CodeLandPending
+		if !pending && (p.runID == "" || store.TicketOfRun(p.runID) == ticket.ID) {
+			l.Release()
+			return nil, nil, p.err
+		}
+	}
+	var runs []*run
+	for _, r := range all {
+		if r.ticketID() == ticket.ID {
+			runs = append(runs, r)
+		}
+	}
+	return l, runs, nil
+}
+
+// RunNewResult is the payload of `gm run new`.
+type RunNewResult struct {
+	Project  string `json:"project"`
+	TicketID string `json:"ticket_id"`
+	RunID    string `json:"run_id"`
+	State    string `json:"state"`
+}
+
+// RunNew queues a fresh run of a ticket: under project.lock it freezes the
+// target branch tip as base, the ticket, and the workflow read from the base
+// tree, creates the archived ref, and appends run_queued (spec §4.1, §6).
+func RunNew(ctx context.Context, st *store.Store, getenv func(string) string, ref, actor string) (RunNewResult, error) {
+	if !ids.ValidActor(actor) {
+		return RunNewResult{}, actorRequired(actor)
+	}
+	ticketRef, err := parseTicketRef(st, ref)
+	if err != nil {
+		return RunNewResult{}, err
+	}
+	p, repo, err := projectRepo(st, getenv, ticketRef.Project)
+	if err != nil {
+		return RunNewResult{}, err
+	}
+	l, runs, err := lockTicket(ctx, st, getenv, ticketRef)
+	if err != nil {
+		return RunNewResult{}, err
+	}
+	defer l.Release()
+
+	ticket, err := st.ReadTicket(ticketRef.Project, ticketRef.ID)
+	if err != nil {
+		return RunNewResult{}, ticketStoreError(err)
+	}
+	if ticket.Deleted {
+		return RunNewResult{}, Errorf(CodeTicketDeleted, "%s is deleted", ticketRef)
+	}
+	if active := activeRun(runs); active != nil {
+		return RunNewResult{}, activeRunError(CodeTicketBusy, ticketRef, active)
+	}
+	ticketData, err := os.ReadFile(st.TicketPath(ticketRef.Project, ticketRef.ID))
+	if err != nil {
+		return RunNewResult{}, Errorf(CodeIO, "%v", err)
+	}
+	base, err := gitx.BranchSHA(ctx, repo, p.Branch)
+	if errors.Is(err, gitx.ErrBranchNotFound) {
+		return RunNewResult{}, Errorf(CodeNotFound, "branch %q of project %s does not exist in %s", p.Branch, ticketRef.Project, repo)
+	}
+	if err != nil {
+		return RunNewResult{}, Errorf(CodeIO, "%v", err)
+	}
+	workflowPath := store.WorkflowsDir + "/" + ticket.Workflow + ".md"
+	workflowData, err := gitx.ShowFile(ctx, repo, base, workflowPath)
+	if errors.Is(err, gitx.ErrPathNotFound) {
+		return RunNewResult{}, Errorf(CodeNotFound, "%s is not committed on branch %s", workflowPath, p.Branch)
+	}
+	if err != nil {
+		return RunNewResult{}, Errorf(CodeIO, "%v", err)
+	}
+	wf, err := workflow.Parse(workflowPath, workflowData)
+	if err != nil {
+		return RunNewResult{}, Errorf(CodeValidation, "%v", err)
+	}
+
+	runID, err := reserveRun(ctx, st, repo, ticketRef, base, ticketData, workflowData)
+	if err != nil {
+		return RunNewResult{}, Errorf(CodeIO, "create run: %v", err)
+	}
+	rl, err := st.LockRun(ticketRef.Project, runID)
+	if err != nil {
+		return RunNewResult{}, Errorf(CodeIO, "%v", err)
+	}
+	defer rl.Release()
+	r := &run{st: st, project: ticketRef.Project, id: runID}
+	err = r.append(runstate.Event{
+		Event: runstate.RunQueued, Actor: actor, BaseSHA: base, HeadSHA: base,
+		Detail: map[string]any{"workflow": wf.Name, "start_step": wf.Steps[0].ID},
+	})
+	if err != nil {
+		return RunNewResult{}, err
+	}
+	return RunNewResult{Project: r.project, TicketID: ticketRef.ID, RunID: runID, State: r.state.Status}, nil
+}
+
+// reserveRun allocates the next run ID, writes the frozen snapshots, and
+// creates the archived ref at start. An ID whose archived ref already exists
+// (refs outlive a lost or replaced state directory) stays reserved and the
+// next one is tried. The caller holds project.lock.
+func reserveRun(ctx context.Context, st *store.Store, repo string, ticket ids.Ref, start string, ticketData, workflowData []byte) (string, error) {
+	for {
+		runID, err := st.NextRunID(ticket.Project, ticket.ID)
+		if err != nil {
+			return "", err
+		}
+		if err := st.CreateRunDir(ticket.Project, runID); err != nil {
+			return "", err
+		}
+		if err := store.WriteFileAtomic(st.TicketSnapshotPath(ticket.Project, runID), ticketData, 0o644); err != nil {
+			return "", err
+		}
+		if err := store.WriteFileAtomic(st.WorkflowSnapshotPath(ticket.Project, runID), workflowData, 0o644); err != nil {
+			return "", err
+		}
+		err = gitx.CreateRef(ctx, repo, gitx.ArchivedRef(runID), start, "gm queue "+runID)
+		if errors.Is(err, gitx.ErrRefExists) {
+			continue
+		}
+		return runID, err
+	}
+}
+
+// RunStopResult is the payload of `gm run stop`.
+type RunStopResult struct {
+	RunID      string `json:"run_id"`
+	State      string `json:"state"`
+	Idempotent bool   `json:"idempotent"`
+}
+
+// RunStop cancels a queued, running, or waiting run by appending run_stopped.
+// The daemon notices the event, kills a running step's process group, and
+// then removes the worktree.
+func RunStop(ctx context.Context, st *store.Store, getenv func(string) string, ref, actor string) (RunStopResult, error) {
+	if !ids.ValidActor(actor) {
+		return RunStopResult{}, actorRequired(actor)
+	}
+	runRef, err := ids.ParseRunRef(ref)
+	if err != nil {
+		return RunStopResult{}, Errorf(CodeUsage, "%v", err)
+	}
+	if _, err := lookupProject(st, runRef.Project); err != nil {
+		return RunStopResult{}, err
+	}
+	l, runs, err := lockTicket(ctx, st, getenv, ids.Ref{Project: runRef.Project, ID: store.TicketOfRun(runRef.ID)})
+	if err != nil {
+		return RunStopResult{}, err
+	}
+	defer l.Release()
+
+	var r *run
+	for _, candidate := range runs {
+		if candidate.id == runRef.ID {
+			r = candidate
+		}
+	}
+	if r == nil {
+		return RunStopResult{}, Errorf(CodeNotFound, "run %s not found", runRef)
+	}
+	decision := gate.Check(r.state, gate.Request{Action: gate.Stop})
+	if decision.Code != "" {
+		return RunStopResult{}, Errorf(decision.Code, "cannot stop %s: run is %s", runRef, describeState(r.state))
+	}
+	res := RunStopResult{RunID: r.id, State: r.state.Status, Idempotent: decision.Idempotent}
+	if decision.Idempotent {
+		return res, nil
+	}
+	rl, err := st.LockRun(r.project, r.id)
+	if err != nil {
+		return RunStopResult{}, Errorf(CodeIO, "%v", err)
+	}
+	defer rl.Release()
+	mayHaveChild := r.state.Status == runstate.Running && daemonAlive(st)
+	if err := r.append(runstate.Event{Event: runstate.RunStopped, Actor: actor, Reason: runstate.Stopped}); err != nil {
+		return RunStopResult{}, err
+	}
+	if !mayHaveChild {
+		// The stop is already recorded; reconciliation retries a failed removal.
+		_ = RemoveRunWorktree(ctx, st, getenv, r.project, r.id)
+	}
+	res.State = r.state.Status
+	return res, nil
+}
+
+func describeState(s runstate.State) string {
+	if s.SupersededBy != "" {
+		return "superseded by " + s.SupersededBy
+	}
+	return s.Status
+}

@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"00000000-0000-0000-0000-000000000000"}
+{"type":"result","subtype":"error_max_turns","is_error":false,"duration_ms":90000,"num_turns":50}

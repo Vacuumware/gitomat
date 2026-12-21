@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/vacuumware/gitomat/internal/ids"
 )
@@ -78,4 +81,83 @@ func (s *Store) CreateRunDir(project, runID string) error {
 		}
 	}
 	return syncDir(s.RunsDir(project))
+}
+
+// ListRunIDs returns the IDs of every run directory of a project, ordered by
+// ticket number and then run number. It includes directories left without a
+// run_queued event by a crash; readers must skip those.
+func (s *Store) ListRunIDs(project string) ([]string, error) {
+	entries, err := os.ReadDir(s.RunsDir(project))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	type numbered struct {
+		id             string
+		ticket, number uint64
+	}
+	var runs []numbered
+	for _, e := range entries {
+		if !e.IsDir() || !ids.ValidRun(e.Name()) {
+			continue
+		}
+		ticket, number, err := runNumbers(e.Name())
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, numbered{e.Name(), ticket, number})
+	}
+	sort.Slice(runs, func(i, j int) bool {
+		if runs[i].ticket != runs[j].ticket {
+			return runs[i].ticket < runs[j].ticket
+		}
+		return runs[i].number < runs[j].number
+	})
+	out := make([]string, len(runs))
+	for i, r := range runs {
+		out[i] = r.id
+	}
+	return out, nil
+}
+
+// TicketOfRun returns the ticket ID a run ID belongs to.
+func TicketOfRun(runID string) string {
+	ticket, _, _ := strings.Cut(runID, "-run-")
+	return ticket
+}
+
+// NextRunID returns max existing run number + 1 for ticketID, counting run
+// directories without events too, so IDs are never reused. Callers must hold
+// project.lock and reserve the ID with CreateRunDir.
+func (s *Store) NextRunID(project, ticketID string) (string, error) {
+	runIDs, err := s.ListRunIDs(project)
+	if err != nil {
+		return "", err
+	}
+	var next uint64 = 1
+	for _, id := range runIDs {
+		if TicketOfRun(id) != ticketID {
+			continue
+		}
+		_, n, err := runNumbers(id)
+		if err != nil {
+			return "", err
+		}
+		next = max(next, n+1)
+	}
+	return fmt.Sprintf("%s-run-%03d", ticketID, next), nil
+}
+
+func runNumbers(runID string) (ticket, run uint64, err error) {
+	t, r, _ := strings.Cut(runID, "-run-")
+	ticket, err = strconv.ParseUint(strings.TrimPrefix(t, "ticket-"), 10, 64)
+	if err == nil {
+		run, err = strconv.ParseUint(r, 10, 64)
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("run number out of range: %s", runID)
+	}
+	return ticket, run, nil
 }
