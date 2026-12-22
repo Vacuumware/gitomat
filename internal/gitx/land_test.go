@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/vacuumware/gitomat/internal/gittest"
@@ -68,8 +69,8 @@ func TestLandBranchCheckoutFastForwards(t *testing.T) {
 	base, _, squash := candidate(t, repo, "main", map[string]string{"feature.go": "package f\n"})
 	gittest.WriteFile(t, repo, "notes.txt", "unrelated untracked file\n")
 
-	if on, err := gitx.CheckedOutOn(ctx, repo, "main"); err != nil || !on {
-		t.Fatalf("CheckedOutOn = %v, %v", on, err)
+	if dir, err := gitx.BranchCheckout(ctx, repo, "main"); err != nil || dir == "" {
+		t.Fatalf("BranchCheckout = %q, %v", dir, err)
 	}
 	if err := gitx.LandBranch(ctx, repo, "main", squash, base, "gm land ticket-001-run-001"); err != nil {
 		t.Fatal(err)
@@ -102,8 +103,8 @@ func TestLandBranchNonMainCheckout(t *testing.T) {
 func TestLandBranchBareUsesCAS(t *testing.T) {
 	repo := gittest.NewBare(t, "demo.git", "main")
 	base, _, squash := candidate(t, repo, "main", map[string]string{"a.go": "package a\n"})
-	if on, err := gitx.CheckedOutOn(ctx, repo, "main"); err != nil || on {
-		t.Fatalf("bare CheckedOutOn = %v, %v", on, err)
+	if dir, err := gitx.BranchCheckout(ctx, repo, "main"); err != nil || dir != "" {
+		t.Fatalf("bare BranchCheckout = %q, %v", dir, err)
 	}
 	if err := gitx.LandBranch(ctx, repo, "main", squash, base, "gm land ticket-001-run-001"); err != nil {
 		t.Fatal(err)
@@ -121,8 +122,8 @@ func TestLandBranchOtherCheckedOutBranchUsesCAS(t *testing.T) {
 	gittest.WriteFile(t, repo, "README.md", "local edit\n")
 	mainBefore := gittest.Git(t, repo, "rev-parse", "main")
 
-	if on, _ := gitx.CheckedOutOn(ctx, repo, "release"); on {
-		t.Fatal("CheckedOutOn(release) = true")
+	if dir, err := gitx.BranchCheckout(ctx, repo, "release"); err != nil || dir != "" {
+		t.Fatalf("BranchCheckout(release) = %q, %v", dir, err)
 	}
 	if err := gitx.LandBranch(ctx, repo, "release", squash, base, "gm land"); err != nil {
 		t.Fatal(err)
@@ -257,6 +258,194 @@ func TestLandBranchDirtyCheckout(t *testing.T) {
 			t.Fatalf("ignored file overwritten: %q", data)
 		}
 	})
+}
+
+// linkedCheckout returns repo, checked out on main, and a linked worktree of
+// it checked out on release.
+func linkedCheckout(t *testing.T) (repo, linked string) {
+	t.Helper()
+	repo = gittest.NewRepo(t, "demo", "main")
+	gittest.Git(t, repo, "branch", "release")
+	linked = filepath.Join(t.TempDir(), "release")
+	gittest.Git(t, repo, "worktree", "add", "--quiet", linked, "release")
+	return repo, linked
+}
+
+func TestBranchCheckoutFindsLinkedWorktree(t *testing.T) {
+	repo, linked := linkedCheckout(t)
+	dir, err := gitx.BranchCheckout(ctx, repo, "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := filepath.EvalSymlinks(linked); dir != want && dir != linked {
+		t.Fatalf("BranchCheckout(release) = %q, want %q", dir, linked)
+	}
+	if dir, err := gitx.BranchCheckout(ctx, linked, "main"); err != nil || dir == "" {
+		t.Fatalf("BranchCheckout(main) from linked worktree = %q, %v", dir, err)
+	}
+	if dir, err := gitx.BranchCheckout(ctx, repo, "nope"); err != nil || dir != "" {
+		t.Fatalf("BranchCheckout(nope) = %q, %v", dir, err)
+	}
+}
+
+func TestLandBranchLinkedWorktreeFastForwards(t *testing.T) {
+	repo, linked := linkedCheckout(t)
+	base, _, squash := candidate(t, repo, "release", map[string]string{"r.go": "package r\n"})
+	gittest.WriteFile(t, linked, "notes.txt", "unrelated untracked file\n")
+	mainBefore := gittest.Git(t, repo, "rev-parse", "main")
+
+	if err := gitx.LandBranch(ctx, repo, "release", squash, base, "gm land"); err != nil {
+		t.Fatal(err)
+	}
+	if tip := gittest.Git(t, repo, "rev-parse", "refs/heads/release"); tip != squash {
+		t.Fatalf("release = %s, want %s", tip, squash)
+	}
+	if head := gittest.Git(t, linked, "rev-parse", "HEAD"); head != squash {
+		t.Fatalf("linked HEAD = %s, want %s", head, squash)
+	}
+	if data, err := os.ReadFile(filepath.Join(linked, "r.go")); err != nil || string(data) != "package r\n" {
+		t.Fatalf("linked working tree not updated: %q, %v", data, err)
+	}
+	if status := gittest.Git(t, linked, "status", "--porcelain"); status != "?? notes.txt" {
+		t.Fatalf("linked status = %q", status)
+	}
+	if gittest.Git(t, repo, "rev-parse", "main") != mainBefore {
+		t.Fatal("main moved")
+	}
+	if status := gittest.Git(t, repo, "status", "--porcelain"); status != "" {
+		t.Fatalf("main checkout status = %q", status)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "r.go")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("main working tree was touched")
+	}
+}
+
+func TestLandBranchFromDetachedRepoUpdatesLinkedCheckout(t *testing.T) {
+	repo, linked := linkedCheckout(t)
+	base, _, squash := candidate(t, repo, "release", map[string]string{"r.go": "package r\n"})
+	gittest.Git(t, repo, "checkout", "--quiet", "--detach")
+	if err := gitx.LandBranch(ctx, repo, "release", squash, base, "gm land"); err != nil {
+		t.Fatal(err)
+	}
+	if head := gittest.Git(t, linked, "rev-parse", "HEAD"); head != squash {
+		t.Fatalf("linked HEAD = %s, want %s", head, squash)
+	}
+	if status := gittest.Git(t, linked, "status", "--porcelain"); status != "" {
+		t.Fatalf("linked status = %q", status)
+	}
+}
+
+func TestLandBranchDirtyLinkedWorktree(t *testing.T) {
+	for name, dirty := range map[string]func(t *testing.T, repo, linked string){
+		"tracked change": func(t *testing.T, _, linked string) {
+			gittest.WriteFile(t, linked, "README.md", "uncommitted\n")
+		},
+		"staged change": func(t *testing.T, _, linked string) {
+			gittest.WriteFile(t, linked, "staged.txt", "x\n")
+			gittest.Git(t, linked, "add", "staged.txt")
+		},
+		"colliding untracked file": func(t *testing.T, _, linked string) {
+			gittest.WriteFile(t, linked, "r.go", "operator's own\n")
+		},
+		"colliding ignored file": func(t *testing.T, repo, linked string) {
+			gittest.WriteFile(t, repo, ".git/info/exclude", "r.go\n")
+			gittest.WriteFile(t, linked, "r.go", "operator's own\n")
+			if st := gittest.Git(t, linked, "status", "--porcelain", "--ignored"); st != "!! r.go" {
+				t.Fatalf("fixture: status = %q, want r.go ignored", st)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, linked := linkedCheckout(t)
+			base, _, squash := candidate(t, repo, "release", map[string]string{"r.go": "package r\n"})
+			dirty(t, repo, linked)
+			before := gittest.Git(t, linked, "status", "--porcelain", "--ignored")
+
+			if err := gitx.LandBranch(ctx, repo, "release", squash, base, "gm land"); !errors.Is(err, gitx.ErrRepoDirty) {
+				t.Fatalf("err = %v, want ErrRepoDirty", err)
+			}
+			if tip := gittest.Git(t, repo, "rev-parse", "refs/heads/release"); tip != base {
+				t.Fatal("dirty landing moved the branch")
+			}
+			if after := gittest.Git(t, linked, "status", "--porcelain", "--ignored"); after != before {
+				t.Fatalf("linked status changed from %q to %q", before, after)
+			}
+			if strings.HasPrefix(name, "colliding") {
+				if data, _ := os.ReadFile(filepath.Join(linked, "r.go")); string(data) != "operator's own\n" {
+					t.Fatalf("operator file overwritten: %q", data)
+				}
+			}
+		})
+	}
+}
+
+func TestLandBranchMissingLinkedWorktree(t *testing.T) {
+	for name, remove := range map[string]func(t *testing.T, repo, linked string){
+		"missing": func(t *testing.T, _, linked string) {
+			if err := os.RemoveAll(linked); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"locked and missing": func(t *testing.T, repo, linked string) {
+			gittest.Git(t, repo, "worktree", "lock", linked)
+			if err := os.RemoveAll(linked); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, linked := linkedCheckout(t)
+			base, _, squash := candidate(t, repo, "release", map[string]string{"r.go": "package r\n"})
+			remove(t, repo, linked)
+
+			if _, err := gitx.BranchCheckout(ctx, repo, "release"); !errors.Is(err, gitx.ErrCheckoutMissing) {
+				t.Fatalf("BranchCheckout err = %v, want ErrCheckoutMissing", err)
+			}
+			if err := gitx.LandBranch(ctx, repo, "release", squash, base, "gm land"); !errors.Is(err, gitx.ErrCheckoutMissing) {
+				t.Fatalf("err = %v, want ErrCheckoutMissing", err)
+			}
+			if tip := gittest.Git(t, repo, "rev-parse", "refs/heads/release"); tip != base {
+				t.Fatal("landing moved the branch of a missing worktree")
+			}
+		})
+	}
+}
+
+func TestLandBranchMultipleCheckouts(t *testing.T) {
+	for name, setup := range map[string]func(t *testing.T, repo, linked string){
+		"two linked worktrees": func(t *testing.T, repo, _ string) {
+			gittest.Git(t, repo, "worktree", "add", "--quiet", "--force", filepath.Join(t.TempDir(), "release2"), "release")
+		},
+		"main and linked worktree": func(t *testing.T, repo, _ string) {
+			gittest.Git(t, repo, "checkout", "--quiet", "--ignore-other-worktrees", "release")
+		},
+		"second holder missing": func(t *testing.T, repo, _ string) {
+			second := filepath.Join(t.TempDir(), "release2")
+			gittest.Git(t, repo, "worktree", "add", "--quiet", "--force", second, "release")
+			if err := os.RemoveAll(second); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, linked := linkedCheckout(t)
+			base, _, squash := candidate(t, repo, "release", map[string]string{"r.go": "package r\n"})
+			setup(t, repo, linked)
+
+			if _, err := gitx.BranchCheckout(ctx, repo, "release"); !errors.Is(err, gitx.ErrMultipleCheckouts) {
+				t.Fatalf("BranchCheckout err = %v, want ErrMultipleCheckouts", err)
+			}
+			if err := gitx.LandBranch(ctx, repo, "release", squash, base, "gm land"); !errors.Is(err, gitx.ErrMultipleCheckouts) {
+				t.Fatalf("err = %v, want ErrMultipleCheckouts", err)
+			}
+			if tip := gittest.Git(t, repo, "rev-parse", "refs/heads/release"); tip != base {
+				t.Fatal("landing moved a branch held by several worktrees")
+			}
+			if status := gittest.Git(t, linked, "status", "--porcelain"); status != "" {
+				t.Fatalf("linked status = %q", status)
+			}
+		})
+	}
 }
 
 func TestLandBranchCheckoutIgnoresConfiguredMergeOptions(t *testing.T) {

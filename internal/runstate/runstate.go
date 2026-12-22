@@ -107,9 +107,6 @@ type State struct {
 	stepNames []string
 }
 
-// Terminal is the v0.1 name of Final.
-func (s State) Terminal() bool { return s.Final() }
-
 func (s State) Stale(branch string) bool {
 	return (s.Status == WaitingGate || s.Status == Accepted || s.Status == Unchecked) && branch != s.BaseSHA
 }
@@ -181,6 +178,10 @@ func (s *State) Apply(e Event) error {
 
 // applyV1 applies v0.1 events, including those that a v2 run shares before its
 // first v2 event.
+//
+// v0.1 replay compatibility (applyV1, State.Legacy, and the v0.1 handling in
+// progress and trace) stays through v0.x so existing run logs remain readable.
+// It is eligible for removal in v1.0, once v0.1 runs are archived.
 func (s *State) applyV1(e Event) error {
 	next := transition(s.Status, e)
 	if next == "" {

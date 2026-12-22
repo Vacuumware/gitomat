@@ -100,7 +100,7 @@ func PrepareLanding(ctx context.Context, st *store.Store, getenv func(string) st
 		return Landing{}, Errorf(CodeIO, "%v", err)
 	}
 	if dirty {
-		return Landing{}, Errorf(CodeRepoDirty, "%s has tracked changes on %s; commit or discard them before landing", repo, p.Branch)
+		return Landing{}, Errorf(CodeRepoDirty, "the checkout of %s in %s has tracked changes, is missing, or is checked out in several worktrees; commit or discard them (or prune or remove the extra worktrees) before landing", p.Branch, repo)
 	}
 
 	msg := gitx.SquashMessage(req.Title, req.TicketID, req.RunID, req.CandidateSHA)
@@ -218,12 +218,18 @@ func staleBranch(branch, current string) error {
 	}
 }
 
-// Only a checkout on the target branch is modified by landing.
+// Only a worktree, main or linked, checked out on the target branch is
+// modified by landing. One that is missing on disk, or several holding the
+// branch at once, block landing like tracked changes do, because their indexes
+// cannot all move together with the branch.
 func targetDirty(ctx context.Context, repo, branch string) (bool, error) {
-	onBranch, err := gitx.CheckedOutOn(ctx, repo, branch)
-	if err != nil || !onBranch {
+	dir, err := gitx.BranchCheckout(ctx, repo, branch)
+	if errors.Is(err, gitx.ErrCheckoutMissing) || errors.Is(err, gitx.ErrMultipleCheckouts) {
+		return true, nil
+	}
+	if err != nil || dir == "" {
 		return false, err
 	}
-	clean, err := gitx.TrackedClean(ctx, repo)
+	clean, err := gitx.TrackedClean(ctx, dir)
 	return !clean, err
 }

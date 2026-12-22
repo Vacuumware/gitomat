@@ -61,7 +61,7 @@ func TestPredicates(t *testing.T) {
 		Merged: {false, false, true}, Cancelled: {false, false, true}, Failed: {false, false, true},
 	} {
 		s := State{Status: status}
-		if got := [3]bool{s.Executing(), s.Busy(), s.Final()}; got != want || s.Terminal() != s.Final() {
+		if got := [3]bool{s.Executing(), s.Busy(), s.Final()}; got != want {
 			t.Errorf("%q: %v", status, got)
 		}
 		s.Legacy = true
