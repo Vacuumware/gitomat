@@ -10,6 +10,7 @@ import (
 
 	"github.com/vacuumware/gitomat/internal/gittest"
 	"github.com/vacuumware/gitomat/internal/store"
+	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
 func newStore(t *testing.T) (*store.Store, func(string) string) {
@@ -77,6 +78,28 @@ func TestInitCheckoutDefaults(t *testing.T) {
 	}
 	if cfg := gittest.Git(t, repo, "config", "--local", "--list"); strings.Contains(cfg, "gitomat") {
 		t.Fatalf("init wrote Git config: %s", cfg)
+	}
+}
+
+func TestStarterWorkflowRequiresChosenTestCommand(t *testing.T) {
+	_, err := workflow.Parse("default.md", []byte(store.StarterWorkflow))
+	if err == nil || !strings.Contains(err.Error(), "step test: check[0]: run requires an executable") {
+		t.Fatalf("starter workflow must fail until a test command is chosen, got %v", err)
+	}
+
+	for _, cmd := range []string{`["go", "test", "./..."]`, `["pytest"]`, `["npm", "test"]`, `["cargo", "test"]`} {
+		example := "#   run: " + cmd + "\n"
+		if !strings.Contains(store.StarterWorkflow, example) {
+			t.Errorf("starter workflow lacks commented example %q", example)
+		}
+		chosen := strings.Replace(store.StarterWorkflow, `- run: [""]`, "- run: "+cmd, 1)
+		wf, err := workflow.Parse("default.md", []byte(chosen))
+		if err != nil {
+			t.Fatalf("starter with %s: %v", cmd, err)
+		}
+		if got := wf.Steps[1].Check[0].Run; got[0] == "" {
+			t.Fatalf("starter with %s: run = %q", cmd, got)
+		}
 	}
 }
 

@@ -11,6 +11,9 @@ import (
 const WorkflowsDir = ".gitomat/workflows"
 
 // StarterWorkflow is the .gitomat/workflows/default.md written by gm init.
+// gm cannot know a project's language, so the test step's command is left
+// empty: the workflow fails validation ("run requires an executable") until
+// the operator picks one, rather than silently running the wrong tool.
 const StarterWorkflow = `---
 schema_version: 2
 name: default
@@ -20,7 +23,13 @@ steps:
     change: {runner: claude, timeout: 30m}
   - name: test
     check:
-      - run: ["go", "test", "./..."]
+      # Set your project's test command; this workflow is invalid until you do.
+      # Examples:
+      #   run: ["go", "test", "./..."]
+      #   run: ["pytest"]
+      #   run: ["npm", "test"]
+      #   run: ["cargo", "test"]
+      - run: [""]
         timeout: 10m
     on_reject: implement
   - name: review

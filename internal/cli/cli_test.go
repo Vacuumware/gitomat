@@ -75,7 +75,8 @@ func TestInitJSONRegistersRepo(t *testing.T) {
 	if len(data) != 5 {
 		t.Fatalf("init payload must have exactly 5 keys: %s", r.stdout)
 	}
-	if !strings.Contains(r.stderr, `git add .gitomat && git commit -m "Add gitomat workflow"`) {
+	if !strings.Contains(r.stderr, "Set the test step's run command") ||
+		!strings.Contains(r.stderr, `git add .gitomat && git commit -m "Add gitomat workflow"`) {
 		t.Fatalf("missing commit hint on stderr: %q", r.stderr)
 	}
 

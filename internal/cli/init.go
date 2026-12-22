@@ -40,7 +40,8 @@ func runInit(inv *invocation) (output, error) {
 func initHint(res app.InitResult) string {
 	switch {
 	case res.WorkflowScaffolded:
-		return fmt.Sprintf("wrote %s/default.md (not committed). Commit it on %s before the first gm run new:\n"+
+		return fmt.Sprintf("wrote %s/default.md (not committed). Set the test step's run command for your project, "+
+			"then commit it on %s before the first gm run new:\n"+
 			"  git add .gitomat && git commit -m \"Add gitomat workflow\"\n", store.WorkflowsDir, res.Branch)
 	case res.HasWorkflows:
 		return ""
