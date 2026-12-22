@@ -15,7 +15,7 @@
 {{else if or .Deleted (ne .Phase "not_started")}}<p class="gm-empty">No runs to show.</p>
 {{else}}<div class="sb-card__body">
 <p>No runs yet. Start one with</p>
-<pre class="gm-code">gm run new {{.Project}}/{{.TicketID}}</pre>
+<pre class="gm-code">gm run new {{.Handle}}</pre>
 </div>
 {{end}}</section>
 

@@ -137,7 +137,7 @@ No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket li
 
 ### Ticket page
 1. Title, handle, phase, and a `deleted` badge if deleted. Problems, if any.
-2. **Runs**, newest first. Each links to its page and shows its number, state label, lineage or forward link, `base → head`, queued time, and the short merge commit if merged. A ticket without runs shows the command `gm run new gitomat/ticket-020`, unless it is deleted.
+2. **Runs**, newest first. Each links to its page and shows its number, state label, lineage or forward link, `base → head`, queued time, and the short merge commit if merged. A ticket without runs shows the command `gm run new gitomat/020`, unless it is deleted.
 3. **Description**: workflow, creator, creation time, and the body.
 
 ### Run page

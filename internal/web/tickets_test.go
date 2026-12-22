@@ -136,7 +136,7 @@ func TestTicketsWithoutRunsAndDeletedTickets(t *testing.T) {
 	cliData[app.Ticket](f, "ticket", "new", "demo", "--title", "Later", "--body", "**Rendered** <b>text</b>", "--actor", "alice")
 	const (
 		path    = "/projects/demo/tickets/ticket-002"
-		command = "gm run new demo/ticket-002"
+		command = "gm run new demo/002"
 	)
 	wantContains(t, f.page("/"), "Not started", `href="`+path+`"`, "demo/002 · 0 runs")
 	wantContains(t, f.page(path), "Not started", command, "<strong>Rendered</strong> &lt;b&gt;text&lt;/b&gt;")
