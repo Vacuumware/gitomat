@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/gittest"
 	"github.com/vacuumware/gitomat/internal/store"
+	"github.com/vacuumware/gitomat/internal/version"
 )
 
 type result struct {
@@ -318,5 +320,64 @@ func TestParseArgs(t *testing.T) {
 	}
 	if !wantsJSON([]string{"x", "--json"}) || wantsJSON([]string{"--", "--json"}) {
 		t.Fatal("wantsJSON")
+	}
+}
+
+func TestVersion(t *testing.T) {
+	h := newHarness(t)
+	for _, args := range [][]string{{"version", "--json"}, {"--version", "--json"}, {"--json", "--version"}} {
+		r := h.run(args...)
+		if r.code != 0 {
+			t.Fatalf("%v: exit %d\nstdout %s\nstderr %s", args, r.code, r.stdout, r.stderr)
+		}
+		m := r.envelope(t)
+		data := m["data"].(map[string]any)
+		if m["ok"] != true || data["version"] == "" {
+			t.Fatalf("%v: payload = %s", args, r.stdout)
+		}
+		if d, present := data["dirty"]; present {
+			if _, ok := d.(bool); !ok {
+				t.Fatalf("%v: dirty must be a bool when recorded: %s", args, r.stdout)
+			}
+		}
+	}
+
+	for _, args := range [][]string{{"version"}, {"--version"}} {
+		r := h.run(args...)
+		if r.code != 0 || !strings.HasPrefix(r.stdout, "gm ") {
+			t.Fatalf("%v: exit %d stdout %q", args, r.code, r.stdout)
+		}
+	}
+
+	if r := h.run("version", "extra", "--json"); r.code != 1 || r.errorCode(t) != app.CodeUsage {
+		t.Fatalf("extra argument: %s", r.stdout)
+	}
+	if r := h.run("ticket", "--version", "--json"); r.code == 0 {
+		t.Fatalf("--version after a command word must be rejected: %s", r.stdout)
+	}
+	if r := h.run("--help"); !strings.Contains(r.stdout, "gm version") || !strings.Contains(r.stdout, "--version") {
+		t.Fatalf("top usage misses version: %s", r.stdout)
+	}
+
+	h.env["GM_WORKER_RUN"] = "x"
+	if r := h.run("--version"); r.code != 0 {
+		t.Fatalf("version must work inside a worker run: exit %d %s", r.code, r.stderr)
+	}
+}
+
+func TestVersionText(t *testing.T) {
+	yes, no := true, false
+	got := versionText(version.Info{Version: "v0.2.0", Commit: "abc123", CommitTime: "2026-12-21T06:38:11Z", Dirty: &yes, GoVersion: "go1.24.0"})
+	want := "gm v0.2.0\ncommit:      abc123 (dirty)\ncommit time: 2026-12-21T06:38:11Z\ngo:          go1.24.0\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	for _, dirty := range []*bool{&no, nil} {
+		if got := versionText(version.Info{Version: "v0.2.0", Commit: "abc123", Dirty: dirty}); got != "gm v0.2.0\ncommit:      abc123\n" {
+			t.Fatalf("dirty=%v: %q", dirty, got)
+		}
+	}
+	if got := versionText(version.Info{Version: "devel"}); got != "gm devel\n" {
+		t.Fatalf("minimal: %q", got)
 	}
 }

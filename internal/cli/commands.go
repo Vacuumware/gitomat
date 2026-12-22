@@ -25,7 +25,7 @@ var groups = map[string][]string{
 }
 
 // topLevel is the order commands appear in usage output.
-var topLevel = []string{"init", "ticket", "status", "workflow", "run", "up"}
+var topLevel = []string{"init", "ticket", "status", "workflow", "run", "up", "version"}
 
 var commands = map[string]*command{
 	"init": {
@@ -107,6 +107,10 @@ var commands = map[string]*command{
 		flags:    flagSpec{"listen": true},
 		mutating: true, run: runUp,
 	},
+	"version": {
+		synopsis: "gm version\n       gm --version",
+		run:      runVersion,
+	},
 }
 
 func init() {
@@ -130,7 +134,7 @@ func topUsage() string {
 		}
 		fmt.Fprintf(&b, "  %s\n", indentSynopsis(commands[name].synopsis))
 	}
-	b.WriteString("\nGlobal flags:\n  --json      print one JSON object on stdout\n  -h, --help  show help\n")
+	b.WriteString("\nGlobal flags:\n  --json      print one JSON object on stdout\n  -h, --help  show help\n  --version   show version (before any command)\n")
 	return b.String()
 }
 

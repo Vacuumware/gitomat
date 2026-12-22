@@ -94,6 +94,36 @@ func TestEndToEnd(t *testing.T) {
 	}
 }
 
+// TestVersionLdflags checks that a release build's -ldflags override reaches
+// gm --version alongside the build info go build embeds.
+func TestVersionLdflags(t *testing.T) {
+	t.Parallel()
+	gm := filepath.Join(t.TempDir(), "gm")
+	build := exec.Command("go", "build", "-o", gm,
+		"-ldflags", "-X github.com/vacuumware/gitomat/internal/version.override=v9.9.9-test", "./cmd/gm")
+	build.Dir = filepath.Join("..", "..")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	out, err := exec.Command(gm, "--version", "--json").Output()
+	if err != nil {
+		t.Fatalf("gm --version: %v", err)
+	}
+	var env struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Version   string `json:"version"`
+			GoVersion string `json:"go_version"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(out, &env); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if !env.OK || env.Data.Version != "v9.9.9-test" || env.Data.GoVersion == "" {
+		t.Fatalf("version payload = %s", out)
+	}
+}
+
 // factory is one state directory with the project "demo", driven only through
 // the gm binary in bin.
 type factory struct {

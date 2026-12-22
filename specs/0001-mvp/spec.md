@@ -553,6 +553,8 @@ type Result struct {
 | 4 | `gm run` | `gm run new <project>/<ticket-id>` — queue a fresh run using the ticket's workflow; `gm run revise <project>/<run-id> --sha <sha> [--comment <text> \| --comment -]` — Comment & revise; `gm run update <project>/<run-id> --sha <sha>` — Update & re-check; `gm run approve <project>/<run-id> --sha <sha>` — Approve & merge; `gm run stop <project>/<run-id>` — cancel a queued, running, or waiting run |
 | 5 | `gm up` | `gm up [--listen <addr>]` — foreground daemon + phone webpage |
 
+`gm version` (alias `gm --version`, accepted only before any command word) is read-only, allowed inside worker runs, and reports `{"version", "commit", "commit_time", "dirty", "go_version"}` from `runtime/debug.ReadBuildInfo()`. `commit`, `commit_time` (the commit's time; Go records no build time), and `dirty` come from the `vcs.*` settings every `go build` of a Git checkout embeds; fields the build did not record are omitted. `version` is the main module version, else `devel`, and release builds override it with `-ldflags "-X github.com/vacuumware/gitomat/internal/version.override=v0.2.0"`.
+
 **1. `gm init [<path>] [--name <project>] [--branch <name>]`**
 - `<path>` defaults to `.`; `~/` is supported. It must be a Git repo (checkout or bare).
 - `--name` defaults to the directory basename. If that name is already registered, fail (exit 1) and tell the user to pass `--name`.

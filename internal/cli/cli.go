@@ -136,6 +136,8 @@ func resolveCommand(args []string) (*command, []string, string, error) {
 			rest = append(rest, arg)
 		case arg == "-h" || arg == "--help":
 			help = true
+		case arg == "--version" && len(words) == 0:
+			words = append(words, "version")
 		case strings.HasPrefix(arg, "-"):
 			return nil, nil, "", usageErrorf("unknown flag %s before command", arg)
 		default:
