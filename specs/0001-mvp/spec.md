@@ -8,7 +8,7 @@ Technical specification for `specs/0001-mvp/intent.md`. Read `VISION.md`, `AGENT
 - Dependencies: Go standard library (Go ≥ 1.24 for `os.OpenInRoot`) plus `go.yaml.in/yaml/v3`. All YAML is decoded with `decoder.KnownFields(true)`. Direct and transitive dependencies must be MIT, BSD, Apache-2.0, or ISC.
 - Plain `flake.nix` dev shell (Go, golangci-lint). `gm` itself must build with plain `go build` and needs no Nix at runtime.
 - Runtime tools on the VM: `git` ≥ 2.40 (for `git merge-tree --write-tree`), `claude`, `codex`, `bubblewrap` (for the Codex sandbox).
-- Target: Linux, 1 vCPU / 1 GB RAM + swap. `gm up` runs as a `systemd --user` service with default cgroup cleanup (`KillMode=control-group`).
+- Target: Linux, 1 vCPU / 1 GB RAM + swap. `gm up` runs as a `systemd --user` service with default cgroup cleanup (`KillMode=control-group`). `contrib/systemd/gitomat.service` is the reference unit (`Type=simple`, `Restart=on-failure`, `TimeoutStopSec=30`, explicit `PATH`); `contrib/README.md` covers lingering, logs, and binary upgrades.
 - Code style (`AGENTS.md`): clean, idiomatic, self-explanatory Go prioritizing readability; comments explain only current state and non-obvious "why" (e.g. why `exec` steps check only tracked modifications) — never restate obvious code or include chat/history.
 - Single data path: CLI (`--json`) and webpage call the same internal Go functions and structs for reads, actions, diffs, and approval checks. Ports & Adapters boundaries follow `AGENTS.md`.
 

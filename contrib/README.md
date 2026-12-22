@@ -1,5 +1,54 @@
 # contrib
 
+## Service: `systemd/gitomat.service`
+
+A reference `systemd --user` unit that keeps `gm up` running. It expects `gm`
+at `~/.local/bin/gm`; edit `ExecStart` if yours lives elsewhere. The user
+manager does not read your shell profile, so `git`, `claude`, and `codex` must
+be on the unit's `PATH` too. Add their directories to it (`command -v claude`
+shows where one is). The unit sets no other environment; add
+`Environment=GM_LISTEN=...` or `GM_STATE_DIR=...` lines if you need them.
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp contrib/systemd/gitomat.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now gitomat
+```
+
+User services stop when your last session ends. To keep `gm up` running after
+you log out and start it at boot, enable lingering once:
+
+```sh
+loginctl enable-linger "$USER"
+```
+
+Logs (`gm up` writes to stderr, which goes to the journal):
+
+```sh
+systemctl --user status gitomat
+journalctl --user -u gitomat -f
+```
+
+On stop, `gm up` sends running steps `SIGTERM`, waits up to `kill_grace`
+(default 10s), then kills them; any processes left over are removed with the
+service's cgroup. Keep `TimeoutStopSec` above `kill_grace`. Runs interrupted by
+a stop or restart are marked failed (`interrupted`) on the next start, with
+their worktrees kept; resume them from the Web UI or with `gm run resume`.
+
+### Upgrading `gm`
+
+Build the new binary next to the old one, rename it into place, and restart.
+`mv` within one filesystem is atomic, so the path never holds a partial binary,
+and the running process keeps its old copy until the restart:
+
+```sh
+go build -o ~/.local/bin/gm.new ./cmd/gm
+~/.local/bin/gm.new version
+mv ~/.local/bin/gm.new ~/.local/bin/gm
+systemctl --user restart gitomat
+```
+
 ## Notifications: `notify-webhook.sh`
 
 `gm` can run a command of your choice when a run enters a state you care about.

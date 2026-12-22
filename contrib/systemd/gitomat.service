@@ -1,0 +1,28 @@
+# Reference systemd user unit for `gm up`. See contrib/README.md.
+#
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   cp contrib/systemd/gitomat.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now gitomat
+#   loginctl enable-linger "$USER"
+
+[Unit]
+Description=Gitomat software factory (gm up)
+Documentation=https://gitomat.com
+
+[Service]
+Type=simple
+# The user manager does not read shell profiles, so gm, git, claude, and codex
+# must all be on this PATH. %h expands to the home directory.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/gm up
+Restart=on-failure
+RestartSec=5
+# gm up gives running steps kill_grace (default 10s) after SIGTERM; this must
+# stay above it. Leftover step processes are then removed with the cgroup.
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
