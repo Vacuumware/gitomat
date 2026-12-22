@@ -293,21 +293,7 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	check("update conflict", all(`<(?:span class="sb-card__meta"|li class="sb-mono"|code)>(.*?)</(?:span|li|code)>`, card(body, "Update conflict")), conflict)
 
 	const resultPattern = `<div class="gm-result">(.*?)</div>`
-	var checks, reviews, actions []string
-	for _, c := range d.Checks {
-		s := "fail " + c.Name
-		if c.Passed {
-			s = "pass " + c.Name
-		}
-		if c.Round != 0 {
-			s += fmt.Sprintf(" · round %d", c.Round)
-		}
-		if c.Reason != "" {
-			s += " · " + c.Reason
-		}
-		checks = append(checks, collapse(s+" "+c.Message+" "+strings.Join(c.Paths, " ")))
-	}
-	check("checks", all(resultPattern, card(body, "Checks")), checks)
+	var reviews, actions []string
 	for _, r := range d.Reviews {
 		reviews = append(reviews, collapse(fmt.Sprintf("%s %s Round %d %s", r.Step, r.Verdict, r.Round, r.Summary)))
 	}

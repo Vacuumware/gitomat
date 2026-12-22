@@ -147,11 +147,10 @@ No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket li
 1. **Header**: ticket title, ticket handle as a link to the ticket page, run handle, state badge, and lineage or forward link.
 2. **Notices**: error, stale, and update conflict (see below). A `rejected` run still leads calmly with its evaluator and finding counts.
 3. **Facts**, including the raw reason code. The message of a failed run is in its notice instead.
-4. **Review**: verdicts with their findings, in a `<details>` element. Its summary line counts the findings on the current commit, for example `Review · 2 findings`. It is open for a `rejected` run and collapsed for every other. Verdicts on the current commit come first. Each is headed by its evaluator and outcome, with a green badge for `pass`, amber for `fail`, red for `error`, and plain grey for any other outcome. Verdicts on earlier commits follow in one collapsed `Earlier rounds (N)` `<details>` element, where N counts their distinct round numbers; it is left out if there are none. Their outcome badges are plain grey, and there are no `stale` markers. A blank evaluator summary is omitted. Lines and space separate verdicts and findings; findings are not indented, so their text has the full width of a phone.
-5. **Checks**.
-6. **Diff**. Each file that can be previewed (§6) has a **Preview** link.
-7. **Artifacts**, if any.
-8. **Actions**, last, if any is available. No link jumps to them.
+4. **Review**: verdicts with their findings, in a `<details>` element. Its summary line counts the findings on the current commit, for example `Review · 2 findings`. It is open for a `rejected` run and collapsed for every other. Verdicts on the current commit come first. Each is headed by its evaluator and outcome, with a green badge for `pass`, amber for `fail`, red for `error`, and plain grey for any other outcome. Verdicts on earlier commits follow in one collapsed `Earlier rounds (N)` `<details>` element, where N counts their distinct round numbers; it is left out if there are none. Their outcome badges are plain grey, and there are no `stale` markers. A blank evaluator summary is omitted. Lines and space separate verdicts and findings; findings are not indented, so their text has the full width of a phone. Command evaluators (`run` checks) are verdicts like agent reviewers: each shows its evaluator name, outcome badge, step and round, and its output and findings as plain text. There is no separate Checks card; `gm status --json` still reports `checks`.
+5. **Diff**. Each file that can be previewed (§6) has a **Preview** link.
+6. **Artifacts**, if any.
+7. **Actions**, last, if any is available. No link jumps to them.
 
 The page does not show the frozen ticket, the decision trace, or the failed worktree. The CLI and the run's files still have them. No page shows a worktree path: where a message, summary, or finding (its text or its file name) on the run page contains the path of the run's worktree, the page writes `(worktree)`, and files inside it are shown relative to it.
 
@@ -193,7 +192,7 @@ Markdown is rendered with `github.com/yuin/goldmark`. HC has approved it, and `A
 | Ticket bodies | Markdown |
 | Summaries and finding messages from agent evaluators, including v0.1 reviews | Markdown |
 | Summaries and findings from command evaluators, or with outcome `error` | Preformatted plain text, because they hold test output or error messages |
-| Titles, file names, check messages, problems, and other fields | Plain text |
+| Titles, file names, problems, and other fields | Plain text |
 | Changed `.md` files in a run | Markdown, on the preview page |
 
 ### Safety rules

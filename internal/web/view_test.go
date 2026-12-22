@@ -343,14 +343,13 @@ func TestHideWorktree(t *testing.T) {
 	)
 	d := app.RunDetail{
 		RunSummary: app.RunSummary{Message: text},
-		Checks:     []app.Check{{Message: text}},
 		Reviews:    []app.Review{{Summary: text}},
 		Findings:   []verdict.Finding{{Message: text}},
 		Verdicts:   []app.EvaluatorVerdict{{Summary: text, Findings: []verdict.Finding{{Message: text}}}},
 	}
 	hideWorktree(&d, path)
 	for _, got := range []string{
-		d.Message, d.Checks[0].Message, d.Reviews[0].Summary, d.Findings[0].Message,
+		d.Message, d.Reviews[0].Summary, d.Findings[0].Message,
 		d.Verdicts[0].Summary, d.Verdicts[0].Findings[0].Message,
 	} {
 		if want := "in (worktree): a.go:3"; got != want {

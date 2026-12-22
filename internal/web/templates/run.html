@@ -63,19 +63,6 @@
 </details>
 
 <section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Checks</h2></div>
-<div class="sb-card__body">
-{{range .Checks}}
-<div class="gm-result">
-<p><span class="sb-badge {{if .Passed}}sb-badge--ok{{else}}sb-badge--error{{end}}">{{if .Passed}}pass{{else}}fail{{end}}</span> {{.Name}}{{with .Round}} · round {{.}}{{end}}{{with .Reason}} · {{.}}{{end}}</p>
-{{with .Message}}<p class="gm-text">{{.}}</p>{{end}}
-{{with .Paths}}<ul>{{range .}}<li class="sb-mono">{{.}}</li>{{end}}</ul>{{end}}
-</div>
-{{else}}No results for the current commit.{{end}}
-</div>
-</section>
-
-<section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Diff</h2>{{if .DiffAvailable}}<span class="sb-card__meta">{{len .Diff.Files}} file{{if ne (len .Diff.Files) 1}}s{{end}} <span class="gm-added">+{{.Added}}</span> <span class="gm-deleted">−{{.Deleted}}</span></span>{{end}}</div>
 {{if not .DiffAvailable}}<p class="gm-empty">The diff cannot be read from the registered repo.</p>
 {{else if .Diff.Files}}

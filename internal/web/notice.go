@@ -83,9 +83,6 @@ func hideWorktree(d *app.RunDetail, path string) {
 		}
 	}
 	d.Message = hide(d.Message)
-	for i := range d.Checks {
-		d.Checks[i].Message = hide(d.Checks[i].Message)
-	}
 	for i := range d.Reviews {
 		d.Reviews[i].Summary = hide(d.Reviews[i].Summary)
 	}
