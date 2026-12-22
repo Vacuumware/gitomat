@@ -282,6 +282,10 @@ func (e *execution) cancelWhenEnded(ctx context.Context, cancel context.CancelFu
 	}
 }
 
+// changeGuards names gm's own checks that a change commit passed before
+// change_finished is recorded, so the log tells them apart from workflow checks.
+var changeGuards = []string{"ancestry", "protected_paths"}
+
 func (e *execution) change(ctx context.Context, step workflow.Step) error {
 	c := step.Change
 	_, err := e.invoke(ctx, step.Name, workflow.Evaluator{ID: step.Name, Runner: c.Runner, Model: c.Model, Timeout: c.Timeout, Prompt: c.Prompt}, false)
@@ -320,6 +324,7 @@ func (e *execution) change(ctx context.Context, step workflow.Step) error {
 	}
 	finished := e.event(runstate.ChangeFinished, step.Name)
 	finished.HeadSHA = head
+	finished.Detail["guards"] = changeGuards
 	if err = r.append(finished); err != nil {
 		return err
 	}

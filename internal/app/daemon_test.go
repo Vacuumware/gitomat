@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,6 +160,22 @@ func TestCrossModelWorkflowReachesGate(t *testing.T) {
 	started := r.events[1]
 	if started.Runner != "codex" || started.Model != "writer-model" || started.Detail["runner_version"] != "fake" {
 		t.Fatal(started)
+	}
+	for _, e := range r.events {
+		switch e.Event {
+		case runstate.ChangeFinished:
+			if fmt.Sprint(e.Detail["guards"]) != "[ancestry protected_paths]" {
+				t.Errorf("change_finished guards = %v", e.Detail["guards"])
+			}
+		case runstate.EvaluatorStarted:
+			if _, ok := e.Detail["cmd"]; e.Step == "test" && !ok {
+				t.Errorf("exec evaluator_started lacks cmd: %+v", e)
+			}
+		case runstate.EvaluatorFinished:
+			if _, ok := e.Detail["exit_code"]; !ok {
+				t.Errorf("evaluator_finished lacks exit_code: %+v", e)
+			}
+		}
 	}
 	head := r.state.HeadSHA
 	if ref := gittest.Git(t, f.repo, "rev-parse", gitx.ArchivedRef(testRun)); ref != head {

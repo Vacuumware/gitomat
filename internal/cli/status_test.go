@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -247,6 +248,33 @@ func TestVerdictAndDecisionText(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Errorf("missing %s in %s", want, text)
 			}
+		}
+	}
+}
+
+func TestLogTextExplainsGuardsAndExecSteps(t *testing.T) {
+	var events []runstate.Event
+	for _, line := range []string{
+		`{"seq":1,"event":"change_finished","step":"implement","round":1,"commit_sha":"aaaaaaaaaaaa","head_sha":"bbbbbbbbbbbb","detail":{"guards":["ancestry","protected_paths"]}}`,
+		`{"seq":2,"event":"evaluator_started","step":"test","round":1,"detail":{"evaluator":"test","attempt":1,"cmd":["go","test","./..."]}}`,
+		`{"seq":3,"event":"evaluator_finished","step":"test","round":1,"detail":{"evaluator":"test","outcome":"pass","summary":"","exit_code":0,"duration_ms":1500}}`,
+		`{"seq":4,"event":"check_passed"}`,
+	} {
+		var e runstate.Event
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, e)
+	}
+	lines := strings.Split(logText(app.RunLogResult{Events: events}), "\n")
+	for i, want := range []string{
+		` change_finished step=implement round=1 commit=aaaaaaa head=bbbbbbb guards=ancestry,protected_paths`,
+		` evaluator_started step=test round=1 cmd="go test ./..." evaluator="test"`,
+		` evaluator_finished step=test round=1 exit_code=0 duration=1.5s evaluator="test" outcome="pass"`,
+		` check_passed check="gm guards"`,
+	} {
+		if !strings.HasSuffix(lines[i], want) {
+			t.Errorf("line %d = %q, want suffix %q", i+1, lines[i], want)
 		}
 	}
 }

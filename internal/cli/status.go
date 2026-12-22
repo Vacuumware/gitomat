@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/vacuumware/gitomat/internal/app"
+	"github.com/vacuumware/gitomat/internal/runstate"
 )
 
 func runStatus(inv *invocation) (output, error) {
@@ -217,22 +218,63 @@ func logText(log app.RunLogResult) string {
 		field("reason", e.Reason)
 		field("parent", e.ParentRunID)
 		field("superseded_by", e.SupersededBy)
+		if (e.Event == runstate.CheckPassed || e.Event == runstate.CheckFailed) && e.Step == "" {
+			field("check", fmt.Sprintf("%q", app.GuardsCheck))
+		}
 		field("commit", short(e.CommitSHA))
+		field("head", short(e.HeadSHA))
 		field("merged", short(e.MergedSHA))
 		if log.StaleVerdicts[e.Seq] {
 			field("stale", "true")
 		}
-		if next, ok := e.Detail["next_round"]; ok {
-			field("next_round", fmt.Sprint(next))
+		for _, key := range []string{"next_round", "exit_code"} {
+			if v, ok := e.Detail[key]; ok {
+				field(key, fmt.Sprint(v))
+			}
+		}
+		if ms, ok := detailNumber(e.Detail["duration_ms"]); ok {
+			field("duration", (time.Duration(ms) * time.Millisecond).String())
+		}
+		field("guards", strings.Join(detailStrings(e.Detail["guards"]), ","))
+		if cmd := detailStrings(e.Detail["cmd"]); len(cmd) > 0 {
+			field("cmd", fmt.Sprintf("%q", oneLine(strings.Join(cmd, " "))))
 		}
 		for _, key := range []string{"evaluator", "rule", "next_step", "outcome", "verdict", "summary", "comment", "message"} {
-			if v, ok := e.Detail[key].(string); ok {
+			if v, ok := e.Detail[key].(string); ok && v != "" {
 				field(key, fmt.Sprintf("%q", v))
 			}
 		}
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// detailStrings and detailNumber accept a detail value both as recorded in Go
+// and as decoded from the JSONL log.
+func detailStrings(v any) []string {
+	switch v := v.(type) {
+	case []string:
+		return v
+	case []any:
+		var res []string
+		for _, s := range v {
+			res = append(res, fmt.Sprint(s))
+		}
+		return res
+	}
+	return nil
+}
+
+func detailNumber(v any) (int64, bool) {
+	switch v := v.(type) {
+	case float64:
+		return int64(v), true
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	}
+	return 0, false
 }
 
 func orNone(s string) string {
