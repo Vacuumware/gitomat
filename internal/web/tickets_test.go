@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/gittest"
@@ -128,6 +129,34 @@ func TestLineage(t *testing.T) {
 	closed := f.page("/projects/demo?state=closed")
 	wantContains(t, closed, `href="`+childPath+`"`, "cancelled")
 	wantMissing(t, closed, `href="`+firstRunPath+`"`, "superseded")
+}
+
+// TestRelativeTimes follows the time of a run's latest status change on the
+// ticket rows of both tabs and on the run page.
+func TestRelativeTimes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	stamp := func(at time.Time) string {
+		return `<time class="gm-ago" datetime="` + at.UTC().Format(time.RFC3339) + `" title="` + utc(at) + `">just now</time>`
+	}
+	detail := func() app.RunDetail { return cliData[app.RunDetail](f, "status", "demo/"+firstRun) }
+
+	queued := detail()
+	if !queued.UpdatedAt.Equal(queued.QueuedAt) {
+		t.Errorf("queued run updated at %s, queued at %s", queued.UpdatedAt, queued.QueuedAt)
+	}
+	wantContains(t, f.page("/"), `<span class="gm-note">· `+stamp(queued.UpdatedAt)+`</span>`)
+	wantContains(t, f.page(firstRunPath), stamp(queued.UpdatedAt)+`</p>`)
+
+	f.post(firstRunPath+"/stop", nil)
+	stopped := detail()
+	if stopped.State != runstate.Cancelled || stopped.UpdatedAt.Before(queued.UpdatedAt) {
+		t.Errorf("stopped run = %+v", stopped.RunSummary)
+	}
+	closed := f.page("/?state=closed")
+	wantContains(t, closed, `href="`+firstRunPath+`"`, `<span class="gm-note">· `+stamp(stopped.UpdatedAt)+`</span>`)
+	wantContains(t, f.page(firstRunPath), stamp(stopped.UpdatedAt)+`</p>`)
+	wantMissing(t, closed, "<script")
 }
 
 func TestTicketsWithoutRunsAndDeletedTickets(t *testing.T) {

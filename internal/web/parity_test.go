@@ -167,6 +167,9 @@ func wantListedTickets(tickets []app.TicketDetail) []string {
 			if r.Stale {
 				row += " stale"
 			}
+			if !r.UpdatedAt.IsZero() {
+				row += " · " + app.TimeAgo(r.UpdatedAt, time.Now())
+			}
 			rows = append(rows, row)
 		}
 	}
@@ -201,6 +204,9 @@ func wantListedSteps(tickets []app.TicketDetail) map[string][]string {
 			text := s.Step
 			if s.Round > 1 {
 				text += fmt.Sprintf(" round %d", s.Round)
+			}
+			if !s.ChangedAt.IsZero() {
+				text += " " + app.TimeAgo(s.ChangedAt, time.Now())
 			}
 			shown = append(shown, text+" "+s.Status)
 		}
@@ -311,7 +317,7 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 
 	check("title", all(`<h1 class="sb-headline-md">(.*?)</h1>`, body), []string{collapse(d.Title)})
 	check("state", all(`<p class="gm-meta">(.*?)</p>`, body),
-		[]string{collapse(strings.Join([]string{ids.Ref{Project: d.Project, ID: d.TicketID}.Handle(), d.Handle(), webLabel(d.Label()), d.Lineage(), d.Replacement()}, " "))})
+		[]string{collapse(strings.Join([]string{ids.Ref{Project: d.Project, ID: d.TicketID}.Handle(), d.Handle(), webLabel(d.Label()), d.Lineage(), d.Replacement(), app.TimeAgo(d.UpdatedAt, time.Now())}, " "))})
 	if got := strings.Contains(body, "Target branch moved since this run started."); got != d.Stale {
 		f.t.Errorf("%s: stale warning shown = %t, stale = %t", runID, got, d.Stale)
 	}

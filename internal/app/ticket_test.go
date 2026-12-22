@@ -263,8 +263,18 @@ func TestTicketDetailFollowsItsRuns(t *testing.T) {
 		if d.Phase != phase || !slices.Equal(runIDsOf(d.Runs), runs) || !slices.Equal(d.OpenRuns, openRuns) || d.OpenRuns == nil || len(d.Problems) != 0 {
 			t.Fatalf("detail = %+v, want %s with runs %v, open %v", d, phase, runs, openRuns)
 		}
-		if last := lastOf(f.load(runs[0])).TS; d.UpdatedAt.Before(last) {
-			t.Fatalf("updated_at = %s, last event at %s", d.UpdatedAt, last)
+		var lastEvent time.Time
+		for _, r := range d.Runs {
+			loaded := f.load(r.RunID)
+			if want := runstate.LastActivity(loaded.events).UTC(); !r.UpdatedAt.Equal(want) || r.UpdatedAt.Before(r.QueuedAt) || r.UpdatedAt.After(lastOf(loaded).TS) {
+				t.Fatalf("run %s updated_at = %s, want %s", r.RunID, r.UpdatedAt, want)
+			}
+			if ts := lastOf(loaded).TS; ts.After(lastEvent) {
+				lastEvent = ts
+			}
+		}
+		if !d.UpdatedAt.Equal(lastEvent.UTC()) {
+			t.Fatalf("ticket updated_at = %s, want last event of any run at %s", d.UpdatedAt, lastEvent)
 		}
 		if listed := f.ticketList().Tickets[0]; !reflect.DeepEqual(listed, d) {
 			t.Fatalf("list and show differ:\n%+v\n%+v", listed, d)

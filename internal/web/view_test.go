@@ -129,8 +129,9 @@ func TestNestedRuns(t *testing.T) {
 func TestStepProgressInTicketRows(t *testing.T) {
 	const runID = "ticket-001-run-002"
 	queuedAt := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	updatedAt := time.Now().Add(-3*time.Minute - 10*time.Second)
 	progress := &app.RunProgress{RunID: runID, Steps: []runstate.StepProgress{
-		{Step: "implement", Status: runstate.StepPassed, Round: 2},
+		{Step: "implement", Status: runstate.StepPassed, Round: 2, ChangedAt: time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)},
 		{Step: "test", Status: runstate.StepFail, Round: 1},
 		{Step: `<script>alert("x")</script>`, Status: runstate.StepRunning, Round: 1},
 		{Step: "review", Status: runstate.StepWaiting},
@@ -139,7 +140,7 @@ func TestStepProgressInTicketRows(t *testing.T) {
 	busy := app.TicketDetail{
 		Ticket:   app.Ticket{Project: "demo", TicketID: "ticket-001", Title: "Busy"},
 		Phase:    runstate.InProgress,
-		Runs:     []app.RunSummary{{Project: "demo", TicketID: "ticket-001", RunID: runID, State: runstate.Checking, Step: "review", QueuedAt: queuedAt}},
+		Runs:     []app.RunSummary{{Project: "demo", TicketID: "ticket-001", RunID: runID, State: runstate.Checking, Step: "review", QueuedAt: queuedAt, UpdatedAt: updatedAt}},
 		OpenRuns: []string{runID},
 		Progress: progress,
 	}
@@ -167,7 +168,8 @@ func TestStepProgressInTicketRows(t *testing.T) {
 	}
 	wants := []string{
 		`<summary>Steps <span class="gm-note">run 002 · 1 of 5 passed</span></summary>`,
-		`<span class="sb-mono">implement</span> <span class="gm-note">round 2</span>`, led("sb-led--ok", "passed"),
+		`<span class="sb-mono">implement</span> <span class="gm-note">round 2</span>`,
+		`<time class="gm-ago" datetime="2025-01-02T03:04:05Z" title="2025-01-02 03:04 UTC">Jan 2, 2025</time>`, led("sb-led--ok", "passed"),
 		`<span class="sb-mono">test</span></span>`, led("sb-led--error", "failed"),
 		`<span class="sb-mono">&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;</span>`, led("sb-led--running", "running"),
 		`<span class="sb-mono">review</span>`, led("sb-led--inactive", "waiting"),
@@ -186,6 +188,12 @@ func TestStepProgressInTicketRows(t *testing.T) {
 			t.Errorf("%q is out of order", want)
 		}
 		last = i
+	}
+	if n := strings.Count(block, "<time "); n != 1 {
+		t.Errorf("%d step times, want one for the only step with a change", n)
+	}
+	if !strings.Contains(body, `<span class="gm-note">· <time class="gm-ago" datetime="`) || !strings.Contains(body, `">3m ago</time></span>`) {
+		t.Errorf("no relative time on the nested run in\n%s", body)
 	}
 	for _, banned := range []string{"<script", " style=", " onclick=", "http-equiv"} {
 		if strings.Contains(body, banned) {

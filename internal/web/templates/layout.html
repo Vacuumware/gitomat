@@ -16,6 +16,8 @@
 </html>
 {{end}}
 
+{{define "ago"}}{{if not .IsZero}}<time class="gm-ago" datetime="{{rfc3339 .}}" title="{{utc .}}">{{ago .}}</time>{{end}}{{end}}
+
 {{define "state"}}{{with stateBadge .}}<span class="sb-badge{{with .Class}} {{.}}{{end}}">{{.Label}}</span>{{end}}{{end}}
 
 {{define "lineage"}}{{with .ParentRunID}}<a class="gm-tap gm-lineage" href="{{runPath $.Project .}}">{{$.Lineage}}</a>{{end}}

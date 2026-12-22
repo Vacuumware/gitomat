@@ -21,8 +21,8 @@ import (
 // The status functions are read-only: they take no locks and repair nothing.
 
 // RunSummary is the state of a run as listed per project. Reason and Message
-// say why a run failed or was cancelled. WorktreePath is set while the
-// worktree exists.
+// say why a run failed or was cancelled. UpdatedAt is the last change of its
+// status or stage. WorktreePath is set while the worktree exists.
 type RunSummary struct {
 	Project         string    `json:"project"`
 	TicketID        string    `json:"ticket_id"`
@@ -36,6 +36,7 @@ type RunSummary struct {
 	Step            string    `json:"step,omitempty"`
 	Workflow        string    `json:"workflow"`
 	QueuedAt        time.Time `json:"queued_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 	BaseSHA         string    `json:"base_sha"`
 	HeadSHA         string    `json:"head_sha"`
 	MergedSHA       string    `json:"merged_sha,omitempty"`
@@ -222,7 +223,7 @@ func summarize(r *run, branchSHA string) (RunSummary, error) {
 	s := RunSummary{
 		Project: r.project, TicketID: r.ticketID(), RunID: r.id, ParentRunID: q.ParentRunID, ParentKind: q.ParentKind,
 		State: r.state.Status, Reason: r.state.Reason, SupersededBy: r.state.SupersededBy, Step: r.state.Step,
-		Workflow: detailString(q, "workflow"), QueuedAt: q.TS,
+		Workflow: detailString(q, "workflow"), QueuedAt: q.TS, UpdatedAt: r.updatedAt(),
 		BaseSHA: r.state.BaseSHA, HeadSHA: r.state.HeadSHA, MergedSHA: r.state.MergedSHA,
 		Stale: branchSHA != "" && r.state.Stale(branchSHA),
 	}

@@ -26,6 +26,8 @@ var templateFuncs = template.FuncMap{
 	"runNumber":    ids.RunNumber,
 	"short":        shortSHA,
 	"utc":          func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+	"rfc3339":      func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
+	"ago":          func(t time.Time) string { return app.TimeAgo(t, time.Now()) },
 	"message":      errorMessage,
 	"stylesheet":   func() string { return stylesheetPath },
 	"stateBadge":   stateBadge,

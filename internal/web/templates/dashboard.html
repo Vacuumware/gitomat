@@ -24,12 +24,13 @@
 {{with .Lineage}}<span class="gm-lineage">{{.}}</span>{{end}}
 {{with .Replacement}}<span class="gm-lineage">{{.}}</span>{{end}}
 {{with .CurrentStep}}<span class="gm-note">{{.}}</span>{{end}}
-{{if .Stale}}<span class="gm-note">stale</span>{{end}}</a></li>
+{{if .Stale}}<span class="gm-note">stale</span>{{end}}
+{{if not .UpdatedAt.IsZero}}<span class="gm-note">· {{template "ago" .UpdatedAt}}</span>{{end}}</a></li>
 {{end}}</ul>
 {{end}}{{$row := .}}{{with .Progress}}{{if .Steps}}<details class="gm-steps">
 <summary>Steps <span class="gm-note">run {{runNumber .RunID}} · {{$row.PassedSteps}} of {{len .Steps}} passed</span></summary>
 <ol class="gm-list gm-steps__list">
-{{range .Steps}}<li class="gm-step"><span class="gm-step__name"><span class="sb-mono">{{.Step}}</span>{{if gt .Round 1}} <span class="gm-note">round {{.Round}}</span>{{end}}</span>
+{{range .Steps}}<li class="gm-step"><span class="gm-step__name"><span class="sb-mono">{{.Step}}</span>{{if gt .Round 1}} <span class="gm-note">round {{.Round}}</span>{{end}}{{if not .ChangedAt.IsZero}} {{template "ago" .ChangedAt}}{{end}}</span>
 <span class="sb-led {{stepLed .Status}}"><span class="sb-led__dot" aria-hidden="true"></span><span class="sb-led__label">{{.Status}}</span></span></li>
 {{end}}</ol>
 {{with $row.Latest}}<p class="gm-steps__run"><a class="gm-tap" href="{{runPath .Project .RunID}}">Run {{runNumber .RunID}}</a> {{template "state" .Label}}

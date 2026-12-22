@@ -1,7 +1,7 @@
 {{template "head" .Handle}}
 {{$path := runPath .Project .RunID}}
 <h1 class="sb-headline-md">{{.Title}}</h1>
-<p class="gm-meta"><a class="gm-tap" href="{{ticketPath .Project .TicketID}}">{{.TicketHandle}}</a> <span class="sb-mono">{{.Handle}}</span> {{template "state" .Label}} {{template "lineage" .}}</p>
+<p class="gm-meta"><a class="gm-tap" href="{{ticketPath .Project .TicketID}}">{{.TicketHandle}}</a> <span class="sb-mono">{{.Handle}}</span> {{template "state" .Label}} {{template "lineage" .}} {{template "ago" .UpdatedAt}}</p>
 {{with .Error}}<p class="gm-notice gm-notice--error" role="alert">{{.}}</p>{{end}}
 {{with .FailureNotice}}<div class="gm-notice gm-notice--error">
 <p>{{.}}</p>

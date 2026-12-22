@@ -86,7 +86,7 @@
 .gm-ticket__title{width:100%;font-size:var(--type-body-lg-size);font-weight:700}
 .gm-main .gm-nested{margin:0 0 var(--space-2) var(--space-3);border-left:4px solid var(--border-hairline)}
 .gm-run__id{font-weight:700}
-.gm-note,.gm-lineage{color:var(--text-muted);font-size:var(--type-label-sm-size)}
+.gm-note,.gm-lineage,.gm-ago{color:var(--text-muted);font-size:var(--type-label-sm-size)}
 .gm-note--line{width:100%}
 a.gm-lineage{color:var(--text-link);font-size:var(--type-body-md-size)}
 .gm-run-item > .gm-lineage{margin-left:var(--space-3)}
