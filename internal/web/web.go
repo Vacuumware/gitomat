@@ -44,32 +44,56 @@ var (
 	// may cache what it serves forever.
 	stylesheetPath = fmt.Sprintf("/static/style-%.8x.css", sha256.Sum256(stylesheet))
 
-	templates = template.Must(template.New("").Funcs(templateFuncs).ParseFS(templateFS, "templates/*.html"))
+	templates = parseTemplates("")
 )
+
+// parseTemplates parses the page templates. A non-empty gmarkScriptURL makes
+// every page load that script.
+func parseTemplates(gmarkScriptURL string) *template.Template {
+	gmark := template.FuncMap{"gmarkScriptURL": func() string { return gmarkScriptURL }}
+	return template.Must(template.New("").Funcs(templateFuncs).Funcs(gmark).ParseFS(templateFS, "templates/*.html"))
+}
+
+// policy returns the Content-Security-Policy of the pages. With a gmark script
+// the policy also allows that script and its requests to its own origin.
+func policy(gmarkScriptURL string) string {
+	if gmarkScriptURL == "" {
+		return contentSecurityPolicy
+	}
+	origin := originOf(gmarkScriptURL)
+	return contentSecurityPolicy + "; script-src " + origin + "; connect-src " + origin
+}
 
 // Options configures Handler. Listen holds the host:port addresses the server
 // is reached at and AllowedOrigin the optional public origin; POST requests
 // from any other origin are refused. Wake, if set, is called after an action
 // so the daemon notices it at once. Log receives errors whose details the page
-// does not show.
+// does not show. GmarkScriptURL, if set, is a validated gmark_script_url that
+// every page loads.
 type Options struct {
-	Listen        []string
-	AllowedOrigin string
-	Wake          func()
-	Log           io.Writer
+	Listen         []string
+	AllowedOrigin  string
+	GmarkScriptURL string
+	Wake           func()
+	Log            io.Writer
 }
 
 type server struct {
-	st      *store.Store
-	getenv  func(string) string
-	origins map[string]bool
-	wake    func()
-	log     *log.Logger
+	st        *store.Store
+	getenv    func(string) string
+	origins   map[string]bool
+	templates *template.Template
+	wake      func()
+	log       *log.Logger
 }
 
 // Handler returns the webpage of the state directory st.
 func Handler(st *store.Store, getenv func(string) string, opts Options) http.Handler {
-	s := &server{st: st, getenv: getenv, origins: map[string]bool{}, wake: opts.Wake}
+	s := &server{st: st, getenv: getenv, origins: map[string]bool{}, templates: templates, wake: opts.Wake}
+	if opts.GmarkScriptURL != "" {
+		s.templates = parseTemplates(opts.GmarkScriptURL)
+	}
+	csp := policy(opts.GmarkScriptURL)
 	for _, addr := range opts.Listen {
 		s.origins[originOf("http://"+addr)] = true
 	}
@@ -103,7 +127,7 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 		mux.HandleFunc("POST /projects/{project}/runs/{run}/"+name, s.withRun(s.action(act)))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
+		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		mux.ServeHTTP(w, r)
 	})
@@ -342,7 +366,7 @@ func redirectToRun(w http.ResponseWriter, r *http.Request, ref ids.Ref, code str
 // leaves half a page behind.
 func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
 	var buf bytes.Buffer
-	if err := templates.ExecuteTemplate(&buf, name, data); err != nil {
+	if err := s.templates.ExecuteTemplate(&buf, name, data); err != nil {
 		s.log.Printf("render %s: %v", name, err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return

@@ -62,6 +62,7 @@ In the registered repo (`<repo_path>`): target branch `refs/heads/<branch>`, arc
 schema_version: 1
 listen: "127.0.0.1:8787"            # optional, default shown; must be a loopback address; GM_LISTEN overrides
 allowed_origin: ""                  # optional, e.g. "https://gitomat.tailnet.ts.net"; GM_ALLOWED_ORIGIN overrides
+gmark_script_url: ""                # optional, off when empty; development over Tailscale only, must be unset for releases (see below)
 defaults:                           # optional
   runner: codex                     # claude | codex
   model: ""                         # optional; empty = harness default
@@ -80,6 +81,7 @@ projects:
 ```
 
 Validation: `schema_version == 1`; effective `listen` must resolve to a loopback IP; effective `allowed_origin` (when non-empty) must be a valid `http://` or `https://` origin with no path/query/fragment; durations > 0; limits ≥ 1; runner ∈ `claude`|`codex`; `branch` must be a valid branch name. Project `default_workflow` is optional and defaults to `default`; if set, it must match the workflow name regex. Unknown keys are rejected.
+`gmark_script_url` (when non-empty) must be an absolute `http://` or `https://` URL with a host name or IP address, a path, and no user info. It is for development over Tailscale only and must be unset for releases: every web page then loads that script (`<script src>` before `</body>`), and the Content-Security-Policy gains `script-src <origin>` and `connect-src <origin>` for the script's origin. When unset, the web UI sends no JavaScript and the policy is unchanged.
 Writes to `config.yaml` acquire `config.lock`, write a sibling temp file, `fsync`, and atomically `rename` into place.
 The only execution bounds in v0.1 are `step_timeout` (per step, overridable per step in the workflow) and `max_rounds` (per workflow, §2.4).
 

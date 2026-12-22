@@ -274,6 +274,17 @@ func TestValidateRejects(t *testing.T) {
 		"origin port empty":    "schema_version: 1\nallowed_origin: \"https://example.com:\"\n",
 		"origin port padded":   "schema_version: 1\nallowed_origin: https://example.com:08443\n",
 		"origin port alpha":    "schema_version: 1\nallowed_origin: https://example.com:https\n",
+		"gmark scheme":         "schema_version: 1\ngmark_script_url: ftp://dev.ts.net/gmark.js\n",
+		"gmark relative":       "schema_version: 1\ngmark_script_url: /gmark.js\n",
+		"gmark no host":        "schema_version: 1\ngmark_script_url: https:///gmark.js\n",
+		"gmark no path":        "schema_version: 1\ngmark_script_url: https://dev.ts.net\n",
+		"gmark root path":      "schema_version: 1\ngmark_script_url: https://dev.ts.net/\n",
+		"gmark userinfo":       "schema_version: 1\ngmark_script_url: https://u@dev.ts.net/gmark.js\n",
+		"gmark bad port":       "schema_version: 1\ngmark_script_url: https://dev.ts.net:0/gmark.js\n",
+		"gmark empty port":     "schema_version: 1\ngmark_script_url: https://dev.ts.net:/gmark.js\n",
+		"gmark host semicolon": "schema_version: 1\ngmark_script_url: \"https://a;b/gmark.js\"\n",
+		"gmark opaque":         "schema_version: 1\ngmark_script_url: \"https:dev.ts.net/gmark.js\"\n",
+		"gmark garbage":        "schema_version: 1\ngmark_script_url: \"http://[::1/gmark.js\"\n",
 		"project name":         "schema_version: 1\nprojects:\n  Demo:\n    repo_path: /r\n    branch: main\n",
 		"missing repo":         "schema_version: 1\nprojects:\n  demo:\n    branch: main\n",
 		"bad branch":           "schema_version: 1\nprojects:\n  demo:\n    repo_path: /r\n    branch: a..b\n",
@@ -291,6 +302,36 @@ func TestValidateRejects(t *testing.T) {
 		}
 		if err := c.Validate(env()); err == nil {
 			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}
+
+func TestGmarkScriptURL(t *testing.T) {
+	c, err := DecodeConfig([]byte("schema_version: 1\ngmark_script_url: https://dev.tailnet.ts.net:8443/gmark.js\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(env()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.Settings(env())
+	if err != nil || s.GmarkScriptURL != "https://dev.tailnet.ts.net:8443/gmark.js" {
+		t.Fatalf("settings = %+v, %v", s, err)
+	}
+
+	c, err = DecodeConfig([]byte("schema_version: 1\ngmark_script_url: javascript:alert(1)\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Validate(env())
+	var cfgErr *ConfigError
+	if !errors.As(err, &cfgErr) || !strings.Contains(err.Error(), "gmark_script_url") {
+		t.Fatalf("Validate = %v, want a gmark_script_url ConfigError", err)
+	}
+
+	for _, u := range []string{"https://dev.tailnet.ts.net/gmark.js", "http://127.0.0.1:5173/src/gmark.js", "https://[::1]:8443/g.js", "https://dev.ts.net/gmark.js?v=1"} {
+		if err := ValidateScriptURL(u); err != nil {
+			t.Errorf("ValidateScriptURL(%q) = %v", u, err)
 		}
 	}
 }

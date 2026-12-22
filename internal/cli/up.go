@@ -52,10 +52,11 @@ func runUp(inv *invocation) (output, error) {
 		Handler: web.Handler(st, inv.getenv, web.Options{
 			// The bound address differs from the configured one for port 0 and
 			// for "localhost"; a browser may use either.
-			Listen:        []string{settings.Listen, ln.Addr().String()},
-			AllowedOrigin: settings.AllowedOrigin,
-			Wake:          d.Wake,
-			Log:           inv.stderr,
+			Listen:         []string{settings.Listen, ln.Addr().String()},
+			AllowedOrigin:  settings.AllowedOrigin,
+			GmarkScriptURL: settings.GmarkScriptURL,
+			Wake:           d.Wake,
+			Log:            inv.stderr,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,

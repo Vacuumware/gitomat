@@ -55,14 +55,17 @@ func configErrorf(format string, args ...any) error {
 
 // Config mirrors config.yaml as written on disk. Optional fields keep their
 // zero value when omitted; Settings applies defaults and environment overrides.
+// GmarkScriptURL makes every web page load the gmark overlay script; it is for
+// development only and off when empty.
 type Config struct {
-	SchemaVersion int                `yaml:"schema_version"`
-	Listen        string             `yaml:"listen,omitempty"`
-	AllowedOrigin string             `yaml:"allowed_origin,omitempty"`
-	Defaults      Defaults           `yaml:"defaults,omitempty"`
-	Limits        Limits             `yaml:"limits,omitempty"`
-	Notify        Notify             `yaml:"notify,omitempty"`
-	Projects      map[string]Project `yaml:"projects,omitempty"`
+	SchemaVersion  int                `yaml:"schema_version"`
+	Listen         string             `yaml:"listen,omitempty"`
+	AllowedOrigin  string             `yaml:"allowed_origin,omitempty"`
+	GmarkScriptURL string             `yaml:"gmark_script_url,omitempty"`
+	Defaults       Defaults           `yaml:"defaults,omitempty"`
+	Limits         Limits             `yaml:"limits,omitempty"`
+	Notify         Notify             `yaml:"notify,omitempty"`
+	Projects       map[string]Project `yaml:"projects,omitempty"`
 }
 
 type Defaults struct {
@@ -145,6 +148,7 @@ func (d Duration) IsZero() bool { return d == 0 }
 type Settings struct {
 	Listen             string
 	AllowedOrigin      string
+	GmarkScriptURL     string
 	Runner             string
 	Model              string
 	StepTimeout        time.Duration
@@ -153,12 +157,13 @@ type Settings struct {
 }
 
 // Settings resolves effective values: GM_LISTEN and GM_ALLOWED_ORIGIN override
-// the file, and omitted fields take their defaults. The effective listen and
-// allowed_origin values are validated.
+// the file, and omitted fields take their defaults. The effective listen,
+// allowed_origin, and gmark_script_url values are validated.
 func (c *Config) Settings(getenv func(string) string) (Settings, error) {
 	s := Settings{
 		Listen:             firstNonEmpty(getenv("GM_LISTEN"), c.Listen, DefaultListen),
 		AllowedOrigin:      firstNonEmpty(getenv("GM_ALLOWED_ORIGIN"), c.AllowedOrigin),
+		GmarkScriptURL:     c.GmarkScriptURL,
 		Runner:             firstNonEmpty(c.Defaults.Runner, DefaultRunner),
 		Model:              c.Defaults.Model,
 		StepTimeout:        DefaultStepTimeout,
@@ -180,6 +185,11 @@ func (c *Config) Settings(getenv func(string) string) (Settings, error) {
 	if s.AllowedOrigin != "" {
 		if err := ValidateOrigin(s.AllowedOrigin); err != nil {
 			return Settings{}, &ConfigError{Msg: "allowed_origin: " + err.Error()}
+		}
+	}
+	if s.GmarkScriptURL != "" {
+		if err := ValidateScriptURL(s.GmarkScriptURL); err != nil {
+			return Settings{}, &ConfigError{Msg: "gmark_script_url: " + err.Error()}
 		}
 	}
 	return s, nil
@@ -286,6 +296,49 @@ func ValidateOrigin(origin string) error {
 		return fmt.Errorf("%q has an invalid port", origin)
 	}
 	return nil
+}
+
+// ValidateScriptURL requires an absolute http:// or https:// URL with a host
+// and a path and no user info. The host is limited to a DNS name or an IP
+// address because its origin is written into the Content-Security-Policy
+// header, where characters such as ";" or "," would start a new directive or
+// policy.
+func ValidateScriptURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%q is not a valid URL", raw)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("%q must use http:// or https://", raw)
+	}
+	if u.Host == "" || u.User != nil || u.Opaque != "" || !validScriptHost(u.Hostname()) {
+		return fmt.Errorf("%q must have a host name or IP address and no user info", raw)
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return fmt.Errorf("%q has an empty port", raw)
+	}
+	if port := u.Port(); port != "" && !validOriginPort(port) {
+		return fmt.Errorf("%q has an invalid port", raw)
+	}
+	if u.Path == "" || u.Path == "/" {
+		return fmt.Errorf("%q must have a path to the script", raw)
+	}
+	return nil
+}
+
+func validScriptHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	for _, r := range host {
+		if !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '.' || r == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // validOriginPort accepts 1-65535 written without leading zeros, the form a

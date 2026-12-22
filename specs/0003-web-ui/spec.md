@@ -215,7 +215,7 @@ All of this text is untrusted. One small package, `internal/markdown`, holds the
 - Files in the artifacts directory have no preview; they are listed by name, as today.
 
 ## 7. HTML and CSS
-- **No JavaScript**: no `<script>`, inline event handlers, inline styles, or auto-refresh.
+- **No JavaScript**: no `<script>`, inline event handlers, inline styles, or auto-refresh. The only exception is the development-only `gmark_script_url` setting (MVP spec §2.3), which is off by default.
 - **Styles**: the vendored `s-bahn.css` stays unchanged. Additions go into `gm.css` and use its colour variables, so light and dark both follow `prefers-color-scheme`.
 - **Phone first**: one column from 360 px wide. The page itself never scrolls sideways; wide tables and code blocks scroll inside their own box.
 - **Tap targets**: the project switcher and its rows, tabs, ticket and run rows, `<summary>` rows, and buttons are at least 48 px high.
