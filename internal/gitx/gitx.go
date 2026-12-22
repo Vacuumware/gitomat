@@ -39,10 +39,10 @@ var (
 var isolationArgs = []string{"-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null"}
 
 // Env returns base with every inherited GIT_* variable removed and gm's
-// isolation and identity variables added, so stray GIT_DIR/GIT_WORK_TREE or
-// user config cannot change results.
+// isolation and identity variables added, so stray GIT_DIR/GIT_WORK_TREE,
+// user config, or repository-local refs/replace/* cannot change results.
 func Env(base []string) []string {
-	env := make([]string, 0, len(base)+8)
+	env := make([]string, 0, len(base)+9)
 	for _, kv := range base {
 		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "LC_ALL=") {
 			env = append(env, kv)
@@ -52,6 +52,7 @@ func Env(base []string) []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0",
+		"GIT_NO_REPLACE_OBJECTS=1",
 		"LC_ALL=C",
 		"GIT_AUTHOR_NAME=gitomat",
 		"GIT_AUTHOR_EMAIL=gm@localhost",

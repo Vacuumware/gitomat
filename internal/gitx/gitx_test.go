@@ -23,7 +23,7 @@ func TestEnvStripsInheritedGitVariables(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"PATH=/bin", "HOME=/h", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_AUTHOR_NAME=gitomat", "GIT_COMMITTER_EMAIL=gm@localhost"} {
+		"GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "LC_ALL=C", "GIT_AUTHOR_NAME=gitomat", "GIT_COMMITTER_EMAIL=gm@localhost"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("missing %s", want)
 		}
