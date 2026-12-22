@@ -29,6 +29,7 @@ var templateFuncs = template.FuncMap{
 	"message":      errorMessage,
 	"stylesheet":   func() string { return stylesheetPath },
 	"stateBadge":   stateBadge,
+	"stepLed":      func(status string) string { return stepLeds[status] },
 	"outcomeClass": func(outcome string) string { return outcomeClasses[outcome] },
 	"phaseTitle":   func(phase string) string { return phaseTitles[phase] },
 	"actionForm":   func(action string) actionForm { return actionForms[action] },
@@ -182,10 +183,35 @@ type projectChoice struct {
 }
 
 // ticketRow is a ticket as listed, with the runs that are nested below it.
+// Latest is the run whose steps Progress shows, or nil without a summary.
 type ticketRow struct {
 	app.TicketDetail
 	RunCount int
 	Nested   []app.RunSummary
+	Latest   *app.RunSummary
+}
+
+// PassedSteps counts the steps of the latest run that passed.
+func (r ticketRow) PassedSteps() int {
+	n := 0
+	if r.Progress != nil {
+		for _, s := range r.Progress.Steps {
+			if s.Status == runstate.StepPassed {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// stepLeds maps step statuses to the status LEDs of the stylesheet. The LED
+// carries the status as text too, so it is never told by colour alone.
+var stepLeds = map[string]string{
+	runstate.StepRunning: "sb-led--running",
+	runstate.StepPassed:  "sb-led--ok",
+	runstate.StepFail:    "sb-led--error",
+	runstate.StepWaiting: "sb-led--inactive",
+	runstate.StepSkipped: "sb-led--inactive",
 }
 
 type ticketGroup struct {
@@ -303,6 +329,11 @@ func listPath(project, tab string) string {
 func newTicketRow(t app.TicketDetail) ticketRow {
 	runs := allRuns(t)
 	row := ticketRow{TicketDetail: t, RunCount: len(runs)}
+	if t.Progress != nil {
+		if i := slices.IndexFunc(t.Runs, func(r app.RunSummary) bool { return r.RunID == t.Progress.RunID }); i >= 0 {
+			row.Latest = &t.Runs[i]
+		}
+	}
 	if t.Phase == runstate.Closed {
 		row.Nested = runs[:min(1, len(runs))]
 		return row

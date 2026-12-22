@@ -306,6 +306,56 @@ func TestTicketDetailFollowsItsRuns(t *testing.T) {
 	}
 }
 
+// progressOf writes the step progress of a ticket as "<run-id> step=status ...".
+func progressOf(d TicketDetail) string {
+	if d.Progress == nil {
+		return "none"
+	}
+	parts := []string{d.Progress.RunID}
+	for _, s := range d.Progress.Steps {
+		parts = append(parts, s.Step+"="+s.Status)
+	}
+	return strings.Join(parts, " ")
+}
+
+func TestTicketProgressFollowsTheLatestRun(t *testing.T) {
+	t.Parallel()
+	f, head := waitingFixture(t)
+	check := func(ticketID, want string) {
+		t.Helper()
+		d := f.ticketShow(ticketID)
+		if got := progressOf(d); got != want {
+			t.Fatalf("progress = %s, want %s", got, want)
+		}
+		for _, listed := range f.ticketList().Tickets {
+			if listed.TicketID == ticketID && !reflect.DeepEqual(listed.Progress, d.Progress) {
+				t.Fatalf("list and show differ:\n%+v\n%+v", listed.Progress, d.Progress)
+			}
+		}
+	}
+	check("ticket-001", testRun+" implement=passed test=passed review=passed")
+
+	res, err := f.revise(testRun, head, "Say more.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := res.RunID
+	check("ticket-001", child+" implement=waiting test=waiting review=waiting")
+	if _, err := f.stop(child); err != nil {
+		t.Fatal(err)
+	}
+	check("ticket-001", child+" implement=skipped test=skipped review=skipped")
+
+	fresh := f.newTicket("Fresh")
+	check(fresh, "none")
+	corruptRun := f.runNew(fresh)
+	check(fresh, corruptRun+" implement=waiting test=waiting review=waiting")
+	if err := os.WriteFile(f.st.EventsPath("demo", corruptRun), []byte("not json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check(fresh, "none")
+}
+
 func TestDamagedTicketFilesAreProblems(t *testing.T) {
 	t.Parallel()
 	f, _ := waitingFixture(t)

@@ -174,6 +174,41 @@ func wantListedTickets(tickets []app.TicketDetail) []string {
 	return rows
 }
 
+var ticketLinkPattern = regexp.MustCompile(`<a class="gm-ticket__link" href="([^"]*)"`)
+
+// listedSteps returns the workflow steps that a ticket list shows below each
+// ticket, by ticket path.
+func listedSteps(body string) map[string][]string {
+	steps := map[string][]string{}
+	for _, row := range strings.Split(body, `<li class="gm-ticket">`)[1:] {
+		link := ticketLinkPattern.FindStringSubmatch(row)
+		if shown := all(`<li class="gm-step">(.*?)</li>`, row); link != nil && shown != nil {
+			steps[link[1]] = shown
+		}
+	}
+	return steps
+}
+
+// wantListedSteps returns what listedSteps must find for tickets.
+func wantListedSteps(tickets []app.TicketDetail) map[string][]string {
+	steps := map[string][]string{}
+	for _, t := range tickets {
+		if t.Progress == nil || len(t.Progress.Steps) == 0 {
+			continue
+		}
+		var shown []string
+		for _, s := range t.Progress.Steps {
+			text := s.Step
+			if s.Round > 1 {
+				text += fmt.Sprintf(" round %d", s.Round)
+			}
+			shown = append(shown, text+" "+s.Status)
+		}
+		steps["/projects/"+t.Project+"/tickets/"+t.TicketID] = shown
+	}
+	return steps
+}
+
 // webLabels holds the state labels that the pages word differently from the CLI.
 var webLabels = map[string]string{
 	"accepted": "ready to merge", "rejected": "review failed", "unchecked": "review needed",
@@ -221,6 +256,9 @@ func (f *fixture) checkTicketLists() app.TicketListResult {
 			body := f.page(target)
 			wantEqual(f.t, target+" tabs", all(`<a class="gm-tab"[^>]*>(.*?)</a>`, body), tabs)
 			wantEqual(f.t, target+" tickets", listedTickets(body), wantListedTickets(tickets))
+			if got, want := listedSteps(body), wantListedSteps(tickets); !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+				f.t.Errorf("%s steps:\npage %q\nJSON %q", target, got, want)
+			}
 			wantEqual(f.t, target+" switcher", all(`<details class="gm-switcher">\s*<summary>(.*?)</summary>`, body), []string{selected + " ▾"})
 			wantEqual(f.t, target+" projects", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, body), choices)
 		}

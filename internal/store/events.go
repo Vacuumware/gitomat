@@ -87,7 +87,7 @@ func decodeEvents(path string, r io.Reader) ([]runstate.Event, error) {
 // ReplayEvents replays events into a run state and checks them against the
 // run's frozen workflow, reporting a log that does not replay as corrupt.
 func (s *Store) ReplayEvents(project, runID string, events []runstate.Event) (runstate.State, error) {
-	wf, err := s.frozenWorkflow(project, runID, events)
+	wf, err := s.FrozenWorkflow(project, runID, events)
 	if err != nil {
 		return runstate.State{}, err
 	}
@@ -102,11 +102,11 @@ func (s *Store) replay(project, runID string, events []runstate.Event, wf *workf
 	return st, nil
 }
 
-// frozenWorkflow returns the workflow a run was queued with, or nil if there is
+// FrozenWorkflow returns the workflow a run was queued with, or nil if there is
 // no valid v2 snapshot. That is not an error here, because v0.1 runs are
 // history and the daemon has to load a queued run with a broken snapshot to end
 // it. Replay rejects accepted and unchecked runs that have no workflow.
-func (s *Store) frozenWorkflow(project, runID string, events []runstate.Event) (*workflow.Workflow, error) {
+func (s *Store) FrozenWorkflow(project, runID string, events []runstate.Event) (*workflow.Workflow, error) {
 	if len(events) == 0 {
 		return nil, nil
 	}
@@ -149,7 +149,7 @@ func (s *Store) AppendEvent(project, runID string, e runstate.Event) (runstate.E
 	if err != nil {
 		return e, runstate.State{}, err
 	}
-	wf, err := s.frozenWorkflow(project, runID, events)
+	wf, err := s.FrozenWorkflow(project, runID, events)
 	if err != nil {
 		return e, runstate.State{}, err
 	}

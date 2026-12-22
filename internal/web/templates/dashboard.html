@@ -26,7 +26,16 @@
 {{with .CurrentStep}}<span class="gm-note">{{.}}</span>{{end}}
 {{if .Stale}}<span class="gm-note">stale</span>{{end}}</a></li>
 {{end}}</ul>
-{{end}}</li>
+{{end}}{{$row := .}}{{with .Progress}}{{if .Steps}}<details class="gm-steps">
+<summary>Steps <span class="gm-note">run {{runNumber .RunID}} · {{$row.PassedSteps}} of {{len .Steps}} passed</span></summary>
+<ol class="gm-list gm-steps__list">
+{{range .Steps}}<li class="gm-step"><span class="gm-step__name"><span class="sb-mono">{{.Step}}</span>{{if gt .Round 1}} <span class="gm-note">round {{.Round}}</span>{{end}}</span>
+<span class="sb-led {{stepLed .Status}}"><span class="sb-led__dot" aria-hidden="true"></span><span class="sb-led__label">{{.Status}}</span></span></li>
+{{end}}</ol>
+{{with $row.Latest}}<p class="gm-steps__run"><a class="gm-tap" href="{{runPath .Project .RunID}}">Run {{runNumber .RunID}}</a> {{template "state" .Label}}
+<span class="gm-note">queued {{utc .QueuedAt}}</span></p>
+{{end}}</details>
+{{end}}{{end}}</li>
 {{end}}</ul>
 </section>
 {{else}}<p>No {{.Tab}} tickets.</p>

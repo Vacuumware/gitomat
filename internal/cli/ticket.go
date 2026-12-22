@@ -152,6 +152,13 @@ func ticketText(t app.TicketDetail) string {
 	fmt.Fprintf(&b, "ticket      %s%s\n", t.Handle(), marker)
 	fmt.Fprintf(&b, "title       %s\n", t.Title)
 	fmt.Fprintf(&b, "phase       %s\n", t.Phase)
+	if p := t.Progress; p != nil {
+		steps := make([]string, len(p.Steps))
+		for i, s := range p.Steps {
+			steps[i] = s.Step + " " + s.Status
+		}
+		fmt.Fprintf(&b, "steps       %s: %s\n", ids.RunNumber(p.RunID), strings.Join(steps, ", "))
+	}
 	fmt.Fprintf(&b, "workflow    %s\n", orNone(t.Workflow))
 	fmt.Fprintf(&b, "created_at  %s\n", orNone(createdAt))
 	fmt.Fprintf(&b, "created_by  %s\n", orNone(t.CreatedBy))

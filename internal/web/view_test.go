@@ -126,6 +126,74 @@ func TestNestedRuns(t *testing.T) {
 	}
 }
 
+func TestStepProgressInTicketRows(t *testing.T) {
+	const runID = "ticket-001-run-002"
+	queuedAt := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	progress := &app.RunProgress{RunID: runID, Steps: []runstate.StepProgress{
+		{Step: "implement", Status: runstate.StepPassed, Round: 2},
+		{Step: "test", Status: runstate.StepFail, Round: 1},
+		{Step: `<script>alert("x")</script>`, Status: runstate.StepRunning, Round: 1},
+		{Step: "review", Status: runstate.StepWaiting},
+		{Step: "docs", Status: runstate.StepSkipped},
+	}}
+	busy := app.TicketDetail{
+		Ticket:   app.Ticket{Project: "demo", TicketID: "ticket-001", Title: "Busy"},
+		Phase:    runstate.InProgress,
+		Runs:     []app.RunSummary{{Project: "demo", TicketID: "ticket-001", RunID: runID, State: runstate.Checking, Step: "review", QueuedAt: queuedAt}},
+		OpenRuns: []string{runID},
+		Progress: progress,
+	}
+	later := app.TicketDetail{Ticket: app.Ticket{Project: "demo", TicketID: "ticket-002", Title: "Later"}, Phase: runstate.NotStarted}
+	res := app.TicketListResult{Tickets: []app.TicketDetail{busy, later}}
+	var page strings.Builder
+	if err := templates.ExecuteTemplate(&page, "dashboard.html", newTicketListPage([]app.ProjectHead{{Project: "demo"}}, "demo", openTab, res)); err != nil {
+		t.Fatal(err)
+	}
+	body := page.String()
+
+	_, block, found := strings.Cut(body, `<details class="gm-steps">`)
+	block, _, closed := strings.Cut(block, `</details>`)
+	if !found || !closed {
+		t.Fatalf("no step progress in\n%s", body)
+	}
+	if n := strings.Count(body, `<details class="gm-steps"`); n != 1 {
+		t.Errorf("%d step blocks, want one for the ticket with a run", n)
+	}
+	if strings.Index(body, ">Later<") < strings.LastIndex(body, "</details>") {
+		t.Error("the ticket without runs has a step block")
+	}
+	led := func(class, label string) string {
+		return `<span class="sb-led ` + class + `"><span class="sb-led__dot" aria-hidden="true"></span><span class="sb-led__label">` + label + `</span></span>`
+	}
+	wants := []string{
+		`<summary>Steps <span class="gm-note">run 002 · 1 of 5 passed</span></summary>`,
+		`<span class="sb-mono">implement</span> <span class="gm-note">round 2</span>`, led("sb-led--ok", "passed"),
+		`<span class="sb-mono">test</span></span>`, led("sb-led--error", "failed"),
+		`<span class="sb-mono">&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;</span>`, led("sb-led--running", "running"),
+		`<span class="sb-mono">review</span>`, led("sb-led--inactive", "waiting"),
+		`<span class="sb-mono">docs</span>`, led("sb-led--inactive", "skipped"),
+		`<a class="gm-tap" href="/projects/demo/runs/` + runID + `">Run 002</a> <span class="sb-badge sb-badge--info">reviewing</span>`,
+		"queued 2026-12-22 09:30 UTC",
+	}
+	last := -1
+	for _, want := range wants {
+		i := strings.Index(block, want)
+		if i < 0 {
+			t.Errorf("missing %q in\n%s", want, block)
+			continue
+		}
+		if i < last {
+			t.Errorf("%q is out of order", want)
+		}
+		last = i
+	}
+	for _, banned := range []string{"<script", " style=", " onclick=", "http-equiv"} {
+		if strings.Contains(body, banned) {
+			t.Errorf("page contains %q", banned)
+		}
+	}
+}
+
 // TestOnlyAgentTextIsRendered checks which summaries and findings of a run page
 // are Markdown.
 func TestOnlyAgentTextIsRendered(t *testing.T) {

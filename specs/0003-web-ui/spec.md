@@ -286,3 +286,20 @@ How long each stage of a run took is derived from the timestamps in `events.json
 - **Read model**: `RunDetail.Trace` (`trace` in `gm status <run> --json`) holds each span's `kind`, `step`, `evaluator`, `round`, `state` (of a waiting span), `started_at`, `ended_at`, `duration_ms`, and `live`. `Span.Label` and `Span.DurationText` give the text both adapters show, such as `review / codex · round 2` and `3m 12s so far`.
 - **CLI**: `gm status <run>` prints one `stage` line per span.
 - **Web**: the run page's **Timing** card lists the same lines as a two-column list, without JavaScript.
+
+## 11. Step Progress
+Where each workflow step of a ticket's latest run stands is derived from the run's frozen workflow and its `events.jsonl` each time the ticket is read. Nothing is stored, and no event or field is added to the log.
+
+- **Derivation**: `runstate.Progress(events, steps)`, a pure function. `steps` are the step names of the frozen workflow in order; without a valid snapshot (v0.1 runs) they come from the step events in the order they first appear. Each step is `waiting`, `running`, `passed`, `failed`, or `skipped`:
+  | Event | Status of its step |
+  |---|---|
+  | `change_started`, `evaluator_started`, v0.1 `step_started` | `running`; later steps go back to `waiting` (a loop back runs them again) |
+  | `change_finished`, v0.1 `step_finished` | `passed`; later steps go back to `waiting` |
+  | `decision` with rule `all_accepted` | `passed` |
+  | any other `decision`, v0.1 `step_failed` | `failed` |
+  | `run_ended`, v0.1 `run_failed` or `run_interrupted`, while a step is running | `failed` |
+  | `run_resumed` | the failed step is `waiting` again |
+  When a run is `rejected`, `merged`, `cancelled`, or v0.1 `failed`, its waiting and running steps are `skipped`. An `errored` run keeps them `waiting`, because it can be resumed. Replay stops at the first event that does not apply, so a damaged log shows what is known.
+- **Read model**: `TicketDetail.Progress` (`progress` in `gm ticket list --json` and `gm ticket show --json`) holds the `run_id` of the ticket's highest-numbered run and its `steps`, each with `step`, `status`, and `round` (the round it last started in). It is omitted for a ticket without runs and when that run's log cannot be read.
+- **CLI**: `gm ticket show` prints `steps       003: implement passed, test running, review waiting` below the phase.
+- **Web**: each ticket row of the ticket lists has a collapsed `<details>` element below its nested runs, summarised as `Steps · run 003 · 1 of 3 passed`. Open, it lists the steps in order, with the step name in monospace on the left and a status LED (`sb-led`) with its uppercase label on the right, then the run's number as a link to the run page, its state badge, and when it was queued. A ticket without runs has no such element. No JavaScript is used.

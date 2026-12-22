@@ -161,15 +161,36 @@ func listWorkflows(ctx context.Context, repo, rev string) ([]WorkflowRef, error)
 // TicketDetail is a ticket with everything derived from its runs, highest run
 // number first. UpdatedAt is the last event of any readable run, or else when
 // the ticket was created. OpenRuns lists the runs that keep the ticket open,
-// including unreadable ones, which have no RunSummary. Problems lists what could
-// not be read.
+// including unreadable ones, which have no RunSummary. Progress is the step
+// progress of the latest run, or nil if there is no run or the latest one
+// cannot be read. Problems lists what could not be read.
 type TicketDetail struct {
 	Ticket
 	Phase     string       `json:"phase"`
 	UpdatedAt time.Time    `json:"updated_at"`
 	Runs      []RunSummary `json:"runs"`
 	OpenRuns  []string     `json:"open_runs"`
+	Progress  *RunProgress `json:"progress,omitempty"`
 	Problems  []string     `json:"problems,omitempty"`
+}
+
+// RunProgress is where each step of a run stands, in workflow order.
+type RunProgress struct {
+	RunID string                  `json:"run_id"`
+	Steps []runstate.StepProgress `json:"steps"`
+}
+
+// progress derives the step progress of the run from its events and the steps
+// of its frozen workflow. Without a valid snapshot, as for a v0.1 run, the
+// steps come from the events alone.
+func (r *run) progress() *RunProgress {
+	var steps []string
+	if wf, _ := r.st.FrozenWorkflow(r.project, r.id, r.events); wf != nil {
+		for _, s := range wf.Steps {
+			steps = append(steps, s.Name)
+		}
+	}
+	return &RunProgress{RunID: r.id, Steps: runstate.Progress(r.events, steps)}
 }
 
 // loadTicket builds a ticket from its file and its runs, given in ascending
@@ -202,6 +223,11 @@ func loadTicket(st *store.Store, ref ids.Ref, runs []runView) (TicketDetail, err
 			d.Problems = append(d.Problems, r.err.Error())
 		} else {
 			d.Runs = append(d.Runs, r.summary)
+		}
+	}
+	if len(runs) > 0 {
+		if newest := runs[len(runs)-1]; newest.err == nil && newest.run != nil {
+			d.Progress = newest.run.progress()
 		}
 	}
 	d.Phase = runstate.Phase(states)

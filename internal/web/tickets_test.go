@@ -150,6 +150,43 @@ func TestTicketsWithoutRunsAndDeletedTickets(t *testing.T) {
 	wantMissing(t, body, command)
 }
 
+// TestStepProgressOnTicketList follows the steps of a run on the ticket list
+// from queued to accepted, next to a ticket without runs.
+func TestStepProgressOnTicketList(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	cliData[app.Ticket](f, "ticket", "new", "demo", "--title", "Later", "--actor", "alice")
+	const waiting = `<span class="sb-led sb-led--inactive"><span class="sb-led__dot" aria-hidden="true"></span><span class="sb-led__label">waiting</span></span>`
+	const passed = `<span class="sb-led sb-led--ok"><span class="sb-led__dot" aria-hidden="true"></span><span class="sb-led__label">passed</span></span>`
+
+	body := f.page("/")
+	wantContains(t, body, `<details class="gm-steps">`, "run 001 · 0 of 3 passed",
+		`<span class="sb-mono">implement</span>`, `<span class="sb-mono">test</span>`, `<span class="sb-mono">review</span>`,
+		`<a class="gm-tap" href="`+firstRunPath+`">Run 001</a>`)
+	if n := strings.Count(body, waiting); n != 3 {
+		t.Errorf("%d waiting steps, want 3", n)
+	}
+	if n := strings.Count(body, `<details class="gm-steps"`); n != 1 {
+		t.Errorf("%d step blocks, want none for the ticket without runs", n)
+	}
+	f.checkTicketLists()
+
+	f.startDaemon(writeFeature)
+	f.waitFor(firstRun, runstate.Accepted)
+	body = f.page("/")
+	wantContains(t, body, "run 001 · 3 of 3 passed")
+	if n := strings.Count(body, passed); n != 3 {
+		t.Errorf("%d passed steps, want 3", n)
+	}
+	list := f.checkTicketLists()
+	if p := list.Tickets[0].Progress; p == nil || p.RunID != firstRun || len(p.Steps) != 3 || p.Steps[2].Step != "review" || p.Steps[2].Status != runstate.StepPassed {
+		t.Errorf("progress = %+v", p)
+	}
+	if list.Tickets[1].Progress != nil {
+		t.Errorf("ticket without runs has progress %+v", list.Tickets[1].Progress)
+	}
+}
+
 func TestDamagedTicketsStayListed(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

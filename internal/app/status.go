@@ -162,12 +162,14 @@ type projectView struct {
 
 // runView is a run as far as it could be read. If err is set, there is no
 // summary, and state is the zero State unless the log itself was readable.
+// run is nil if the log could not be read.
 type runView struct {
 	id        string
 	state     runstate.State
 	updatedAt time.Time
 	summary   RunSummary
 	err       error
+	run       *run
 }
 
 // loadProject reads a project with the runs of one ticket, or with all its runs
@@ -196,7 +198,7 @@ func loadProject(ctx context.Context, st *store.Store, getenv func(string) strin
 		if r == nil {
 			continue
 		}
-		view := runView{id: id, state: r.state, updatedAt: r.events[len(r.events)-1].TS}
+		view := runView{id: id, state: r.state, updatedAt: r.events[len(r.events)-1].TS, run: r}
 		view.summary, view.err = summarize(r, v.branchSHA)
 		v.runs = append(v.runs, view)
 	}
