@@ -44,7 +44,7 @@ func symlink(t *testing.T, repo, target, name string) {
 }
 
 func TestProtectedChanges(t *testing.T) {
-	rules, err := protect.New([]string{"VISION.md"})
+	rules, err := protect.New([]string{"VISION.md"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestProtectedChangesSymlinkToProtectedPathOnBase(t *testing.T) {
 	symlink(t, repo, ".gitomat", "code")
 	head := commitAll(t, repo)
 
-	rules, _ := protect.New(nil)
+	rules, _ := protect.New(nil, nil)
 	got, err := gitx.ProtectedChanges(ctx, repo, base, head, rules)
 	if err != nil || strings.Join(got, ",") != "code" {
 		t.Fatalf("ProtectedChanges = %q, %v", got, err)
@@ -182,7 +182,7 @@ func TestDiffChangesIgnoresRepoRenameConfig(t *testing.T) {
 	gittest.Git(t, repo, "config", "--local", "diff.renames", "copies")
 	gittest.Git(t, repo, "mv", "VISION.md", "V.md")
 	head := commitAll(t, repo)
-	rules, _ := protect.New([]string{"VISION.md"})
+	rules, _ := protect.New([]string{"VISION.md"}, nil)
 	got, err := gitx.ProtectedChanges(ctx, repo, base, head, rules)
 	if err != nil || strings.Join(got, ",") != "VISION.md" {
 		t.Fatalf("ProtectedChanges = %q, %v", got, err)
@@ -225,7 +225,7 @@ func TestProtectedChangesThroughExistingAbsoluteSymlink(t *testing.T) {
 	symlink(t, repo, "self/.gitomat/workflows/default.md", "wf.md")
 	head := commitAll(t, repo)
 
-	rules, _ := protect.New(nil)
+	rules, _ := protect.New(nil, nil)
 	got, err := gitx.ProtectedChanges(ctx, repo, base, head, rules)
 	if err != nil || strings.Join(got, ",") != "wf.md" {
 		t.Fatalf("ProtectedChanges = %q, %v", got, err)

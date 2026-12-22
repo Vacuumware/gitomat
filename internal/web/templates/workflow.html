@@ -14,6 +14,7 @@
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Steps</h2><span class="sb-card__meta">max_rounds {{.MaxRounds}}</span></div>
 <div class="sb-card__body">
+{{with .AllowProtectedPaths}}<p class="gm-note">May change protected paths: {{range $i, $p := .}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}</p>{{end}}
 {{range $step := .Steps}}<div class="gm-result">
 <h3 class="gm-verdict__title">{{.Name}} <span class="sb-badge">{{.Kind}}</span></h3>
 {{with .OnReject}}<p class="gm-note">If rejected, back to {{.}}</p>{{end}}

@@ -76,6 +76,19 @@ func (r *run) frozenTicket() (store.Ticket, error) {
 	return ticket, nil
 }
 
+// frozenWorkflow parses the workflow snapshot the run was queued with.
+func (r *run) frozenWorkflow() (workflow.Workflow, error) {
+	data, err := os.ReadFile(r.st.WorkflowSnapshotPath(r.project, r.id))
+	if err != nil {
+		return workflow.Workflow{}, Errorf(CodeIO, "%v", err)
+	}
+	wf, err := workflow.Parse(detailString(r.queued(), "workflow")+".md", data)
+	if err != nil {
+		return workflow.Workflow{}, Errorf(CodeValidation, "frozen workflow of %s: %v", r.handle(), err)
+	}
+	return wf, nil
+}
+
 func runLogError(err error) error {
 	if errors.Is(err, store.ErrCorruptLog) {
 		return Errorf(CodeCorruptLog, "%v", err)

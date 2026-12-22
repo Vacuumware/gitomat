@@ -156,6 +156,30 @@ func TestParseRejects(t *testing.T) {
 	}
 }
 
+func TestParseAllowProtectedPaths(t *testing.T) {
+	parse := func(list string) (Workflow, error) {
+		return Parse("demo.md", []byte(strings.Replace(commandOnlyV2, "steps:", "allow_protected_paths: "+list+"\nsteps:", 1)))
+	}
+	w, err := parse(`["./specs/", docs//public, VISION.md, .gitomat2]`)
+	if want := []string{"specs/", "docs/public", "VISION.md", ".gitomat2"}; err != nil || !slices.Equal(w.AllowProtectedPaths, want) {
+		t.Fatalf("%q %v", w.AllowProtectedPaths, err)
+	}
+	if p := w.Explain(Defaults{}); !slices.Equal(p.AllowProtectedPaths, w.AllowProtectedPaths) {
+		t.Errorf("plan allow_protected_paths = %q", p.AllowProtectedPaths)
+	}
+	if w, err := Parse("demo.md", []byte(commandOnlyV2)); err != nil || w.AllowProtectedPaths != nil {
+		t.Fatalf("%q %v", w.AllowProtectedPaths, err)
+	}
+	for _, list := range []string{
+		"[]", "specs/", "null", "[3]", "[{a: b}]", `[""]`, "[.]", "[/specs]", "[../specs]", "[specs/../x]",
+		"[.gitomat]", "[.gitomat/]", "[./.gitomat/workflows]", "[.gitomat/workflows/spec.md]", "[specs/, .gitomat]",
+	} {
+		if _, err := parse(list); err == nil || !strings.HasPrefix(err.Error(), "demo.md: ") {
+			t.Errorf("accepted allow_protected_paths: %s (%v)", list, err)
+		}
+	}
+}
+
 func mustParse(t *testing.T) Workflow {
 	t.Helper()
 	w, err := Parse("demo.md", []byte(validV2))

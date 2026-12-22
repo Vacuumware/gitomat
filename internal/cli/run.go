@@ -157,7 +157,11 @@ func runWorkflowExplain(inv *invocation) (output, error) {
 		return output{}, err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s  max_rounds=%d\n", plan.Name, plan.MaxRounds)
+	fmt.Fprintf(&b, "%s  max_rounds=%d", plan.Name, plan.MaxRounds)
+	if len(plan.AllowProtectedPaths) > 0 {
+		fmt.Fprintf(&b, "  allow_protected_paths=%s", strings.Join(plan.AllowProtectedPaths, ","))
+	}
+	b.WriteByte('\n')
 	for _, step := range plan.Steps {
 		fmt.Fprintf(&b, "%s  %s", step.Name, step.Kind)
 		if step.OnReject != "" {

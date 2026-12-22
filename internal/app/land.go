@@ -11,14 +11,16 @@ import (
 )
 
 // LandRequest identifies an approved gate candidate. Title and TicketID come
-// from the run's frozen ticket snapshot.
+// from the run's frozen ticket snapshot and AllowProtectedPaths from its frozen
+// workflow.
 type LandRequest struct {
-	Project      string
-	TicketID     string
-	Title        string
-	RunID        string
-	BaseSHA      string
-	CandidateSHA string
+	Project             string
+	TicketID            string
+	Title               string
+	RunID               string
+	BaseSHA             string
+	CandidateSHA        string
+	AllowProtectedPaths []string
 }
 
 // Landing is a squash commit prepared for the project's target branch. Its
@@ -89,7 +91,7 @@ func PrepareLanding(ctx context.Context, st *store.Store, getenv func(string) st
 	if !ok {
 		return Landing{}, Errorf(CodeAncestryViolation, "base %s is not an ancestor of candidate %s", req.BaseSHA, req.CandidateSHA)
 	}
-	if err := checkProtected(ctx, repo, p, req.BaseSHA, req.CandidateSHA); err != nil {
+	if err := checkProtected(ctx, repo, p, req.AllowProtectedPaths, req.BaseSHA, req.CandidateSHA); err != nil {
 		return Landing{}, err
 	}
 
@@ -167,8 +169,10 @@ func RemoveRunWorktree(ctx context.Context, st *store.Store, getenv func(string)
 	return nil
 }
 
-func checkProtected(ctx context.Context, repo string, p store.Project, base, head string) error {
-	rules, err := protect.New(p.ProtectedPaths)
+// checkProtected fails if base..head changes a path the project protects and
+// the run's workflow does not allow.
+func checkProtected(ctx context.Context, repo string, p store.Project, allow []string, base, head string) error {
+	rules, err := protect.New(p.ProtectedPaths, allow)
 	if err != nil {
 		return Errorf(CodeInvalidConfig, "protected_paths: %v", err)
 	}

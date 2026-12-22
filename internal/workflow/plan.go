@@ -56,10 +56,11 @@ func (d Defaults) timeout(t time.Duration) time.Duration {
 
 // Plan is the printable form of a resolved workflow.
 type Plan struct {
-	Name      string     `json:"name"`
-	MaxRounds int        `json:"max_rounds"`
-	Steps     []PlanStep `json:"steps"`
-	Rules     []PlanRule `json:"rules"`
+	Name                string     `json:"name"`
+	MaxRounds           int        `json:"max_rounds"`
+	AllowProtectedPaths []string   `json:"allow_protected_paths,omitempty"`
+	Steps               []PlanStep `json:"steps"`
+	Rules               []PlanRule `json:"rules"`
 }
 
 // PlanStep is one step; a change step has a single invocation.
@@ -91,7 +92,7 @@ type PlanRule struct {
 // Explain describes the resolved workflow and the rules that drive it.
 func (w Workflow) Explain(d Defaults) Plan {
 	w = w.Resolve(d)
-	p := Plan{Name: w.Name, MaxRounds: w.MaxRounds, Rules: slices.Clone(decisionRules)}
+	p := Plan{Name: w.Name, MaxRounds: w.MaxRounds, AllowProtectedPaths: slices.Clone(w.AllowProtectedPaths), Rules: slices.Clone(decisionRules)}
 	for _, s := range w.Steps {
 		step := PlanStep{Name: s.Name, Kind: "check", OnReject: s.OnReject}
 		if c := s.Change; c != nil {

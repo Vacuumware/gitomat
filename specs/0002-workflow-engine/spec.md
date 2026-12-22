@@ -72,10 +72,11 @@ Go validates structure only — never workflow wisdom (no required tests, review
 8. `max_rounds`:
    - If any `check` step sets `on_reject`, `max_rounds` is **required** and must be `>= 1` (round 1 is the initial pass; `max_rounds: 1` disables retries).
    - If no `check` step sets `on_reject`, `max_rounds` must be omitted (defaults internally to `1`).
-9. **Config resolution** (shared by `gm workflow explain` and execution):
+9. `allow_protected_paths`: optional non-empty list of paths this workflow's runs may change even though the project's `protected_paths` covers them. Entries follow the `protected_paths` rules (relative, no `..`, normalized; a path matches itself and everything below it) and must not be `.gitomat` or under it, so a workflow can never exempt its own definition. The protected-path check after every `change` step and at landing uses the run's frozen workflow and subtracts these paths from the project's protected paths.
+10. **Config resolution** (shared by `gm workflow explain` and execution):
    - `model`: step/evaluator `model` if set; else `config.defaults.model` ONLY when `runner == config.defaults.runner`; else runner CLI default.
    - `timeout`: step/evaluator `timeout` if set; else `config.defaults.step_timeout` (default `15m`).
-10. **Markdown prompts**: preserve `v0.1` strict heading rules — every `runner` invocation (`change` step `name` and `check` agent evaluator `id`) requires a non-empty `## <id>` section; duplicate or unknown `##` sections are rejected; command-only workflows may have an empty Markdown body.
+11. **Markdown prompts**: preserve `v0.1` strict heading rules — every `runner` invocation (`change` step `name` and `check` agent evaluator `id`) requires a non-empty `## <id>` section; duplicate or unknown `##` sections are rejected; command-only workflows may have an empty Markdown body.
 
 ## 2. State Machine, Lifecycle Predicates & Event Table
 

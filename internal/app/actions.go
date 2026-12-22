@@ -268,10 +268,14 @@ func (a *gateAction) land(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	wf, err := r.frozenWorkflow()
+	if err != nil {
+		return err
+	}
 
 	_, err = Land(ctx, a.st, a.getenv, LandRequest{
 		Project: r.project, TicketID: r.ticketID(), Title: ticket.Title, RunID: r.id,
-		BaseSHA: r.state.BaseSHA, CandidateSHA: r.state.HeadSHA,
+		BaseSHA: r.state.BaseSHA, CandidateSHA: r.state.HeadSHA, AllowProtectedPaths: wf.AllowProtectedPaths,
 	}, LandHooks{
 		Requested: func(l Landing) error {
 			return r.append(runstate.Event{

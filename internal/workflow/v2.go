@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vacuumware/gitomat/internal/ids"
+	"github.com/vacuumware/gitomat/internal/protect"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -19,7 +20,10 @@ type Workflow struct {
 	Name          string
 	// MaxRounds is 1 when no check sets on_reject.
 	MaxRounds int `yaml:"max_rounds"`
-	Steps     []Step
+	// AllowProtectedPaths holds normalized paths that this workflow's runs may
+	// change although the project protects them. It never includes .gitomat.
+	AllowProtectedPaths []string `yaml:"allow_protected_paths"`
+	Steps               []Step
 }
 
 // Step has exactly one of Change and Check.
@@ -80,6 +84,13 @@ func parseV2(file, text string) (Workflow, error) {
 	if !ids.ValidWorkflow(w.Name) || file != w.Name+".md" {
 		return w, fmt.Errorf("invalid or mismatched name %q", w.Name)
 	}
+	for i, p := range w.AllowProtectedPaths {
+		n, err := protect.NormalizeAllowed(p)
+		if err != nil {
+			return w, fmt.Errorf("allow_protected_paths[%d]: %w", i, err)
+		}
+		w.AllowProtectedPaths[i] = n
+	}
 	if err := w.validateSteps(); err != nil {
 		return w, err
 	}
@@ -134,7 +145,7 @@ func checkField(field string, n *yaml.Node) error {
 	switch field {
 	case "change":
 		return checkMapping(field, n)
-	case "steps", "check", "run":
+	case "steps", "check", "run", "allow_protected_paths":
 		return checkList(field, n)
 	case "schema_version", "max_rounds":
 		if err := checkKind(field, n, yaml.ScalarNode, "!!int"); err != nil {
@@ -173,7 +184,7 @@ func checkList(field string, n *yaml.Node) error {
 	for i, item := range n.Content {
 		name := fmt.Sprintf("%s[%d]", field, i)
 		var err error
-		if field == "run" {
+		if field == "run" || field == "allow_protected_paths" {
 			err = checkKind(name, item, yaml.ScalarNode, "!!str")
 		} else {
 			err = checkMapping(name, item)

@@ -311,7 +311,7 @@ func (e *execution) change(ctx context.Context, step workflow.Step) error {
 	if err != nil {
 		return err
 	}
-	err = checkProtected(ctx, e.repo, p, e.state.BaseSHA, head)
+	err = checkProtected(ctx, e.repo, p, e.wf.AllowProtectedPaths, e.state.BaseSHA, head)
 	var appErr *Error
 	if errors.As(err, &appErr) && appErr.Code == CodeProtectedPath {
 		return &stepFailure{runstate.ProtectedPath, appErr.Message, appErr.Detail}
