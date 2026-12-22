@@ -23,7 +23,7 @@
 <div class="sb-card__header"><h2 class="sb-card__title">Description</h2></div>
 <div class="sb-card__body">
 {{if not .CreatedAt.IsZero}}<dl class="gm-facts">
-<dt>Workflow</dt><dd>{{.Workflow}}</dd>
+<dt>Workflow</dt><dd><a href="{{workflowPath .Project .Workflow}}">{{.Workflow}}</a></dd>
 <dt>Created</dt><dd>{{utc .CreatedAt}} by {{.CreatedBy}}</dd>
 </dl>{{end}}
 {{if .Body}}<div class="gm-md">{{markdown .Body}}</div>{{else}}<p>No description.</p>{{end}}

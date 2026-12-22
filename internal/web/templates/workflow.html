@@ -1,0 +1,43 @@
+{{template "head" .Title}}
+<h1 class="sb-headline-md">{{.Title}}</h1>
+<p><a class="gm-tap" href="{{.Back.Path}}">{{.Back.Label}}</a></p>
+{{with .Notice}}<p class="gm-notice gm-notice--error" role="alert">{{.}}</p>
+{{else}}
+{{if .RunID}}<p class="gm-note">As frozen when run {{.RunHandle}} was queued. Later changes on the branch do not apply to this run.</p>
+{{else}}<p class="gm-note"><span class="sb-mono">{{.Path}}</span> on {{.Branch}} @ {{short .BranchSHA}}. A new run uses the version on the branch when it is queued.</p>
+{{end}}
+{{with .Problem}}<div class="gm-notice gm-notice--error">
+<p>This workflow is invalid{{if not $.RunID}}, so new runs cannot use it{{end}}.</p>
+<p class="gm-text gm-notice__detail">{{.}}</p>
+</div>{{end}}
+{{with .Plan}}
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">Steps</h2><span class="sb-card__meta">max_rounds {{.MaxRounds}}</span></div>
+<div class="sb-card__body">
+{{range $step := .Steps}}<div class="gm-result">
+<h3 class="gm-verdict__title">{{.Name}} <span class="sb-badge">{{.Kind}}</span></h3>
+{{with .OnReject}}<p class="gm-note">If rejected, back to {{.}}</p>{{end}}
+{{range .Invocations}}<div class="gm-invocation">
+<dl class="gm-facts">
+{{if ne .ID $step.Name}}<dt>Evaluator</dt><dd>{{.ID}}</dd>
+{{end}}{{if .Run}}<dt>Command</dt><dd><code class="sb-mono">{{command .Run}}</code></dd>
+{{else}}<dt>Runner</dt><dd>{{.Runner}}</dd>
+<dt>Model</dt><dd>{{or .Model "runner default"}}</dd>
+{{end}}<dt>Timeout</dt><dd>{{.Timeout}}</dd>
+</dl>
+{{with .Prompt}}<details class="gm-prompt">
+<summary>Prompt</summary>
+<div class="gm-md">{{markdown .}}</div>
+</details>{{end}}
+</div>
+{{end}}</div>
+{{end}}</div>
+<p class="gm-footnote">Models and timeouts the file leaves unset show the current gm defaults.</p>
+</section>
+{{end}}
+<details class="sb-card gm-source"{{if .Problem}} open{{end}}>
+<summary>Source</summary>
+<div class="sb-card__body"><pre class="gm-code">{{.Text}}</pre></div>
+</details>
+{{end}}
+{{template "foot"}}

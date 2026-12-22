@@ -1,0 +1,11 @@
+{{template "head" (print "Workflows · " .Project)}}
+<h1 class="sb-headline-md">Workflows</h1>
+<p class="gm-meta"><a class="gm-tap" href="{{projectPath .Project}}">Tickets of {{.Project}}</a> <span class="gm-note">{{.Branch}} @ {{short .BranchSHA}}</span></p>
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">{{.Project}}</h2></div>
+{{if .Workflows}}<ul class="gm-list">
+{{range .Workflows}}<li class="gm-run-item"><a class="gm-run" href="{{workflowPath $.Project .Name}}"><span class="gm-run__id">{{.Name}}</span> <span class="gm-note gm-note--line sb-mono">{{.Path}}</span></a></li>
+{{end}}</ul>
+{{else}}<p class="gm-empty">No workflows are committed on {{.Branch}}. Commit one as <code>.gitomat/workflows/&lt;name&gt;.md</code>.</p>
+{{end}}</section>
+{{template "foot"}}

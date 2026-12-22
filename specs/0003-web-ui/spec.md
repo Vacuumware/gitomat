@@ -105,6 +105,9 @@ Both are display-only. Events, replay, and gate rules do not change.
 | `GET /projects/<p>/tickets/<t>` | Ticket and its runs (extended) |
 | `GET /projects/<p>/runs/<r>` | Run detail (redesigned) |
 | `GET /projects/<p>/runs/<r>/preview?path=<file>` | Rendered Markdown file from the run (new, §6) |
+| `GET /projects/<p>/runs/<r>/workflow` | The workflow the run was frozen with (Workflow pages) |
+| `GET /projects/<p>/workflows` | Workflows committed on the target branch (Workflow pages) |
+| `GET /projects/<p>/workflows/<w>` | One workflow on the target branch (Workflow pages) |
 | `GET …/diff.patch`, `GET …/artifacts/<file>` | Unchanged |
 | `GET /static/style-<hash>.css` | Stylesheet, cached forever (§7) |
 | `GET /static/style.css` | Redirect to the current stylesheet |
@@ -157,6 +160,17 @@ The page does not show the frozen ticket, the decision trace, or the failed work
 - **Stale run**: `Target branch moved since this run started. Tap Update & re-check to rebase and re-check.` The second sentence is left out if Update is not offered.
 
 Only actions allowed by `internal/gate` are shown. Forms, hidden full SHAs, error codes, and redirects stay as they are. The stop button always reads **Cancel**, for running and for ended or rejected runs, and web messages say "cancel" too. Its route stays `…/stop`, and the CLI command stays `gm run stop`.
+
+### Workflow pages
+Workflows are read-only. The workflow name in the facts of a ticket links to `/projects/<p>/workflows/<w>`; in the facts of a run, it links to `…/runs/<r>/workflow`. A project's ticket list links to its workflows; the list of all projects does not.
+
+- **Workflow list**: every validly named `.gitomat/workflows/*.md` in the tree of the target branch tip, by name, each linking to its page. The page also links back to the project's tickets.
+- **Workflow page**: the branch file (what the next run would freeze) or, for a run, its `workflow.md` snapshot, so a past run always shows what it executed. It says which of the two it is, and links back to the workflow list or the run.
+  1. A **Steps** card: per step its name and kind and its `on_reject` target; per invocation its evaluator ID (if it differs from the step name), command (shell-quoted) or runner and model, and timeout; and the agent's prompt rendered as Markdown (§6) in a collapsed `<details>`. `max_rounds` is in the card header. Models and timeouts left unset are resolved with the current settings, as `gm workflow explain` does, and a footnote says so.
+  2. A collapsed **Source** `<details>` with the file verbatim.
+- A file that does not validate still shows its source, opened, below a notice with the parse error and no Steps card. A missing project, workflow, run, or snapshot renders the same page with the error as a notice: 404 for not found, 500 otherwise. An invalid project or workflow name is a 400.
+
+The data comes from `app.WorkflowList`, `app.WorkflowShow`, and `app.RunWorkflow`, which `gm workflow list <project>` and `gm workflow show <project> <workflow>` / `gm workflow show <project>/<run-id>` print. `gm workflow show` prints the file verbatim and, for an invalid file, the parse error on stderr; `--json` carries the text, the resolved plan, and the problem. `gm workflow explain --json` includes each agent's prompt.
 
 ### CLI text
 - `gm ticket list` gains a `PHASE` column. Its order does not change. Problems are printed below the table.

@@ -119,11 +119,16 @@ a.gm-lineage{color:var(--text-link);font-size:var(--type-body-md-size)}
 .gm-artifacts img{width:100%;height:130px;object-fit:contain;background:var(--surface-inset);border:var(--border-hair)}
 
 /* Collapsible blocks */
-.gm-file summary,.gm-review summary{min-height:48px;padding:var(--space-3);cursor:pointer}
-.gm-review summary{font-weight:700}
-.gm-review[open] summary{border-bottom:var(--border-hair)}
+.gm-file summary,.gm-review summary,.gm-source summary{min-height:48px;padding:var(--space-3);cursor:pointer}
+.gm-review summary,.gm-source summary{font-weight:700}
+.gm-review[open] summary,.gm-source[open] summary{border-bottom:var(--border-hair)}
 .gm-earlier{margin-top:var(--space-6);border-top:var(--border-heavy)}
 .gm-review .gm-earlier summary{padding:var(--space-3) 0;border-bottom:none}
+
+/* Workflow steps. Each agent's prompt is collapsed below its settings. */
+.gm-invocation + .gm-invocation{margin-top:var(--space-3);padding-top:var(--space-3);border-top:var(--border-hair)}
+.gm-prompt summary{min-height:48px;padding:var(--space-3) 0;cursor:pointer;color:var(--text-link)}
+.gm-prompt .gm-md{margin-bottom:var(--space-3)}
 
 /* Verdicts and findings. Rules separate them instead of indentation, which
    leaves the text the full width of a phone. */

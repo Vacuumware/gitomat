@@ -364,7 +364,34 @@ func TestWorkflowCommands(t *testing.T) {
 			t.Error(out)
 		}
 	}
+	implement := p["steps"].([]any)[0].(map[string]any)["invocations"].([]any)[0].(map[string]any)
+	if implement["prompt"] != "Implement it." {
+		t.Errorf("implement = %v", implement)
+	}
 	if r := h.run("run", "revise", "demo/ticket-001-run-001", "--step", "review", "--json"); r.errorCode(t) != "usage_error" {
 		t.Fatal(r)
+	}
+
+	if r := h.run("workflow", "list", "demo"); r.code != 0 || r.stdout != "NAME   PATH\nquick  .gitomat/workflows/quick.md\n" {
+		t.Errorf("workflow list = %d %q", r.code, r.stdout)
+	}
+	if r := h.run("workflow", "show", "demo", "quick"); r.code != 0 || r.stdout != cliWorkflow || r.stderr != "" {
+		t.Errorf("workflow show = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	s := h.run("workflow", "show", "demo", "quick", "--json").data(t)
+	if s["name"] != "quick" || s["branch"] != "main" || s["text"] != cliWorkflow || s["plan"] == nil {
+		t.Errorf("workflow show --json = %v", s)
+	}
+	h.run("run", "new", "demo/ticket-001")
+	if r := h.run("workflow", "show", "demo/001-001"); r.code != 0 || r.stdout != cliWorkflow {
+		t.Errorf("workflow show of a run = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	for _, args := range [][]string{{"demo"}, {"demo/ticket-001-run-001", "quick"}, {"Demo", "quick"}} {
+		if r := h.run(append([]string{"workflow", "show", "--json"}, args...)...); r.errorCode(t) != "usage_error" {
+			t.Errorf("workflow show %v = %s", args, r.stdout)
+		}
+	}
+	if r := h.run("workflow", "show", "demo", "missing", "--json"); r.errorCode(t) != "not_found" {
+		t.Errorf("workflow show of a missing workflow = %s", r.stdout)
 	}
 }

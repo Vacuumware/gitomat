@@ -31,7 +31,7 @@
 {{with .SupersededBy}}<dt>Superseded by</dt><dd><a href="{{runPath $.Project .}}">{{runNumber .}}</a></dd>{{end}}
 {{with .ParentRunID}}<dt>Parent run</dt><dd><a href="{{runPath $.Project .}}">{{runNumber .}}</a></dd>{{end}}
 {{with .Step}}<dt>Step</dt><dd>{{.}}</dd>{{end}}
-<dt>Workflow</dt><dd>{{.Workflow}}</dd>
+<dt>Workflow</dt><dd>{{with .Workflow}}<a href="{{$path}}/workflow">{{.}}</a>{{end}}</dd>
 <dt>Queued</dt><dd>{{utc .QueuedAt}}</dd>
 </dl>
 </div>

@@ -92,7 +92,10 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/diff.patch", s.withRun(s.diffPatch))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/preview", s.withRun(s.previewPage))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/artifacts/{file}", s.withRun(s.artifact))
+	mux.HandleFunc("GET /projects/{project}/runs/{run}/workflow", s.withRun(s.runWorkflowPage))
 	mux.HandleFunc("GET /projects/{project}/tickets/{ticket}", s.ticketPage)
+	mux.HandleFunc("GET /projects/{project}/workflows", s.workflowList)
+	mux.HandleFunc("GET /projects/{project}/workflows/{workflow}", s.workflowPage)
 	for name, act := range map[string]actionFunc{
 		gate.Merge: s.merge, gate.Resume: s.resume,
 		gate.Approve: s.merge, gate.Revise: s.revise, gate.Update: s.update, gate.Stop: s.stop,
@@ -212,6 +215,56 @@ func (s *server) ticketPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "ticket.html", ticketPage{TicketDetail: t, AllRuns: allRuns(t)})
 }
 
+func (s *server) workflowList(w http.ResponseWriter, r *http.Request) {
+	project := r.PathValue("project")
+	if !ids.ValidProject(project) {
+		http.Error(w, "invalid project name", http.StatusBadRequest)
+		return
+	}
+	res, err := app.WorkflowList(r.Context(), s.st, s.getenv, project)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.render(w, r, http.StatusOK, "workflows.html", res)
+}
+
+// workflowPage shows a workflow as committed on the project's target branch,
+// which is what the next run of a ticket would use.
+func (s *server) workflowPage(w http.ResponseWriter, r *http.Request) {
+	project, name := r.PathValue("project"), r.PathValue("workflow")
+	if !ids.ValidProject(project) || !ids.ValidWorkflow(name) {
+		http.Error(w, "invalid project or workflow name", http.StatusBadRequest)
+		return
+	}
+	d, err := app.WorkflowShow(r.Context(), s.st, s.getenv, project, name)
+	if err != nil {
+		d = app.WorkflowDefinition{Project: project, Name: name}
+	}
+	back := navLink{Label: "All workflows of " + project, Path: workflowsPath(project)}
+	s.showWorkflow(w, r, newWorkflowPage(d, back, err))
+}
+
+// runWorkflowPage shows the workflow a run was frozen with.
+func (s *server) runWorkflowPage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
+	d, err := app.RunWorkflow(s.st, s.getenv, ref.String())
+	if err != nil {
+		d = app.WorkflowDefinition{Project: ref.Project, RunID: ref.ID}
+	}
+	back := navLink{Label: "Back to run " + ref.Handle(), Path: runPath(ref.Project, ref.ID)}
+	s.showWorkflow(w, r, newWorkflowPage(d, back, err))
+}
+
+// showWorkflow renders a workflow page. A workflow that cannot be read is
+// explained on the page itself, which keeps its way back.
+func (s *server) showWorkflow(w http.ResponseWriter, r *http.Request, page workflowPage) {
+	status := http.StatusOK
+	if page.err != nil {
+		status = s.errorStatus(page.err)
+	}
+	s.render(w, r, status, "workflow.html", page)
+}
+
 // actionFunc performs an operator action and returns the ID of the run to
 // show next.
 type actionFunc func(ctx context.Context, req app.ActionRequest, runID string) (string, error)
@@ -299,13 +352,17 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 
 // fail renders the error page of a read that failed.
 func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
-	status := http.StatusInternalServerError
+	s.render(w, r, s.errorStatus(err), "error.html", err.Error())
+}
+
+// errorStatus returns the HTTP status of a failed read and logs any failure
+// other than a missing resource.
+func (s *server) errorStatus(err error) int {
 	if errorCode(err) == app.CodeNotFound {
-		status = http.StatusNotFound
-	} else {
-		s.log.Print(err)
+		return http.StatusNotFound
 	}
-	s.render(w, r, status, "error.html", err.Error())
+	s.log.Print(err)
+	return http.StatusInternalServerError
 }
 
 func errorCode(err error) string {

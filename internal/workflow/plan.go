@@ -70,13 +70,15 @@ type PlanStep struct {
 	OnReject    string           `json:"on_reject,omitempty"`
 }
 
-// PlanInvocation is one agent or command launch.
+// PlanInvocation is one agent or command launch. Prompt is the agent's
+// "## <id>" section of the workflow file.
 type PlanInvocation struct {
 	ID      string   `json:"id"`
 	Runner  string   `json:"runner,omitempty"`
 	Model   string   `json:"model,omitempty"`
 	Run     []string `json:"run,omitempty"`
 	Timeout string   `json:"timeout"`
+	Prompt  string   `json:"prompt,omitempty"`
 }
 
 // PlanRule describes one rule of the decision core.
@@ -94,11 +96,11 @@ func (w Workflow) Explain(d Defaults) Plan {
 		step := PlanStep{Name: s.Name, Kind: "check", OnReject: s.OnReject}
 		if c := s.Change; c != nil {
 			step.Kind = "change"
-			step.Invocations = []PlanInvocation{{ID: s.Name, Runner: c.Runner, Model: c.Model, Timeout: c.Timeout.String()}}
+			step.Invocations = []PlanInvocation{{ID: s.Name, Runner: c.Runner, Model: c.Model, Timeout: c.Timeout.String(), Prompt: c.Prompt}}
 		}
 		for _, ev := range s.Check {
 			step.Invocations = append(step.Invocations, PlanInvocation{
-				ID: ev.ID, Runner: ev.Runner, Model: ev.Model, Run: ev.Run, Timeout: ev.Timeout.String(),
+				ID: ev.ID, Runner: ev.Runner, Model: ev.Model, Run: ev.Run, Timeout: ev.Timeout.String(), Prompt: ev.Prompt,
 			})
 		}
 		p.Steps = append(p.Steps, step)

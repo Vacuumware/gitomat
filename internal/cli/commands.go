@@ -20,7 +20,7 @@ type command struct {
 // groups lists the subcommands of top-level commands that have them.
 var groups = map[string][]string{
 	"ticket":   {"new", "list", "show", "delete"},
-	"workflow": {"explain"},
+	"workflow": {"list", "show", "explain"},
 	"run":      {"new", "merge", "resume", "revise", "update", "approve", "stop"},
 }
 
@@ -69,6 +69,14 @@ var commands = map[string]*command{
 		synopsis: "gm run update <project>/<run-id> --sha <sha> [--actor <name>]",
 		flags:    flagSpec{"sha": true, "actor": true},
 		minArgs:  1, maxArgs: 1, mutating: true, run: runRunUpdate,
+	},
+	"workflow list": {
+		synopsis: "gm workflow list <project>",
+		minArgs:  1, maxArgs: 1, run: runWorkflowList,
+	},
+	"workflow show": {
+		synopsis: "gm workflow show <project> <workflow>\n       gm workflow show <project>/<run-id>",
+		minArgs:  1, maxArgs: 2, run: runWorkflowShow,
 	},
 	"workflow explain": {
 		synopsis: "gm workflow explain <project> <workflow>",

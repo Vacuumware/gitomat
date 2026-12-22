@@ -31,6 +31,7 @@
 </section>
 {{else}}<p>No {{.Tab}} tickets.</p>
 {{end}}
+{{with .WorkflowsPath}}<p><a class="gm-tap" href="{{.}}">Workflows</a></p>{{end}}
 {{else}}
 <p>No projects yet. Register one with <code>gm init</code>.</p>
 {{end}}

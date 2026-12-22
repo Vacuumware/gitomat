@@ -18,8 +18,11 @@ import (
 )
 
 var templateFuncs = template.FuncMap{
+	"projectPath":  projectPath,
 	"ticketPath":   ticketPath,
 	"runPath":      runPath,
+	"workflowPath": workflowPath,
+	"command":      app.ShellCommand,
 	"runNumber":    ids.RunNumber,
 	"short":        shortSHA,
 	"utc":          func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
@@ -51,6 +54,12 @@ func ticketPath(project, ticketID string) string {
 
 func runPath(project, runID string) string {
 	return projectPath(project) + "/runs/" + runID
+}
+
+func workflowsPath(project string) string { return projectPath(project) + "/workflows" }
+
+func workflowPath(project, name string) string {
+	return workflowsPath(project) + "/" + name
 }
 
 // badge is how the pages show a run state. Class is a badge modifier of the
@@ -195,6 +204,9 @@ type ticketListPage struct {
 	Groups   []ticketGroup
 	// Tab is the selected tab, openTab or closedTab.
 	Tab string
+	// WorkflowsPath lists the workflows of the selected project, or is "" for
+	// all projects.
+	WorkflowsPath string
 }
 
 // newTicketListPage arranges the tickets of project, or of all projects if it
@@ -203,7 +215,7 @@ type ticketListPage struct {
 func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.TicketListResult) ticketListPage {
 	p := ticketListPage{Title: "Tickets", Tab: tab}
 	if project != "" {
-		p.Title = project
+		p.Title, p.WorkflowsPath = project, workflowsPath(project)
 	}
 	p.Selected, p.Projects = projectChoices(projects, project, tab)
 	for _, listed := range res.Projects {
@@ -308,6 +320,30 @@ func allRuns(t app.TicketDetail) []app.RunSummary {
 type ticketPage struct {
 	app.TicketDetail
 	AllRuns []app.RunSummary
+}
+
+// workflowPage is a workflow definition with the way back to where it was
+// opened from. Notice says why the workflow cannot be shown, or is "".
+type workflowPage struct {
+	app.WorkflowDefinition
+	Back   navLink
+	Notice string
+	err    error
+}
+
+func newWorkflowPage(d app.WorkflowDefinition, back navLink, err error) workflowPage {
+	p := workflowPage{WorkflowDefinition: d, Back: back, err: err}
+	if err != nil {
+		p.Notice = err.Error()
+	}
+	return p
+}
+
+func (p workflowPage) Title() string {
+	if p.Name == "" {
+		return "Workflow"
+	}
+	return "Workflow " + p.Name
 }
 
 type artifactView struct {

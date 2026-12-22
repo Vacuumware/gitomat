@@ -346,31 +346,3 @@ func (r *run) describeState() string {
 }
 
 func (r *run) legacy() bool { return r.state.Legacy }
-
-func ExplainWorkflow(ctx context.Context, st *store.Store, project, workflowName string) (workflow.Plan, error) {
-	if !ids.ValidProject(project) || !ids.ValidWorkflow(workflowName) {
-		return workflow.Plan{}, Errorf(CodeUsage, "invalid project or workflow")
-	}
-	p, repo, err := projectRepo(st, st.Getenv, project)
-	if err != nil {
-		return workflow.Plan{}, err
-	}
-	tip, err := branchTip(ctx, repo, project, p)
-	if err != nil {
-		return workflow.Plan{}, err
-	}
-	path := store.WorkflowsDir + "/" + workflowName + ".md"
-	data, err := gitx.ShowFile(ctx, repo, tip, path)
-	if err != nil {
-		return workflow.Plan{}, Errorf(CodeNotFound, "%v", err)
-	}
-	wf, err := workflow.Parse(path, data)
-	if err != nil {
-		return workflow.Plan{}, Errorf(CodeValidation, "%v", err)
-	}
-	_, settings, err := LoadSettings(st, st.Getenv)
-	if err != nil {
-		return workflow.Plan{}, err
-	}
-	return wf.Explain(defaults(settings)), nil
-}

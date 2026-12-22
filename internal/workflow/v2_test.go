@@ -198,10 +198,10 @@ func TestResolve(t *testing.T) {
 func TestExplain(t *testing.T) {
 	p := mustParse(t).Explain(Defaults{Runner: "codex", Model: "gpt"})
 	want := []PlanStep{
-		{Name: "implement", Kind: "change", Invocations: []PlanInvocation{{ID: "implement", Runner: "claude", Model: "opus", Timeout: "30m0s"}}},
+		{Name: "implement", Kind: "change", Invocations: []PlanInvocation{{ID: "implement", Runner: "claude", Model: "opus", Timeout: "30m0s", Prompt: "build\n### notes\nhelp"}}},
 		{Name: "test", Kind: "check", OnReject: "implement", Invocations: []PlanInvocation{{ID: "test", Run: []string{"go", "test", ""}, Timeout: "10m0s"}}},
 		{Name: "review", Kind: "check", OnReject: "implement", Invocations: []PlanInvocation{
-			{ID: "review-claude", Runner: "claude", Timeout: "15m0s"}, {ID: "review-codex", Runner: "codex", Model: "gpt", Timeout: "5m0s"},
+			{ID: "review-claude", Runner: "claude", Timeout: "15m0s", Prompt: "look"}, {ID: "review-codex", Runner: "codex", Model: "gpt", Timeout: "5m0s", Prompt: "inspect"},
 		}},
 	}
 	if p.Name != "demo" || p.MaxRounds != 3 || !reflect.DeepEqual(p.Steps, want) {
