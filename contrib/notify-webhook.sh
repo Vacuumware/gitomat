@@ -5,14 +5,23 @@ set -eu
 : "${WEBHOOK_URL:?must be set}"
 : "${WEBHOOK_SECRET:?must be set}"
 
-# Command substitution strips the trailing newline, so the signature covers
-# exactly the bytes that are posted.
-body=$(cat)
-signature=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET")
+# Stdin is buffered in a private (0600) file rather than a shell variable
+# because command substitution strips trailing newlines; the signature must
+# cover exactly the bytes that are posted.
+body=$(mktemp)
+trap 'rm -f "$body"' EXIT
+cat >"$body"
 
-# openssl prints "<label>= <hex>"; the label differs between versions.
-printf '%s' "$body" | curl -fsS -o /dev/null \
+# The key is read from the environment because command-line arguments are
+# visible to every local user through ps and /proc/<pid>/cmdline.
+signature=$(python3 -I -c '
+import hashlib, hmac, os, sys
+key = os.environb[b"WEBHOOK_SECRET"]
+print(hmac.new(key, sys.stdin.buffer.read(), hashlib.sha256).hexdigest())
+' <"$body")
+
+curl -fsS -o /dev/null \
 	-H 'Content-Type: application/json' \
-	-H "X-Signature-256: sha256=${signature##* }" \
+	-H "X-Signature-256: sha256=${signature}" \
 	--data-binary @- \
-	"$WEBHOOK_URL"
+	"$WEBHOOK_URL" <"$body"

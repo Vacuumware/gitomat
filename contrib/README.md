@@ -71,7 +71,8 @@ stdin:
 
 `notify-webhook.sh` POSTs that JSON to `WEBHOOK_URL` and signs the body with
 `WEBHOOK_SECRET` (`X-Signature-256: sha256=<hex HMAC-SHA256>`). It needs `curl`
-and `openssl`.
+and `python3`, which reads the secret from the environment so that it never
+appears in any process's command line.
 
 Notifications are sent by the running `gm up` daemon, within about one poll
 interval (default 1s) of the change, so set the variables in a small wrapper

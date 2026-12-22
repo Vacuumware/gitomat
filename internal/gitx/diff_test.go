@@ -189,6 +189,37 @@ func TestDiffChangesIgnoresRepoRenameConfig(t *testing.T) {
 	}
 }
 
+func TestDiffIgnoresRepoIgnoreSubmodulesConfig(t *testing.T) {
+	repo, first := protectedRepo(t)
+	second := gittest.Git(t, repo, "rev-parse", "HEAD~1")
+	gitlink := func(sha string) string {
+		gittest.Git(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+sha+",vendor/sub")
+		gittest.Git(t, repo, "commit", "--quiet", "-m", "gitlink")
+		return gittest.Git(t, repo, "rev-parse", "HEAD")
+	}
+	base := gitlink(first)
+	head := gitlink(second)
+	gittest.Git(t, repo, "config", "--local", "diff.ignoreSubmodules", "all")
+
+	changes, err := gitx.DiffChanges(ctx, repo, base, head)
+	if err != nil || len(changes) != 1 || changes[0].Path != "vendor/sub" || changes[0].NewMode != "160000" {
+		t.Fatalf("DiffChanges = %+v, %v", changes, err)
+	}
+	files, err := gitx.DiffFiles(ctx, repo, base, head)
+	if err != nil || len(files) != 1 || files[0].Path != "vendor/sub" || !strings.Contains(files[0].Patch, "Subproject commit") {
+		t.Fatalf("DiffFiles = %+v, %v", files, err)
+	}
+	status, err := gitx.DiffNameStatus(ctx, repo, base, head)
+	if err != nil || strings.TrimSpace(status) != "M\tvendor/sub" {
+		t.Fatalf("DiffNameStatus = %q, %v", status, err)
+	}
+	rules, _ := protect.New([]string{"vendor/sub"}, nil)
+	got, err := gitx.ProtectedChanges(ctx, repo, base, head, rules)
+	if err != nil || strings.Join(got, ",") != "vendor/sub" {
+		t.Fatalf("ProtectedChanges = %q, %v", got, err)
+	}
+}
+
 func TestIsAncestor(t *testing.T) {
 	repo, base := protectedRepo(t)
 	gittest.WriteFile(t, repo, "src/a.go", "package main\n")

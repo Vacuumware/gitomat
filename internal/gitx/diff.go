@@ -33,10 +33,11 @@ func (c Change) IsMarkdown() bool {
 
 // DiffChanges lists the changes between commits base and head. Every diff
 // gm uses for a check passes --no-renames, so moving a file away shows up as
-// a deletion of its old path.
+// a deletion of its old path, and --ignore-submodules=none, so a
+// repository-local diff.ignoreSubmodules cannot hide a gitlink change.
 func DiffChanges(ctx context.Context, repo, base, head string) ([]Change, error) {
 	out, err := Run(ctx, repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-		"--raw", "-z", "--no-abbrev", base, head, "--")
+		"--ignore-submodules=none", "--raw", "-z", "--no-abbrev", base, head, "--")
 	if err != nil {
 		return nil, err
 	}
