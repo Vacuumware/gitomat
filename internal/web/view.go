@@ -224,7 +224,7 @@ func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.
 
 	tickets := slices.Clone(res.Tickets)
 	slices.SortFunc(tickets, func(a, b app.TicketDetail) int {
-		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), strings.Compare(a.Project, b.Project), ids.CompareTickets(b.TicketID, a.TicketID))
+		return cmp.Or(executingRank(a)-executingRank(b), b.UpdatedAt.Compare(a.UpdatedAt), strings.Compare(a.Project, b.Project), ids.CompareTickets(b.TicketID, a.TicketID))
 	})
 	closed := 0
 	byPhase := map[string][]ticketRow{}
@@ -249,6 +249,18 @@ func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.
 		}
 	}
 	return p
+}
+
+// executingRank is 0 for a ticket with an open run that is working through its
+// steps and 1 otherwise, so that what runs right now tops the In progress group
+// above queued work. Only an In progress ticket can have such a run.
+func executingRank(t app.TicketDetail) int {
+	for _, r := range t.Runs {
+		if slices.Contains(t.OpenRuns, r.RunID) && (runstate.State{Status: r.State}).Executing() {
+			return 0
+		}
+	}
+	return 1
 }
 
 // projectChoices returns the rows of the project switcher and the text of the

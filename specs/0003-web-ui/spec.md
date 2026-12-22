@@ -128,7 +128,8 @@ From top to bottom:
 4. **Tickets**:
    - **Open** has up to three headed groups: **Needs you**, **In progress**, **Not started**. Empty groups are left out. **(proposal)**
    - **Closed** is one list.
-   - Within a group, the most recently updated ticket comes first. Equal times sort by project name, then by higher ticket number.
+   - In **In progress**, tickets with an executing open run (`changing`, `checking`) come before the rest, such as `queued` ones, so what runs right now is on top.
+   - Within a group, and within those two tiers of **In progress**, the most recently updated ticket comes first. Equal times sort by project name, then by higher ticket number.
 
 There is no footer.
 

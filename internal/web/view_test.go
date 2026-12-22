@@ -63,6 +63,35 @@ func TestTicketListGroupsAndOrder(t *testing.T) {
 	}
 }
 
+func TestInProgressPutsExecutingAheadOfQueued(t *testing.T) {
+	early := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ticket := func(number, state string, updated time.Time) app.TicketDetail {
+		id := "ticket-" + number
+		runID := id + "-run-001"
+		return app.TicketDetail{
+			Ticket: app.Ticket{Project: "a", TicketID: id}, Phase: runstate.InProgress, UpdatedAt: updated,
+			Runs:     []app.RunSummary{{Project: "a", TicketID: id, RunID: runID, State: state}},
+			OpenRuns: []string{runID},
+		}
+	}
+	res := app.TicketListResult{Tickets: []app.TicketDetail{
+		ticket("001", runstate.Queued, early.Add(4*time.Hour)),
+		ticket("002", runstate.Changing, early),
+		ticket("003", runstate.Queued, early.Add(3*time.Hour)),
+		ticket("004", runstate.Checking, early.Add(time.Hour)),
+		ticket("005", runstate.Queued, early.Add(2*time.Hour)),
+	}}
+	page := newTicketListPage([]app.ProjectHead{{Project: "a"}}, "a", openTab, res)
+	var got []string
+	for _, row := range page.Groups[0].Tickets {
+		got = append(got, row.Handle())
+	}
+	want := []string{"a/004", "a/002", "a/001", "a/003", "a/005"}
+	if page.Groups[0].Title != "In progress" || !slices.Equal(got, want) {
+		t.Errorf("%s = %q, want %q", page.Groups[0].Title, got, want)
+	}
+}
+
 func TestNestedRuns(t *testing.T) {
 	run := func(number string) app.RunSummary {
 		return app.RunSummary{RunID: "ticket-001-run-" + number, State: runstate.Accepted}
