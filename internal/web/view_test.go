@@ -154,6 +154,48 @@ func reviewBlock(t *testing.T, d app.RunDetail) string {
 	return block
 }
 
+func TestTimingCard(t *testing.T) {
+	render := func(d app.RunDetail) string {
+		t.Helper()
+		var page strings.Builder
+		if err := templates.ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
+			t.Fatal(err)
+		}
+		return page.String()
+	}
+	page := render(app.RunDetail{Trace: []runstate.Span{
+		{Kind: runstate.SpanQueue, DurationMS: 5000},
+		{Kind: runstate.SpanChange, Step: "implement", Round: 1, DurationMS: 61_000},
+		{Kind: runstate.SpanWaiting, State: runstate.Accepted, DurationMS: 7_200_000, Live: true},
+	}})
+	_, timing, found := strings.Cut(page, `<h2 class="sb-card__title">Timing</h2>`)
+	timing, _, closed := strings.Cut(timing, `</section>`)
+	if !found || !closed {
+		t.Fatalf("no timing card in\n%s", page)
+	}
+	for _, want := range []string{
+		`<dl class="gm-facts gm-trace">`,
+		"<dt>queued</dt><dd>5s</dd>",
+		"<dt>implement · round 1</dt><dd>1m 01s</dd>",
+		"<dt>waiting (accepted)</dt><dd>2h 00m so far</dd>",
+	} {
+		if !strings.Contains(timing, want) {
+			t.Errorf("missing %q in\n%s", want, timing)
+		}
+	}
+	if i, j := strings.Index(page, ">Timing</h2>"), strings.Index(page, `gm-review"`); i > j {
+		t.Error("the timing card follows the review block")
+	}
+	for _, banned := range []string{"<script", " style=", " onclick=", "http-equiv"} {
+		if strings.Contains(page, banned) {
+			t.Errorf("page contains %q", banned)
+		}
+	}
+	if strings.Contains(render(app.RunDetail{}), ">Timing</h2>") {
+		t.Error("a run without a trace has a timing card")
+	}
+}
+
 func TestReviewShowsCurrentResultsFirst(t *testing.T) {
 	old := []verdict.Finding{{Severity: "major", Message: "old finding"}}
 	block := reviewBlock(t, app.RunDetail{Verdicts: []app.EvaluatorVerdict{

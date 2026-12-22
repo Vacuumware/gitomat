@@ -147,6 +147,7 @@ No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket li
 1. **Header**: ticket title, ticket handle as a link to the ticket page, run handle, state badge, and lineage or forward link.
 2. **Notices**: error, stale, and update conflict (see below). A `rejected` run still leads calmly with its evaluator and finding counts.
 3. **Facts**, including the raw reason code. The message of a failed run is in its notice instead.
+   Below them, a **Timing** card lists the run's stages with their durations (§10), as `gm status <run>` prints them.
 4. **Review**: verdicts with their findings, in a `<details>` element. Its summary line counts the findings on the current commit, for example `Review · 2 findings`. It is open for a `rejected` run and collapsed for every other. Verdicts on the current commit come first. Each is headed by its evaluator and outcome, with a green badge for `pass`, amber for `fail`, red for `error`, and plain grey for any other outcome. Verdicts on earlier commits follow in one collapsed `Earlier rounds (N)` `<details>` element, where N counts their distinct round numbers; it is left out if there are none. Their outcome badges are plain grey, and there are no `stale` markers. A blank evaluator summary is omitted. Lines and space separate verdicts and findings; findings are not indented, so their text has the full width of a phone. Command evaluators (`run` checks) are verdicts like agent reviewers: each shows its evaluator name, outcome badge, step and round, and its output and findings as plain text. There is no separate Checks card; `gm status --json` still reports `checks`.
 5. **Diff**. Each file that can be previewed (§6) has a **Preview** link.
 6. **Artifacts**, if any.
@@ -267,3 +268,20 @@ None of these blocks the work. They are built as written unless HC objects when 
 3. The Open tab has three groups (§5).
 
 HC asked for the open/closed rule to be defined here, so §2 also deserves a look: a ticket closes only when every run is settled, and stopping it (**Cancel** in the web UI) is how a leftover run is settled.
+
+## 10. Duration Trace
+How long each stage of a run took is derived from the timestamps in `events.jsonl` each time the run is read. Nothing is stored, and no event or field is added.
+
+- **Derivation**: `runstate.Trace(events, now)`, a pure function. It replays the log and returns spans in order:
+  | Kind | From | To |
+  |---|---|---|
+  | `queue` | the run becoming `queued` (`run_queued`, or `run_resumed`) | the first step start, or the run ending first (a v0.1 `run_started` does not end it) |
+  | `change` | `change_started` | the next event (normally `change_finished`) |
+  | `evaluator` | `evaluator_started` | the next event (normally `evaluator_finished`) |
+  | `step` (v0.1) | `step_started` | the next event |
+  | `waiting` | the run becoming `accepted`, `unchecked`, `rejected`, `errored`, or v0.1 `waiting_gate` | merge, stop, supersede, or resume; landing and a blocked landing (`land_requested`, `land_blocked`) do not end it |
+- A span that has not ended is **live**: it has no `ended_at`, and its duration runs up to the time of the read.
+- **Damaged or odd logs**: replay stops at the first event that does not apply, and spans still open at that point are dropped. A timestamp earlier than its span's start gives `0s`, never a negative duration. An event without a timestamp starts no span.
+- **Read model**: `RunDetail.Trace` (`trace` in `gm status <run> --json`) holds each span's `kind`, `step`, `evaluator`, `round`, `state` (of a waiting span), `started_at`, `ended_at`, `duration_ms`, and `live`. `Span.Label` and `Span.DurationText` give the text both adapters show, such as `review / codex · round 2` and `3m 12s so far`.
+- **CLI**: `gm status <run>` prints one `stage` line per span.
+- **Web**: the run page's **Timing** card lists the same lines as a two-column list, without JavaScript.

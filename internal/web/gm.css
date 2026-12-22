@@ -34,6 +34,10 @@
 .gm-facts{display:grid;grid-template-columns:auto 1fr;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-3)}
 .gm-facts dt{color:var(--text-muted)}
 .gm-facts dd{margin:0;min-width:0}
+/* Stage names wrap on a phone; durations stay whole and line up on the right. */
+.gm-trace{grid-template-columns:1fr auto}
+.gm-trace dt{min-width:0;overflow-wrap:anywhere}
+.gm-trace dd{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .gm-result + .gm-result{margin-top:var(--space-3);padding-top:var(--space-3);border-top:var(--border-hair)}
 
 /* Project switcher. Each text stays on one line, whatever its length. */

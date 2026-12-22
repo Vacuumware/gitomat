@@ -218,6 +218,26 @@ func TestRunNote(t *testing.T) {
 	}
 }
 
+func TestTraceText(t *testing.T) {
+	text := runText(app.RunDetail{Trace: []runstate.Span{
+		{Kind: runstate.SpanQueue, DurationMS: 5000},
+		{Kind: runstate.SpanEvaluator, Step: "review", Evaluator: "codex", Round: 2, DurationMS: 192_000},
+		{Kind: runstate.SpanWaiting, State: runstate.Accepted, DurationMS: 3_900_000, Live: true},
+	}})
+	for _, want := range []string{
+		"stage            queued  5s\n",
+		"stage            review / codex · round 2  3m 12s\n",
+		"stage            waiting (accepted)  1h 05m so far\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in\n%s", want, text)
+		}
+	}
+	if strings.Contains(runText(app.RunDetail{}), "stage") {
+		t.Error("a run without a trace shows a stage")
+	}
+}
+
 func TestVerdictAndDecisionText(t *testing.T) {
 	e := runstate.Event{Event: runstate.Decision, Step: "review", Round: 1, Detail: map[string]any{"rule": "loop_back", "next_step": "write", "next_round": 2}}
 	detail := runText(app.RunDetail{Verdicts: []app.EvaluatorVerdict{{Step: "review", Round: 1, Evaluator: "audit", Outcome: "fail", Stale: true}}, Decisions: []runstate.Event{e}})

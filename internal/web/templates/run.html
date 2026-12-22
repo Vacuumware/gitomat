@@ -37,6 +37,17 @@
 </div>
 </section>
 
+{{with .Trace}}
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">Timing</h2></div>
+<div class="sb-card__body">
+<dl class="gm-facts gm-trace">
+{{range .}}<dt>{{.Label}}</dt><dd>{{.DurationText}}</dd>
+{{end}}</dl>
+</div>
+</section>
+{{end}}
+
 <details class="sb-card gm-review"{{if eq .State "rejected"}} open{{end}}>
 <summary>Review · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</summary>
 <div class="sb-card__body">

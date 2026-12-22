@@ -332,6 +332,18 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	check("reviews", all(resultPattern, review[3]), reviews)
 	check("artifacts", all(`<span>(.*?)</span>`, card(body, "Artifacts")), d.Artifacts)
 
+	if len(d.Trace) == 0 {
+		f.t.Errorf("%s has no trace", runID)
+	}
+	var stages, shown []string
+	for _, sp := range d.Trace {
+		stages = append(stages, steadyStage(sp.Label()+" "+sp.DurationText()))
+	}
+	for _, m := range regexp.MustCompile(`(?s)<dt>(.*?)</dt><dd>(.*?)</dd>`).FindAllStringSubmatch(card(body, "Timing"), -1) {
+		shown = append(shown, steadyStage(visible(m[1])+" "+visible(m[2])))
+	}
+	check("trace", shown, stages)
+
 	for _, a := range d.Actions {
 		s := pathOf(runID) + "/" + a.Action
 		if a.Action != "stop" && a.Action != "resume" {
@@ -346,6 +358,15 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 
 	f.checkDiff(runID, card(body, "Diff"))
 	return d
+}
+
+// liveDuration matches the duration of a live stage, which grows between the
+// read of gm status and that of the page.
+var liveDuration = regexp.MustCompile(`(\d+[dhms] )?\d+[dhms] so far$`)
+
+// steadyStage drops the duration of a live stage from its text.
+func steadyStage(text string) string {
+	return liveDuration.ReplaceAllString(collapse(text), "so far")
 }
 
 // checkFacts compares the fact list of the run page with d.
@@ -479,13 +500,16 @@ func TestStatusParity(t *testing.T) {
 			return d.State == runstate.Errored && d.WorktreePresent && d.WorktreeCleanup != ""
 		}},
 		{"merged", merged, func(d app.RunDetail) bool {
-			return d.State == runstate.Merged && d.MergedSHA != "" && !d.WorktreePresent
+			live := slices.ContainsFunc(d.Trace, func(sp runstate.Span) bool { return sp.Live })
+			return d.State == runstate.Merged && d.MergedSHA != "" && !d.WorktreePresent &&
+				len(d.Trace) > 0 && d.Trace[len(d.Trace)-1].Kind == runstate.SpanWaiting && !live
 		}},
 		{"superseded", firstRun, func(d app.RunDetail) bool {
 			return d.State == runstate.Cancelled && d.SupersededBy == merged && !d.WorktreePresent
 		}},
 		{"queued", queued, func(d app.RunDetail) bool {
-			return d.State == runstate.Queued && !d.WorktreePresent
+			return d.State == runstate.Queued && !d.WorktreePresent &&
+				len(d.Trace) == 1 && d.Trace[0].Kind == runstate.SpanQueue && d.Trace[0].Live
 		}},
 	} {
 		if d := f.checkRunPage(c.run); !c.holds(d) {

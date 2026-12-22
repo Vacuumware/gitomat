@@ -176,6 +176,9 @@ func runText(r app.RunDetail) string {
 		}
 		field("decision", fmt.Sprintf("%s round %d %v → %s", e.Step, e.Round, e.Detail["rule"], target))
 	}
+	for _, sp := range r.Trace {
+		field("stage", oneLine(sp.Label())+"  "+sp.DurationText())
+	}
 	if len(r.Findings) == 0 {
 		field("findings", "none")
 		return b.String()

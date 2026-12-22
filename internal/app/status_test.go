@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vacuumware/gitomat/internal/gittest"
 	"github.com/vacuumware/gitomat/internal/runner"
@@ -33,6 +34,25 @@ func (f *runFixture) runStatus(runID string) RunDetail {
 		f.t.Fatal(err)
 	}
 	return d
+}
+
+// checkTrace checks that the trace of d is the one derived from events, and
+// that it starts with the queue and ends live in the stage named last.
+func checkTrace(t *testing.T, d RunDetail, events []runstate.Event, last string) {
+	t.Helper()
+	got := slices.Clone(d.Trace)
+	want := runstate.Trace(events, time.Time{})
+	for i := range got {
+		if got[i].Live {
+			got[i].DurationMS = 0
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("trace:\ngot  %+v\nwant %+v", got, want)
+	}
+	if n := len(got); n < 2 || got[0].Kind != runstate.SpanQueue || got[n-1].Label() != last || !got[n-1].Live {
+		t.Fatalf("trace = %+v", got)
+	}
 }
 
 func runIDsOf(runs []RunSummary) []string {
@@ -175,6 +195,7 @@ func TestRunStatusDiffAndLog(t *testing.T) {
 	if d.Verdicts[0].Runner != "" || d.Verdicts[1].Runner != "claude" {
 		t.Fatalf("runners = %q, %q", d.Verdicts[0].Runner, d.Verdicts[1].Runner)
 	}
+	checkTrace(t, d, f.load(testRun).events, "waiting (accepted)")
 	diff, err := RunDiff(context.Background(), f.st, f.getenv, "demo/"+testRun)
 	if err != nil || len(diff.Files) != 2 || diff.Files[0].Path != "a.txt" || !strings.Contains(diff.Files[1].Patch, "+++ b/b.txt") {
 		t.Fatalf("diff = %+v, %v", diff, err)
@@ -373,8 +394,13 @@ func TestLegacyRunViewOnly(t *testing.T) {
 	}
 	head := f.load(id).state.HeadSHA
 	f.appendEvents(id, runstate.Event{Event: runstate.RunStarted}, runstate.Event{Event: runstate.GateWaiting, CommitSHA: head, HeadSHA: head})
-	if d := f.runStatus(id); d.State != runstate.WaitingGate || len(d.Actions) != 0 {
+	d := f.runStatus(id)
+	if d.State != runstate.WaitingGate || len(d.Actions) != 0 {
 		t.Fatal(d)
+	}
+	checkTrace(t, d, f.load(id).events, "waiting (waiting_gate)")
+	if len(d.Trace) != 2 || d.Trace[0].Label() != "queued" {
+		t.Errorf("trace = %+v", d.Trace)
 	}
 	_, err := f.stop(id)
 	wantCode(t, err, CodeInvalidState)

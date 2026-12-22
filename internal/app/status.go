@@ -294,10 +294,13 @@ type EvaluatorVerdict struct {
 	Stale     bool              `json:"stale"`
 }
 
-// RunDetail includes the frozen ticket and the full evaluator and decision history.
+// RunDetail includes the frozen ticket, the full evaluator and decision
+// history, and how long each stage took. Live stages are measured up to the
+// time the detail was read.
 type RunDetail struct {
 	Verdicts  []EvaluatorVerdict `json:"verdicts"`
 	Decisions []runstate.Event   `json:"decisions"`
+	Trace     []runstate.Span    `json:"trace"`
 	RunSummary
 	Title           string            `json:"title"`
 	Body            string            `json:"body"`
@@ -343,7 +346,7 @@ func RunStatus(ctx context.Context, st *store.Store, getenv func(string) string,
 	if err != nil {
 		return RunDetail{}, err
 	}
-	res := RunDetail{RunSummary: summary, Title: ticket.Title, Body: ticket.Body}
+	res := RunDetail{RunSummary: summary, Title: ticket.Title, Body: ticket.Body, Trace: runstate.Trace(r.events, time.Now())}
 	if res.Actions, err = a.options(ctx); err != nil {
 		return RunDetail{}, err
 	}
