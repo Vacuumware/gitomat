@@ -98,7 +98,7 @@ func TestLineage(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	stopDaemon := f.startDaemon(writeFeature)
-	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
+	head := f.waitFor(firstRun, runstate.Passed).HeadSHA
 	stopDaemon()
 	const childPath = "/projects/demo/runs/ticket-001-run-002"
 	if loc := f.post(firstRunPath+"/revise", url.Values{"sha": {head}, "comment": {"Say goodbye."}}); loc != childPath {
@@ -141,16 +141,16 @@ func TestRelativeTimes(t *testing.T) {
 	}
 	detail := func() app.RunDetail { return cliData[app.RunDetail](f, "status", "demo/"+firstRun) }
 
-	queued := detail()
-	if !queued.UpdatedAt.Equal(queued.QueuedAt) {
-		t.Errorf("queued run updated at %s, queued at %s", queued.UpdatedAt, queued.QueuedAt)
+	waiting := detail()
+	if !waiting.UpdatedAt.Equal(waiting.QueuedAt) {
+		t.Errorf("waiting run updated at %s, queued at %s", waiting.UpdatedAt, waiting.QueuedAt)
 	}
-	wantContains(t, f.page("/"), `<span class="gm-note">· `+stamp(queued.UpdatedAt)+`</span>`)
-	wantContains(t, f.page(firstRunPath), stamp(queued.UpdatedAt)+`</p>`)
+	wantContains(t, f.page("/"), `<span class="gm-note">· `+stamp(waiting.UpdatedAt)+`</span>`)
+	wantContains(t, f.page(firstRunPath), stamp(waiting.UpdatedAt)+`</p>`)
 
 	f.post(firstRunPath+"/stop", nil)
 	stopped := detail()
-	if stopped.State != runstate.Cancelled || stopped.UpdatedAt.Before(queued.UpdatedAt) {
+	if stopped.State != runstate.Cancelled || stopped.UpdatedAt.Before(waiting.UpdatedAt) {
 		t.Errorf("stopped run = %+v", stopped.RunSummary)
 	}
 	closed := f.page("/?state=closed")
@@ -180,7 +180,7 @@ func TestTicketsWithoutRunsAndDeletedTickets(t *testing.T) {
 }
 
 // TestStepProgressOnTicketList follows the steps of a run on the ticket list
-// from queued to accepted, next to a ticket without runs.
+// from waiting to passed, next to a ticket without runs.
 func TestStepProgressOnTicketList(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -201,7 +201,7 @@ func TestStepProgressOnTicketList(t *testing.T) {
 	f.checkTicketLists()
 
 	f.startDaemon(writeFeature)
-	f.waitFor(firstRun, runstate.Accepted)
+	f.waitFor(firstRun, runstate.Passed)
 	body = f.page("/")
 	wantContains(t, body, "run 001 · 3 of 3 passed")
 	if n := strings.Count(body, passed); n != 3 {
@@ -250,14 +250,14 @@ steps:
 Implement it.
 `)
 	f.startDaemon(writeFeature)
-	f.waitFor(firstRun, runstate.Rejected)
+	f.waitFor(firstRun, runstate.Failed)
 	gittest.WriteFile(t, f.st.ArtifactsDir("demo", firstRun), "notes.txt", "notes")
 
 	body := f.page(firstRunPath)
 	at := 0
 	for _, part := range []string{
 		`<h1 class="sb-headline-md">Add &lt;feature&gt;</h1>`, `href="` + firstTicketPath + `">demo/001</a>`,
-		"demo/001-001", ">review failed</span>", "1 evaluator · 1 finding",
+		"demo/001-001", `<span class="sb-badge sb-badge--attention">failed</span>`, "1 evaluator · 1 finding",
 		">Run</h2>", `<details class="sb-card gm-review" open>`, "<summary>Review · 1 finding</summary>",
 		`<h3 class="gm-verdict__title">test <span class="sb-badge sb-badge--attention">fail</span></h3>`,
 		`<p class="gm-note">Step test · round 1</p>`, `<p class="gm-text">`,

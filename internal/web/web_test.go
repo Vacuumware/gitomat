@@ -49,7 +49,7 @@ Review it.
 	verdict = `{"verdict":"pass","summary":"Looks fine.","findings":[{"severity":"nit","file":"feature.txt","line":1,"message":"Odd <wording>."}]}`
 )
 
-// fixture serves a state directory with the project "demo" and one queued run.
+// fixture serves a state directory with the project "demo" and one waiting run.
 type fixture struct {
 	t       *testing.T
 	st      *store.Store
@@ -247,7 +247,7 @@ func TestPhoneLoop(t *testing.T) {
 	f := newFixture(t)
 	base := gittest.Git(t, f.repo, "rev-parse", "main")
 	f.startDaemon(writeFeature)
-	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
+	head := f.waitFor(firstRun, runstate.Passed).HeadSHA
 
 	wantContains(t, f.page("/"), "Needs you", `href="`+firstRunPath+`"`)
 
@@ -286,7 +286,7 @@ func TestPhoneLoop(t *testing.T) {
 	}
 	wantContains(t, f.page(firstRunPath), "Superseded by", childPath)
 
-	head = f.waitFor(childRun, runstate.Accepted).HeadSHA
+	head = f.waitFor(childRun, runstate.Passed).HeadSHA
 	if loc := f.post(childPath+"/approve", url.Values{"sha": {head}}); loc != childPath {
 		t.Fatalf("approve redirects to %s", loc)
 	}
@@ -313,7 +313,7 @@ func TestStaleRunAndUpdateConflict(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.startDaemon(writeFeature)
-	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
+	head := f.waitFor(firstRun, runstate.Passed).HeadSHA
 	form := url.Values{"sha": {head}}
 	const (
 		mergeForm  = `/merge">`
@@ -376,7 +376,7 @@ func TestInterruptedRunExplainsItself(t *testing.T) {
 	}
 	// Starting the daemon marks the run that its predecessor left executing.
 	f.startDaemon(writeFeature)
-	f.waitFor(firstRun, runstate.Errored)
+	f.waitFor(firstRun, runstate.Error)
 	wantContains(t, f.page(firstRunPath), "Interrupted when the gm service restarted. Tap Resume to pick up where it left off.",
 		`action="`+firstRunPath+`/resume"`)
 }
@@ -385,7 +385,7 @@ func TestFailedRunExplainsItself(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	stop := f.startDaemon(func(req runner.Request) error { return errors.New("usage limit in " + req.Worktree) })
-	f.waitFor(firstRun, runstate.Errored)
+	f.waitFor(firstRun, runstate.Error)
 	wt := f.st.WorktreePath("demo", firstRun)
 	body := f.page(firstRunPath)
 	wantContains(t, body, "A step could not finish because of an error. Tap Resume to try again, or Comment &amp; revise to",
@@ -400,7 +400,7 @@ func TestFailedRunExplainsItself(t *testing.T) {
 		t.Fatal(loc)
 	}
 	f.startDaemon(writeFeature)
-	f.waitFor(firstRun, runstate.Accepted)
+	f.waitFor(firstRun, runstate.Passed)
 	f.checkRunPage(firstRun)
 }
 
@@ -410,7 +410,7 @@ func TestQueuedRunOffersOnlyCancel(t *testing.T) {
 	body := f.page(firstRunPath)
 	wantContains(t, body, `<button class="sb-btn sb-btn--block gm-btn sb-btn--danger" type="submit">Cancel</button>`)
 	if strings.Count(body, "<form") != 1 || !strings.Contains(body, firstRunPath+"/stop") {
-		t.Errorf("queued run page:\n%s", body)
+		t.Errorf("waiting run page:\n%s", body)
 	}
 	if loc := f.post(firstRunPath+"/stop", nil); loc != firstRunPath {
 		t.Fatalf("stop redirects to %s", loc)
@@ -491,7 +491,7 @@ func TestPostProtection(t *testing.T) {
 			t.Errorf("%s: status %d, want 403", name, code)
 		}
 	}
-	if state := f.status(firstRun).State; state != runstate.Queued {
+	if state := f.status(firstRun).State; state != runstate.Waiting {
 		t.Fatalf("a refused POST changed the run to %s", state)
 	}
 

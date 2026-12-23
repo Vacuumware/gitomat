@@ -58,13 +58,13 @@ func TestRunNewAndStopCLI(t *testing.T) {
 	}
 
 	d := h.run("run", "new", "--actor", "assistant", "demo/ticket-001", "--json").data(t)
-	if len(d) != 4 || d["project"] != "demo" || d["ticket_id"] != "ticket-001" || d["run_id"] != "ticket-001-run-001" || d["state"] != "queued" {
+	if len(d) != 4 || d["project"] != "demo" || d["ticket_id"] != "ticket-001" || d["run_id"] != "ticket-001-run-001" || d["state"] != "waiting" {
 		t.Fatalf("run new = %v", d)
 	}
 	if r := h.run("run", "new", "demo/ticket-001", "--actor", "a", "--json"); r.code != 2 || r.errorCode(t) != "ticket_busy" {
 		t.Fatalf("exit %d %s", r.code, r.stdout)
 	}
-	if r := h.run("run", "new", "demo/001", "--actor", "a"); r.stderr != "gm: ticket_busy: demo/001 has an active run demo/001-001 (queued)\n" {
+	if r := h.run("run", "new", "demo/001", "--actor", "a"); r.stderr != "gm: ticket_busy: demo/001 has an active run demo/001-001 (waiting)\n" {
 		t.Fatalf("exit %d %q", r.code, r.stderr)
 	}
 	if r := h.run("ticket", "delete", "demo/ticket-001", "--json"); r.code != 2 || r.errorCode(t) != "ticket_has_active_run" {
@@ -187,7 +187,7 @@ func (h *harness) waitRun(runID, state string) map[string]any {
 		if d["state"] == state {
 			return d
 		}
-		if d["state"] == "errored" || d["state"] == "cancelled" {
+		if d["state"] == "error" || d["state"] == "failed" || d["state"] == "cancelled" {
 			break
 		}
 	}
@@ -211,7 +211,7 @@ func TestUpRunsTicketToGate(t *testing.T) {
 		t.Fatalf("second gm up: exit %d %s", r.code, r.stdout)
 	}
 	h.run("run", "new", "demo/ticket-001")
-	h.waitRun("ticket-001-run-001", "accepted")
+	h.waitRun("ticket-001-run-001", "passed")
 	if code, rest := stop(); code != 0 || rest != "" {
 		t.Fatalf("exit %d, extra stdout %q", code, rest)
 	}
@@ -223,7 +223,7 @@ func TestUpServesWebpage(t *testing.T) {
 	ready, stop := h.startUp("echo feature > feature.txt", passingReview)
 	defer stop()
 	h.run("run", "new", "demo/ticket-001")
-	head, _ := h.waitRun("ticket-001-run-001", "accepted")["head_sha"].(string)
+	head, _ := h.waitRun("ticket-001-run-001", "passed")["head_sha"].(string)
 
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	const runPath = "/projects/demo/runs/ticket-001-run-001"
@@ -264,7 +264,7 @@ func TestAssistantLoop(t *testing.T) {
 
 	ticket := h.run("ticket", "new", "demo", "--title", "Loop", "--workflow", "quick", "--actor", "assistant", "--json").data(t)["ticket_id"].(string)
 	first := h.run("run", "new", "demo/"+ticket, "--actor", "assistant", "--json").data(t)["run_id"].(string)
-	d := h.waitRun(first, "accepted")
+	d := h.waitRun(first, "passed")
 	head, _ := d["head_sha"].(string)
 	if len(head) != 40 || len(d["findings"].([]any)) != 1 || d["update_conflict"] != nil || d["worktree_present"] != false {
 		t.Fatalf("status = %v", d)
@@ -286,10 +286,10 @@ func TestAssistantLoop(t *testing.T) {
 	}
 	res := h.runStdin(strings.NewReader("Say more\nplease.\n"), append(revise, "--comment", "-")...).data(t)
 	second, _ := res["run_id"].(string)
-	if len(res) != 5 || second != ticket+"-run-002" || res["parent_run_id"] != first || res["state"] != "queued" || res["ticket_id"] != ticket {
+	if len(res) != 5 || second != ticket+"-run-002" || res["parent_run_id"] != first || res["state"] != "waiting" || res["ticket_id"] != ticket {
 		t.Fatalf("revise = %v", res)
 	}
-	head = h.waitRun(second, "accepted")["head_sha"].(string)
+	head = h.waitRun(second, "passed")["head_sha"].(string)
 
 	approve := []string{"run", "approve", "demo/" + second, "--sha", head, "--actor", "assistant", "--json"}
 	res = h.run(approve...).data(t)
@@ -338,7 +338,7 @@ func TestStatusShowsHarnessFailure(t *testing.T) {
 	_, stop := h.startUp("echo feature > feature.txt", `cat >/dev/null; cat "`+fixture+`"; exit 1`)
 	defer stop()
 	h.run("run", "new", "demo/ticket-001")
-	d := h.waitRun("ticket-001-run-001", "errored")
+	d := h.waitRun("ticket-001-run-001", "error")
 	msg, _ := d["message"].(string)
 	if d["reason"] != "runner_error" || !strings.Contains(msg, "You've hit your 5-hour limit") || d["worktree_present"] != true {
 		t.Fatalf("status = %v", d)
@@ -347,7 +347,7 @@ func TestStatusShowsHarnessFailure(t *testing.T) {
 	if !strings.Contains(r.stdout, "runner_error") || !strings.Contains(r.stdout, "You've hit your 5-hour limit") {
 		t.Fatalf("plain status = %s", r.stdout)
 	}
-	if r := h.run("status", "demo"); !strings.Contains(r.stdout, "failed_worktrees  1\n") || !strings.Contains(r.stdout, "errored") {
+	if r := h.run("status", "demo"); !strings.Contains(r.stdout, "failed_worktrees  1\n") || !strings.Contains(r.stdout, "demo/001-001  error  ") {
 		t.Fatalf("plain status = %s", r.stdout)
 	}
 }

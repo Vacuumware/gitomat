@@ -316,7 +316,8 @@ type RunStopResult struct {
 	Idempotent bool   `json:"idempotent"`
 }
 
-// RunStop cancels a queued, running, or waiting run by appending run_stopped.
+// RunStop cancels a run that is neither merging nor final by appending
+// run_stopped.
 // The daemon notices the event, kills a running step's process group, and
 // then removes the worktree.
 func RunStop(ctx context.Context, st *store.Store, getenv func(string) string, ref, actor string) (RunStopResult, error) {
@@ -328,9 +329,6 @@ func RunStop(ctx context.Context, st *store.Store, getenv func(string) string, r
 		return RunStopResult{}, err
 	}
 	defer release()
-	if r.legacy() {
-		return RunStopResult{}, decisionError(CodeInvalidState, gate.Stop, r)
-	}
 	decision := gate.Check(r.state, gate.Request{Action: gate.Stop})
 	if decision.Code != "" {
 		return RunStopResult{}, decisionError(decision.Code, gate.Stop, r)
@@ -357,5 +355,3 @@ func (r *run) describeState() string {
 	}
 	return r.state.Status
 }
-
-func (r *run) legacy() bool { return r.state.Legacy }

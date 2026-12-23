@@ -8,16 +8,13 @@ const (
 	Closed     = "closed"
 )
 
-// Settled reports whether nothing is left to do on the run: it ended for good,
-// it has nothing to merge, or it is view-only history.
+// Settled reports whether nothing is left to do on the run: it ended for good
+// or it has nothing to merge.
 func (s State) Settled() bool {
-	if s.Legacy {
-		return true
-	}
 	switch s.Status {
 	case Merged, Cancelled:
 		return true
-	case Accepted, Unchecked:
+	case Passed, Unvalidated:
 		return s.HeadSHA == s.BaseSHA
 	}
 	return false

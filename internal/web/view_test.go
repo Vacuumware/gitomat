@@ -120,11 +120,11 @@ func TestInProgressPutsExecutingAheadOfQueued(t *testing.T) {
 		}
 	}
 	res := app.TicketListResult{Tickets: []app.TicketDetail{
-		ticket("001", runstate.Queued, early.Add(4*time.Hour)),
-		ticket("002", runstate.Changing, early),
-		ticket("003", runstate.Queued, early.Add(3*time.Hour)),
-		ticket("004", runstate.Checking, early.Add(time.Hour)),
-		ticket("005", runstate.Queued, early.Add(2*time.Hour)),
+		ticket("001", runstate.Waiting, early.Add(4*time.Hour)),
+		ticket("002", runstate.Working, early),
+		ticket("003", runstate.Waiting, early.Add(3*time.Hour)),
+		ticket("004", runstate.Validating, early.Add(time.Hour)),
+		ticket("005", runstate.Waiting, early.Add(2*time.Hour)),
 	}}
 	page := newTicketListPage([]app.ProjectHead{{Project: "a"}}, "a", openTab, res)
 	var got []string
@@ -139,7 +139,7 @@ func TestInProgressPutsExecutingAheadOfQueued(t *testing.T) {
 
 func TestNestedRuns(t *testing.T) {
 	run := func(number string) app.RunSummary {
-		return app.RunSummary{RunID: "ticket-001-run-" + number, State: runstate.Accepted}
+		return app.RunSummary{RunID: "ticket-001-run-" + number, State: runstate.Passed}
 	}
 	ticket := app.TicketDetail{
 		Ticket: app.Ticket{Project: "demo", TicketID: "ticket-001"},
@@ -154,11 +154,11 @@ func TestNestedRuns(t *testing.T) {
 		}
 		return got
 	}
-	if got := nested(runstate.Closed); !slices.Equal(got, []string{"ticket-001-run-1000 accepted"}) {
+	if got := nested(runstate.Closed); !slices.Equal(got, []string{"ticket-001-run-1000 passed"}) {
 		t.Errorf("closed ticket nests %q, want its newest run", got)
 	}
 	got := nested(runstate.NeedsYou, "ticket-001-run-999", "ticket-001-run-002", "ticket-001-run-001")
-	want := []string{"ticket-001-run-999 accepted", "ticket-001-run-002 unreadable", "ticket-001-run-001 accepted"}
+	want := []string{"ticket-001-run-999 passed", "ticket-001-run-002 unreadable", "ticket-001-run-001 passed"}
 	if !slices.Equal(got, want) {
 		t.Errorf("open ticket nests %q, want its open runs %q", got, want)
 	}
@@ -185,7 +185,7 @@ func TestStepProgressInTicketRows(t *testing.T) {
 	busy := app.TicketDetail{
 		Ticket:   app.Ticket{Project: "demo", TicketID: "ticket-001", Title: "Busy"},
 		Phase:    runstate.InProgress,
-		Runs:     []app.RunSummary{{Project: "demo", TicketID: "ticket-001", RunID: runID, State: runstate.Checking, Step: "review", QueuedAt: queuedAt, UpdatedAt: updatedAt}},
+		Runs:     []app.RunSummary{{Project: "demo", TicketID: "ticket-001", RunID: runID, State: runstate.Validating, Step: "review", QueuedAt: queuedAt, UpdatedAt: updatedAt}},
 		OpenRuns: []string{runID},
 		Progress: progress,
 	}
@@ -219,7 +219,7 @@ func TestStepProgressInTicketRows(t *testing.T) {
 		`<span class="sb-mono">&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;</span>`, led("sb-led--running", "running"),
 		`<span class="sb-mono">review</span>`, led("sb-led--inactive", "waiting"),
 		`<span class="sb-mono">docs</span>`, led("sb-led--inactive", "skipped"),
-		`<a class="gm-tap" href="/projects/demo/runs/` + runID + `">Run 002</a> <span class="sb-badge sb-badge--info">reviewing</span>`,
+		`<a class="gm-tap" href="/projects/demo/runs/` + runID + `">Run 002</a> <span class="sb-badge sb-badge--info">validating</span>`,
 		"queued 2026-12-22 09:30 UTC",
 	}
 	last := -1
@@ -270,9 +270,6 @@ func TestOnlyAgentTextIsRendered(t *testing.T) {
 		{"agent", evaluator("claude", workflow.Fail), []string{renderedSummary, renderedMessage}},
 		{"failed agent", evaluator("claude", workflow.Error), []string{plainSummary, plainMessage}},
 		{"command", evaluator("", workflow.Fail), []string{plainSummary, plainMessage}},
-		{"v0.1 review", app.RunDetail{
-			Reviews: []app.Review{{Verdict: "fail", Summary: "**summary**"}}, Findings: findings,
-		}, []string{renderedSummary, renderedMessage}},
 	} {
 		var page strings.Builder
 		if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(c.detail, "")); err != nil {
@@ -316,7 +313,7 @@ func TestTimingCard(t *testing.T) {
 	page := render(app.RunDetail{Trace: []runstate.Span{
 		{Kind: runstate.SpanQueue, DurationMS: 5000},
 		{Kind: runstate.SpanChange, Step: "implement", Round: 1, DurationMS: 61_000},
-		{Kind: runstate.SpanWaiting, State: runstate.Accepted, DurationMS: 7_200_000, Live: true},
+		{Kind: runstate.SpanOutcome, State: runstate.Passed, DurationMS: 7_200_000, Live: true},
 	}})
 	_, timing, found := strings.Cut(page, `<h2 class="sb-card__title">Timing</h2>`)
 	timing, _, closed := strings.Cut(timing, `</section>`)
@@ -325,9 +322,9 @@ func TestTimingCard(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<dl class="gm-facts gm-trace">`,
-		"<dt>queued</dt><dd>5s</dd>",
+		"<dt>waiting</dt><dd>5s</dd>",
 		"<dt>implement · round 1</dt><dd>1m 01s</dd>",
-		"<dt>waiting (accepted)</dt><dd>2h 00m so far</dd>",
+		"<dt>passed</dt><dd>2h 00m so far</dd>",
 	} {
 		if !strings.Contains(timing, want) {
 			t.Errorf("missing %q in\n%s", want, timing)
@@ -395,7 +392,6 @@ func TestBlankSummaryIsOmitted(t *testing.T) {
 				{Evaluator: "agent", Runner: "claude", Outcome: workflow.Pass, Summary: summary},
 				{Evaluator: "earlier", Outcome: workflow.Pass, Summary: summary, Stale: true},
 			},
-			Reviews: []app.Review{{Verdict: "pass", Summary: summary}},
 		})
 		for _, element := range []string{`class="gm-text"`, `class="gm-md"`} {
 			if strings.Contains(block, element) {
@@ -405,39 +401,25 @@ func TestBlankSummaryIsOmitted(t *testing.T) {
 	}
 }
 
-func TestLegacyReviewBadges(t *testing.T) {
-	for outcome, want := range map[string]string{
-		"pass": `<span class="sb-badge sb-badge--ok">pass</span>`,
-		"fail": `<span class="sb-badge sb-badge--attention">fail</span>`,
-	} {
-		block := reviewBlock(t, app.RunDetail{Reviews: []app.Review{{Verdict: outcome}}})
-		if !strings.Contains(block, want) {
-			t.Errorf("review block lacks %s in\n%s", want, block)
-		}
-	}
-}
-
-// TestStateBadges checks the words and colours of the pages, and that the
-// labels shared with the CLI keep theirs.
+// TestStateBadges checks that every badge shows the same word as the CLI and
+// JSON, and its colour.
 func TestStateBadges(t *testing.T) {
 	for _, c := range []struct {
 		state, reason, label, want string
 	}{
-		{runstate.Accepted, "", "accepted", `<span class="sb-badge sb-badge--ok">ready to merge</span>`},
-		{runstate.Rejected, "", "rejected", `<span class="sb-badge sb-badge--attention">review failed</span>`},
-		{runstate.Unchecked, "", "unchecked", `<span class="sb-badge sb-badge--attention">review needed</span>`},
-		{runstate.Errored, "", "errored", `<span class="sb-badge sb-badge--error">error</span>`},
-		{runstate.Changing, "", "changing", `<span class="sb-badge sb-badge--info">working</span>`},
-		{runstate.Checking, "", "checking", `<span class="sb-badge sb-badge--info">reviewing</span>`},
-		{runstate.Queued, "", "queued", `<span class="sb-badge gm-badge--queued">queued</span>`},
+		{runstate.Waiting, "", "waiting", `<span class="sb-badge gm-badge--waiting">waiting</span>`},
+		{runstate.Working, "", "working", `<span class="sb-badge sb-badge--info">working</span>`},
+		{runstate.Validating, "", "validating", `<span class="sb-badge sb-badge--info">validating</span>`},
+		{runstate.Merging, "", "merging", `<span class="sb-badge sb-badge--info">merging</span>`},
+		{runstate.Passed, "", "passed", `<span class="sb-badge sb-badge--ok">passed</span>`},
+		{runstate.Failed, "", "failed", `<span class="sb-badge sb-badge--attention">failed</span>`},
+		{runstate.Unvalidated, "", "unvalidated", `<span class="sb-badge sb-badge--attention">unvalidated</span>`},
+		{runstate.Error, "", "error", `<span class="sb-badge sb-badge--error">error</span>`},
 		{runstate.Merged, "", "merged", `<span class="sb-badge">merged</span>`},
 		{runstate.Cancelled, runstate.Superseded, "superseded", `<span class="sb-badge">superseded</span>`},
 		{runstate.Cancelled, runstate.Stopped, "cancelled", `<span class="sb-badge">cancelled</span>`},
-		{runstate.Landing, "", "landing", `<span class="sb-badge sb-badge--info">landing</span>`},
-		{runstate.Running, "", "running", `<span class="sb-badge sb-badge--info">running</span>`},
-		{runstate.WaitingGate, "", "waiting_gate", `<span class="sb-badge sb-badge--attention">waiting_gate</span>`},
-		{runstate.Failed, "", "failed", `<span class="sb-badge sb-badge--error">failed</span>`},
 		{unreadable, "", "unreadable", `<span class="sb-badge sb-badge--error">unreadable</span>`},
+		{"accepted", "", "accepted", `<span class="sb-badge">accepted</span>`},
 	} {
 		label := app.RunSummary{State: c.state, Reason: c.reason}.Label()
 		if label != c.label {
@@ -459,11 +441,11 @@ func TestReviewBlock(t *testing.T) {
 		findings int
 		want     string
 	}{
-		{runstate.Rejected, 0, "<details class=\"sb-card gm-review\" open>\n<summary>Review · 0 findings</summary>"},
-		{runstate.Rejected, 2, "<details class=\"sb-card gm-review\" open>\n<summary>Review · 2 findings</summary>"},
-		{runstate.Accepted, 1, "<details class=\"sb-card gm-review\">\n<summary>Review · 1 finding</summary>"},
-		{runstate.Errored, 2, "<details class=\"sb-card gm-review\">\n<summary>Review · 2 findings</summary>"},
-		{runstate.Queued, 0, "<details class=\"sb-card gm-review\">\n<summary>Review · 0 findings</summary>"},
+		{runstate.Failed, 0, "<details class=\"sb-card gm-review\" open>\n<summary>Review · 0 findings</summary>"},
+		{runstate.Failed, 2, "<details class=\"sb-card gm-review\" open>\n<summary>Review · 2 findings</summary>"},
+		{runstate.Passed, 1, "<details class=\"sb-card gm-review\">\n<summary>Review · 1 finding</summary>"},
+		{runstate.Error, 2, "<details class=\"sb-card gm-review\">\n<summary>Review · 2 findings</summary>"},
+		{runstate.Waiting, 0, "<details class=\"sb-card gm-review\">\n<summary>Review · 0 findings</summary>"},
 	} {
 		detail := app.RunDetail{RunSummary: app.RunSummary{State: c.state}, Findings: make([]verdict.Finding, c.findings)}
 		var page strings.Builder
@@ -492,24 +474,22 @@ func TestFailureNotice(t *testing.T) {
 		actions       []string
 		want          string
 	}{
-		{runstate.Errored, runstate.Interrupted, every,
+		{runstate.Error, runstate.Interrupted, every,
 			"Interrupted when the gm service restarted. Tap Resume to pick up where it left off."},
-		{runstate.Errored, runstate.Interrupted, []string{gate.Stop},
+		{runstate.Error, runstate.Interrupted, []string{gate.Stop},
 			"Interrupted when the gm service restarted. Tap Cancel to close this run."},
-		{runstate.Errored, runstate.RunnerError, every,
+		{runstate.Error, runstate.RunnerError, every,
 			"A step could not finish because of an error. Tap Resume to try again, " +
 				"or Comment & revise to start a new run with your instructions, or Cancel to close this run."},
-		{runstate.Errored, runstate.Timeout, []string{gate.Resume, gate.Stop},
+		{runstate.Error, runstate.Timeout, []string{gate.Resume, gate.Stop},
 			"A step ran longer than its time limit. Tap Resume to try again, or Cancel to close this run."},
-		{runstate.Errored, runstate.WorkflowInvalid, []string{gate.Stop},
+		{runstate.Error, runstate.WorkflowInvalid, []string{gate.Stop},
 			"The workflow file of this run is invalid. Tap Cancel to close this run."},
-		{runstate.Errored, "new_reason", []string{gate.Stop},
+		{runstate.Error, "new_reason", []string{gate.Stop},
 			"The run stopped because of an error. Tap Cancel to close this run."},
-		{runstate.Failed, runstate.RoundsExhausted, nil,
-			"The run used up all its rounds without passing review. No action is available for this run."},
-		{runstate.Failed, runstate.Interrupted, nil,
+		{runstate.Error, runstate.Interrupted, nil,
 			"Interrupted when the gm service restarted. No action is available for this run."},
-		{runstate.Rejected, "", every, ""},
+		{runstate.Failed, "", every, ""},
 		{runstate.Cancelled, runstate.Stopped, nil, ""},
 	} {
 		if got := pageOffering(c.state, c.reason, c.actions...).FailureNotice(); got != c.want {
@@ -520,10 +500,10 @@ func TestFailureNotice(t *testing.T) {
 
 func TestStaleNotice(t *testing.T) {
 	const moved = "Target branch moved since this run started."
-	if got, want := pageOffering(runstate.Accepted, "", gate.Update).StaleNotice(), moved+" Tap Update & re-check to rebase and re-check."; got != want {
+	if got, want := pageOffering(runstate.Passed, "", gate.Update).StaleNotice(), moved+" Tap Update & re-check to rebase and re-check."; got != want {
 		t.Errorf("with update: %q, want %q", got, want)
 	}
-	if got := pageOffering(runstate.Accepted, "", gate.Stop).StaleNotice(); got != moved {
+	if got := pageOffering(runstate.Passed, "", gate.Stop).StaleNotice(); got != moved {
 		t.Errorf("without update: %q, want %q", got, moved)
 	}
 }
@@ -535,13 +515,12 @@ func TestHideWorktree(t *testing.T) {
 	)
 	d := app.RunDetail{
 		RunSummary: app.RunSummary{Message: text},
-		Reviews:    []app.Review{{Summary: text}},
 		Findings:   []verdict.Finding{{Message: text}},
 		Verdicts:   []app.EvaluatorVerdict{{Summary: text, Findings: []verdict.Finding{{Message: text}}}},
 	}
 	hideWorktree(&d, path)
 	for _, got := range []string{
-		d.Message, d.Reviews[0].Summary, d.Findings[0].Message,
+		d.Message, d.Findings[0].Message,
 		d.Verdicts[0].Summary, d.Verdicts[0].Findings[0].Message,
 	} {
 		if want := "in (worktree): a.go:3"; got != want {
@@ -551,32 +530,26 @@ func TestHideWorktree(t *testing.T) {
 }
 
 // TestFindingFilesHideWorktree covers reviewers that name files by absolute
-// path, in both places where the run page shows findings.
+// path.
 func TestFindingFilesHideWorktree(t *testing.T) {
 	const path = "/state/worktrees/ticket-001-run-001"
-	findings := func() []verdict.Finding {
-		return []verdict.Finding{
-			{Severity: "major", Message: "inside", File: path + "/docs/a.go", Line: 3},
-			{Severity: "major", Message: "root", File: path},
-			{Severity: "major", Message: "relative", File: "b.go"},
-		}
+	findings := []verdict.Finding{
+		{Severity: "major", Message: "inside", File: path + "/docs/a.go", Line: 3},
+		{Severity: "major", Message: "root", File: path},
+		{Severity: "major", Message: "relative", File: "b.go"},
 	}
-	for name, d := range map[string]app.RunDetail{
-		"evaluator verdict": {Verdicts: []app.EvaluatorVerdict{{Evaluator: "review", Findings: findings()}}},
-		"v0.1 findings":     {Findings: findings()},
-	} {
-		hideWorktree(&d, path)
-		var page strings.Builder
-		if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(page.String(), path) {
-			t.Errorf("%s: page shows the worktree path", name)
-		}
-		for _, file := range []string{"docs/a.go:3", "(worktree)", "b.go"} {
-			if want := `<span class="sb-mono">` + file + `</span>`; !strings.Contains(page.String(), want) {
-				t.Errorf("%s: page lacks %s", name, want)
-			}
+	d := app.RunDetail{Verdicts: []app.EvaluatorVerdict{{Evaluator: "review", Findings: findings}}}
+	hideWorktree(&d, path)
+	var page strings.Builder
+	if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(page.String(), path) {
+		t.Error("page shows the worktree path")
+	}
+	for _, file := range []string{"docs/a.go:3", "(worktree)", "b.go"} {
+		if want := `<span class="sb-mono">` + file + `</span>`; !strings.Contains(page.String(), want) {
+			t.Errorf("page lacks %s", want)
 		}
 	}
 }

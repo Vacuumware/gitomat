@@ -10,22 +10,19 @@ import (
 	"github.com/vacuumware/gitomat/internal/verdict"
 )
 
-// failureSummaries says in plain English what the reason codes of a failed run
-// mean.
+// failureSummaries says in plain English what the reason codes of a run in
+// state error mean.
 var failureSummaries = map[string]string{
 	runstate.Interrupted:       "Interrupted when the gm service restarted.",
 	runstate.RunnerError:       "A step could not finish because of an error.",
 	runstate.Timeout:           "A step ran longer than its time limit.",
 	runstate.WorkflowInvalid:   "The workflow file of this run is invalid.",
-	runstate.RoundsExhausted:   "The run used up all its rounds without passing review.",
-	runstate.CheckFailed:       "A required check failed.",
-	runstate.InvalidVerdict:    "A reviewer gave an answer that gm could not read.",
 	runstate.ProtectedPath:     "The run changed files that are protected.",
 	runstate.ReadonlyViolation: "An agent changed something it must not change.",
 	runstate.AncestryViolation: "An agent rewrote the commit history of the run.",
 }
 
-// failureRemedies says what each action does for a failed run.
+// failureRemedies says what each action does for a run in state error.
 var failureRemedies = []struct{ action, effect string }{
 	{gate.Resume, "try again"},
 	{gate.Revise, "start a new run with your instructions"},
@@ -37,10 +34,10 @@ func (p *runPage) Offers(action string) bool {
 	return slices.Contains(p.Actions, app.ActionOption{Action: action})
 }
 
-// FailureNotice explains why the run failed and what the operator can do now.
-// It is "" for a run that did not fail.
+// FailureNotice explains why the run is in state error and what the operator
+// can do now. It is "" for a run in any other state.
 func (p *runPage) FailureNotice() string {
-	if p.State != runstate.Errored && p.State != runstate.Failed {
+	if p.State != runstate.Error {
 		return ""
 	}
 	summary, ok := failureSummaries[p.Reason]
@@ -83,9 +80,6 @@ func hideWorktree(d *app.RunDetail, path string) {
 		}
 	}
 	d.Message = hide(d.Message)
-	for i := range d.Reviews {
-		d.Reviews[i].Summary = hide(d.Reviews[i].Summary)
-	}
 	hideFindings(d.Findings)
 	for i := range d.Verdicts {
 		v := &d.Verdicts[i]

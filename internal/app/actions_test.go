@@ -34,8 +34,8 @@ func (f *runFixture) update(runID, sha string) (RunChildResult, error) {
 	return RunUpdate(context.Background(), f.st, f.getenv, f.request(runID, sha, ""))
 }
 
-// candidate makes a queued run wait at its gate with a commit that writes
-// files, and returns that commit.
+// candidate takes a waiting run to passed with a commit that writes files,
+// and returns that commit.
 func (f *runFixture) candidate(runID string, files map[string]string) string {
 	f.t.Helper()
 	ctx := context.Background()
@@ -164,13 +164,9 @@ func TestGateActionRefusals(t *testing.T) {
 	_, err = RunApprove(context.Background(), f.st, f.getenv, ActionRequest{Run: "demo/" + testRun, SHA: head})
 	wantCode(t, err, CodeActorRequired)
 
-	queued := f.runNew(f.newTicket("Queued"))
+	waiting := f.runNew(f.newTicket("Waiting"))
 	busy := map[string]string{"approve": CodeInvalidState, "revise": CodeTicketBusy, "update": CodeTicketBusy}
-	refuse("queued run", queued, head, busy)
-	f.appendEvents(queued, runstate.Event{Event: runstate.RunStarted})
-	refuse("legacy running run", queued, head, all(CodeInvalidState))
-	f.appendEvents(queued, runstate.Event{Event: runstate.RunFailed, Reason: runstate.RunnerError})
-	refuse("failed run", queued, head, all(CodeInvalidState))
+	refuse("waiting run", waiting, head, busy)
 
 	f.git("update-ref", gitx.ArchivedRef(testRun), "main")
 	_, err = f.approve(testRun, head)
@@ -192,7 +188,7 @@ func TestApproveDirtyCheckoutChangesNothing(t *testing.T) {
 	gittest.WriteFile(t, f.repo, "README.md", "edited\n")
 	_, err := f.approve(testRun, head)
 	wantCode(t, err, CodeRepoDirty)
-	if s := f.load(testRun).state.Status; s != runstate.Accepted {
+	if s := f.load(testRun).state.Status; s != runstate.Passed {
 		t.Fatalf("state = %s", s)
 	}
 }
@@ -247,7 +243,7 @@ func TestReviseQueuesChildRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	const childID = "ticket-001-run-002"
-	if res != (RunChildResult{Project: "demo", TicketID: "ticket-001", RunID: childID, ParentRunID: testRun, State: "queued"}) {
+	if res != (RunChildResult{Project: "demo", TicketID: "ticket-001", RunID: childID, ParentRunID: testRun, State: "waiting"}) {
 		t.Fatalf("result = %+v", res)
 	}
 	q := f.load(childID).queued()
@@ -272,7 +268,7 @@ func TestReviseQueuesChildRun(t *testing.T) {
 	// The daemon revises from the parent's commit and the child can land.
 	f.startDaemon(fakes(writes(t, "flag.txt", "renamed\n"), say(passVerdict)))
 	r := f.waitSettled(childID)
-	if r.state.Status != runstate.Accepted {
+	if r.state.Status != runstate.Passed {
 		t.Fatalf("child = %+v", r.state)
 	}
 	if p := f.stepFile(childID, "implement-r1-a1.prompt.md"); !strings.Contains(p, "From assistant:\n\nRename the flag.") {
@@ -344,7 +340,7 @@ func TestStaleRunIsUpdatedAndLands(t *testing.T) {
 		t.Fatalf("detail = %v", appErr.Detail)
 	}
 	r := f.load(second)
-	if e := lastOf(r); r.state.Status != runstate.Accepted || e.Event != runstate.LandBlocked ||
+	if e := lastOf(r); r.state.Status != runstate.Passed || e.Event != runstate.LandBlocked ||
 		e.Reason != runstate.StaleBranch || e.Detail["current_branch_sha"] != tip {
 		t.Fatalf("state = %s, last event = %+v", r.state.Status, e)
 	}
@@ -372,7 +368,7 @@ func TestStaleRunIsUpdatedAndLands(t *testing.T) {
 		return runner.Result{}, nil
 	}, say(passVerdict)))
 	child = f.waitSettled(res.RunID)
-	if child.state.Status != runstate.Accepted || !slices.Contains(eventNames(child), "evaluator_finished:test:1") {
+	if child.state.Status != runstate.Passed || !slices.Contains(eventNames(child), "evaluator_finished:test:1") {
 		t.Fatalf("child = %+v %v", child.state, eventNames(child))
 	}
 	if _, err := f.approve(res.RunID, child.state.HeadSHA); err != nil {
@@ -396,7 +392,7 @@ func TestUpdateConflictLeavesRunWaiting(t *testing.T) {
 		t.Fatalf("detail = %v", appErr.Detail)
 	}
 	r := f.load(testRun)
-	if e := lastOf(r); r.state.Status != runstate.Accepted || r.state.HeadSHA != head || f.worktreePresent(testRun) ||
+	if e := lastOf(r); r.state.Status != runstate.Passed || r.state.HeadSHA != head || f.worktreePresent(testRun) ||
 		e.Event != runstate.UpdateConflict || e.Actor != "assistant" || e.Detail["latest_branch_sha"] != latest {
 		t.Fatalf("state = %+v, last event = %+v", r.state, e)
 	}
@@ -437,7 +433,7 @@ func TestUpdateRefusesChangedWorkflow(t *testing.T) {
 			change(f)
 			_, err := f.update(testRun, head)
 			wantCode(t, err, CodeWorkflowChanged)
-			if s := f.load(testRun).state.Status; s != runstate.Accepted {
+			if s := f.load(testRun).state.Status; s != runstate.Passed {
 				t.Fatalf("state = %s", s)
 			}
 		})
@@ -456,7 +452,7 @@ func TestUpdateAfterDivergedLanding(t *testing.T) {
 	if names := eventNames(f.load(testRun)); !slices.Equal(names[len(names)-3:], []string{"land_requested", "land_blocked", "run_superseded"}) {
 		t.Fatalf("events = %v", names)
 	}
-	if s := f.load(res.RunID).state.Status; s != runstate.Queued {
+	if s := f.load(res.RunID).state.Status; s != runstate.Waiting {
 		t.Fatalf("child = %s", s)
 	}
 }
@@ -491,7 +487,7 @@ func TestLandingDuringStep(t *testing.T) {
 		return runner.Result{}, nil
 	}, say(passVerdict)))
 	r := f.waitSettled(second)
-	if r.state.Status != runstate.Accepted {
+	if r.state.Status != runstate.Passed {
 		t.Fatalf("state = %+v", r.state)
 	}
 	if s := f.load(testRun).state.Status; s != runstate.Merged {
@@ -546,7 +542,7 @@ func TestReviseAcceptedDropsResolvedFindings(t *testing.T) {
 				}
 				return runner.Result{FinalMessage: `{"verdict":"pass","summary":"Good.","findings":[{"severity":"nit","message":"typo"}]}`}, nil
 			}))
-			if r.state.Status != runstate.Accepted || r.state.Round != 2 {
+			if r.state.Status != runstate.Passed || r.state.Round != 2 {
 				t.Fatal(eventNames(r))
 			}
 			child, err := f.revise(testRun, r.state.HeadSHA, "Rename the flag.")
@@ -562,7 +558,7 @@ func TestReviseAcceptedDropsResolvedFindings(t *testing.T) {
 }
 
 func TestRevisionFindingsSkipsStepsAcceptedSince(t *testing.T) {
-	parent := &run{state: runstate.State{Status: runstate.Errored}, events: []runstate.Event{
+	parent := &run{state: runstate.State{Status: runstate.Error}, events: []runstate.Event{
 		{Event: runstate.EvaluatorFinished, Step: "review", Detail: map[string]any{"outcome": "fail", "summary": "missing docs"}},
 		{Event: runstate.Decision, Step: "review", Detail: map[string]any{"rule": "loop_back", "feedback": "missing docs"}},
 		{Event: runstate.Decision, Step: "review", Detail: map[string]any{"rule": "all_accepted"}},
@@ -573,7 +569,7 @@ func TestRevisionFindingsSkipsStepsAcceptedSince(t *testing.T) {
 }
 
 func TestRevisionFindingsUsesLatestFailure(t *testing.T) {
-	parent := &run{state: runstate.State{Status: runstate.Errored}, events: []runstate.Event{
+	parent := &run{state: runstate.State{Status: runstate.Error}, events: []runstate.Event{
 		{Event: runstate.Decision, Detail: map[string]any{"feedback": "older report"}},
 		{Event: runstate.EvaluatorFinished, Detail: map[string]any{"outcome": "fail", "summary": "missing docs"}},
 		{Event: runstate.EvaluatorFinished, Detail: map[string]any{"outcome": "pass", "summary": "tests passed"}},

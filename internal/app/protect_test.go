@@ -41,7 +41,7 @@ func TestWorkflowAllowProtectedPaths(t *testing.T) {
 				wantFailed(t, r, c.reason)
 				return
 			}
-			if r.state.Status != runstate.Unchecked {
+			if r.state.Status != runstate.Unvalidated {
 				t.Fatalf("state = %s (%s)", r.state.Status, r.state.Reason)
 			}
 			res, err := f.approve(testRun, r.state.HeadSHA)

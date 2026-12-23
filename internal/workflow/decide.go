@@ -13,12 +13,13 @@ const (
 	Error = "error"
 )
 
-// Run outcomes.
+// Run outcomes, which are also run states. RunError is the state of a run that
+// can be resumed; Error is the check result of one evaluator.
 const (
-	Accepted  = "accepted"
-	Rejected  = "rejected"
-	Unchecked = "unchecked"
-	Errored   = "errored"
+	RunPassed      = "passed"
+	RunFailed      = "failed"
+	RunUnvalidated = "unvalidated"
+	RunError       = "error"
 )
 
 // Decision rules, in order of precedence.
@@ -31,10 +32,10 @@ const (
 )
 
 var decisionRules = []PlanRule{
-	{RuleAnyError, "any evaluator errors", "end the run as errored"},
-	{RuleAllAccepted, "every evaluator passes", "accept the commit and continue with the next step; after the last step, end the run as accepted"},
-	{RuleNoOnReject, "an evaluator fails and the check has no on_reject", "end the run as rejected"},
-	{RuleBudgetExhausted, "an evaluator fails in round max_rounds", "end the run as rejected"},
+	{RuleAnyError, "any evaluator errors", "end the run in state error"},
+	{RuleAllAccepted, "every evaluator passes", "accept the commit and continue with the next step; after the last step, end the run as passed"},
+	{RuleNoOnReject, "an evaluator fails and the check has no on_reject", "end the run as failed"},
+	{RuleBudgetExhausted, "an evaluator fails in round max_rounds", "end the run as failed"},
 	{RuleLoopBack, "an evaluator fails otherwise", "start the next round at the on_reject step with every report of the check as feedback"},
 }
 
@@ -64,11 +65,11 @@ type CheckDecision struct {
 // counts as an error, so an incomplete group is never accepted.
 func DecideCheck(wf Workflow, stepIdx, round int, headSHA string, outcomes []EvalOutcome) CheckDecision {
 	step := wf.Steps[stepIdx]
-	settled, rejected := groupResult(step.Check, outcomes)
+	settled, failed := groupResult(step.Check, outcomes)
 	switch {
 	case !settled:
-		return CheckDecision{Rule: RuleAnyError, Outcome: Errored}
-	case !rejected:
+		return CheckDecision{Rule: RuleAnyError, Outcome: RunError}
+	case !failed:
 		d := CheckDecision{Rule: RuleAllAccepted, AcceptedSHA: headSHA}
 		if stepIdx+1 == len(wf.Steps) {
 			d.Outcome = EndOutcome(headSHA, headSHA)
@@ -77,9 +78,9 @@ func DecideCheck(wf Workflow, stepIdx, round int, headSHA string, outcomes []Eva
 		}
 		return d
 	case step.OnReject == "":
-		return CheckDecision{Rule: RuleNoOnReject, Outcome: Rejected}
+		return CheckDecision{Rule: RuleNoOnReject, Outcome: RunFailed}
 	case round >= wf.MaxRounds:
-		return CheckDecision{Rule: RuleBudgetExhausted, Outcome: Rejected}
+		return CheckDecision{Rule: RuleBudgetExhausted, Outcome: RunFailed}
 	}
 	return CheckDecision{
 		Rule: RuleLoopBack, NextRound: round + 1, Feedback: slices.Clone(outcomes),
@@ -87,27 +88,28 @@ func DecideCheck(wf Workflow, stepIdx, round int, headSHA string, outcomes []Eva
 	}
 }
 
-func groupResult(group []Evaluator, outcomes []EvalOutcome) (settled, rejected bool) {
+func groupResult(group []Evaluator, outcomes []EvalOutcome) (settled, failed bool) {
 	seen := map[string]bool{}
 	for _, o := range outcomes {
 		if o.Outcome != Pass && o.Outcome != Fail {
 			return false, false
 		}
 		seen[o.Evaluator] = true
-		rejected = rejected || o.Outcome == Fail
+		failed = failed || o.Outcome == Fail
 	}
 	for _, ev := range group {
 		if !seen[ev.ID] {
 			return false, false
 		}
 	}
-	return true, rejected
+	return true, failed
 }
 
-// EndOutcome is the outcome of a run that has no steps left.
+// EndOutcome is the outcome of a run that has no steps left. It is unvalidated
+// unless a whole check group passed the final head.
 func EndOutcome(headSHA, acceptedSHA string) string {
 	if acceptedSHA != "" && acceptedSHA == headSHA {
-		return Accepted
+		return RunPassed
 	}
-	return Unchecked
+	return RunUnvalidated
 }

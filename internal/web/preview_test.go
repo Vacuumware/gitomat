@@ -44,7 +44,7 @@ func TestPreview(t *testing.T) {
 		}
 		return os.Symlink("README.md", filepath.Join(req.Worktree, "link.md"))
 	})
-	f.waitFor(run, runstate.Accepted)
+	f.waitFor(run, runstate.Passed)
 
 	previews := map[string]string{}
 	var paths []string

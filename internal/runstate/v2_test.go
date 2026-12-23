@@ -1,92 +1,75 @@
 package runstate
 
 import (
-	"bytes"
 	"encoding/json"
-	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/vacuumware/gitomat/internal/verdict"
 	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
-func TestHistoricalLogs(t *testing.T) {
-	for _, c := range []struct {
-		file     string
-		statuses []string
-		want     State
-	}{
-		{"v1_merged", []string{Queued, Running, Running, Running, Running, Running, Running, Running, Running, Running, WaitingGate, Landing, WaitingGate, Landing, Merged},
-			State{Status: Merged, BaseSHA: "aaa", HeadSHA: "ddd", CandidateSHA: "ddd", MergedSHA: "eee", Step: "approve", Round: 2, LastSeq: 15, Legacy: true}},
-		{"v1_superseded", []string{Queued, Running, Running, WaitingGate, WaitingGate, Cancelled},
-			State{Status: Cancelled, Reason: Superseded, SupersededBy: "ticket-002-run-002", BaseSHA: "aaa", HeadSHA: "bbb", CandidateSHA: "bbb", Step: "approve", Round: 1, LastSeq: 6, Legacy: true}},
-		{"v1_failed", []string{Queued, Running, Running, Running, Failed},
-			State{Status: Failed, Reason: ProtectedPath, BaseSHA: "aaa", HeadSHA: "bbb", Step: "implement", Round: 1, LastSeq: 5, Legacy: true}},
-	} {
-		data, err := os.ReadFile("testdata/" + c.file + ".jsonl")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var events []Event
-		var statuses []string
-		var s State
-		for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
-			var e Event
-			if err := json.Unmarshal(line, &e); err != nil {
-				t.Fatal(err)
-			}
-			events = append(events, e)
-			if s, err = Replay(events); err != nil {
-				t.Fatalf("%s: %v", c.file, err)
-			}
-			statuses = append(statuses, s.Status)
-		}
-		if !slices.Equal(statuses, c.statuses) {
-			t.Errorf("%s: %v", c.file, statuses)
-		}
-		if !reflect.DeepEqual(s, c.want) {
-			t.Errorf("%s: %+v", c.file, s)
-		}
-	}
-}
-
 func TestPredicates(t *testing.T) {
-	for status, want := range map[string][3]bool{
-		"":     {},
-		Queued: {false, true, false}, Changing: {true, true, false}, Checking: {true, true, false}, Running: {true, true, false},
-		WaitingGate: {false, true, false}, Landing: {false, true, false},
-		Accepted: {}, Rejected: {}, Unchecked: {}, Errored: {},
-		Merged: {false, false, true}, Cancelled: {false, false, true}, Failed: {false, false, true},
+	// want is whether the run is executing, busy, and final.
+	for _, c := range []struct {
+		status string
+		want   [3]bool
+	}{
+		{"", [3]bool{}},
+		{Waiting, [3]bool{false, true, false}},
+		{Working, [3]bool{true, true, false}},
+		{Validating, [3]bool{true, true, false}},
+		{Merging, [3]bool{false, true, false}},
+		{Passed, [3]bool{}},
+		{Failed, [3]bool{}},
+		{Unvalidated, [3]bool{}},
+		{Error, [3]bool{}},
+		{Merged, [3]bool{false, false, true}},
+		{Cancelled, [3]bool{false, false, true}},
 	} {
-		s := State{Status: status}
-		if got := [3]bool{s.Executing(), s.Busy(), s.Final()}; got != want {
-			t.Errorf("%q: %v", status, got)
-		}
-		s.Legacy = true
-		if s.Busy() {
-			t.Errorf("legacy %q run is busy", status)
+		s := State{Status: c.status}
+		if got := [3]bool{s.Executing(), s.Busy(), s.Final()}; got != c.want {
+			t.Errorf("%q: %v", c.status, got)
 		}
 	}
 }
 
-func TestLegacy(t *testing.T) {
-	startStep := queued()
-	startStep.Detail["start_step"] = "implement"
-	for name, c := range map[string]struct {
+func TestStateNames(t *testing.T) {
+	got := []string{Waiting, Working, Validating, Merging, Passed, Failed, Unvalidated, Error, Merged, Cancelled}
+	want := []string{"waiting", "working", "validating", "merging", "passed", "failed", "unvalidated", "error", "merged", "cancelled"}
+	if !slices.Equal(got, want) {
+		t.Errorf("%v", got)
+	}
+}
+
+// A log that still holds an old state name is unreadable, and the error names
+// the word. Nothing translates it.
+func TestRetiredStateNames(t *testing.T) {
+	checkOnly := &workflow.Workflow{Name: "default", Steps: []workflow.Step{{Name: "test", Check: []workflow.Evaluator{{ID: "test"}}}}}
+	changeOnly := &workflow.Workflow{Name: "default", Steps: []workflow.Step{{Name: "implement", Change: &workflow.Change{}}}}
+	check := []Event{queued(), evalStarted("test", "test", 1, "a"), evalFinished("test", "test", 1, "a", "pass")}
+	failed := []Event{queued(), evalStarted("test", "test", 1, "a"), evalFinished("test", "test", 1, "a", "fail")}
+	for _, c := range []struct {
 		events []Event
-		want   bool
+		wf     *workflow.Workflow
+		old    string
 	}{
-		"queued":               {[]Event{queued()}, false},
-		"stopped while queued": {[]Event{queued(), {Event: RunStopped}}, false},
-		"v2":                   {[]Event{queued(), changeStarted(1, "a")}, false},
-		"start step":           {[]Event{startStep}, true},
-		"running":              {[]Event{queued(), {Event: RunStarted}}, true},
-		"waiting":              {[]Event{queued(), {Event: RunStarted}, {Event: GateWaiting, CommitSHA: "a"}}, true},
+		{seq(check, decision("test", 1, "a", endBy("all_accepted", "accepted"))), checkOnly, "accepted"},
+		{seq(failed, decision("test", 1, "a", endBy("no_on_reject", "rejected"))), checkOnly, "rejected"},
+		{[]Event{queued(), changeStarted(1, "a"), changeFinished(1, "b"), ended("unchecked", "")}, changeOnly, "unchecked"},
+		{[]Event{queued(), ended("errored", Interrupted)}, changeOnly, "errored"},
 	} {
-		if s := replay(t, c.events...); s.Legacy != c.want {
-			t.Errorf("%s: %+v", name, s)
+		for i := range c.events {
+			c.events[i].Seq = i + 1
+		}
+		_, plain := Replay(c.events)
+		_, checked := ReplayWithWorkflow(c.events, c.wf)
+		for _, err := range []error{plain, checked} {
+			if err == nil || !strings.Contains(err.Error(), `old run state name "`+c.old+`"`) {
+				t.Errorf("%s: %v", c.old, err)
+			}
 		}
 	}
 }
@@ -169,7 +152,7 @@ func replay(t *testing.T, events ...Event) State {
 
 func seq(prefix []Event, more ...Event) []Event { return append(slices.Clip(prefix), more...) }
 
-func TestV2Cursor(t *testing.T) {
+func TestCursor(t *testing.T) {
 	first := queued()
 	first.Detail["initial_context"] = "please revise"
 	type cursor struct {
@@ -181,30 +164,30 @@ func TestV2Cursor(t *testing.T) {
 		e    Event
 		want cursor
 	}{
-		{first, cursor{Queued, "", "a", "", "please revise", 0, 1, 0}},
-		{changeStarted(1, "a"), cursor{Changing, "implement", "a", "", "please revise", 0, 1, 0}},
-		{changeFinished(1, "b"), cursor{Changing, "implement", "b", "", "", 1, 1, 0}},
-		{evalStarted("test", "test", 1, "b"), cursor{Checking, "test", "b", "", "", 1, 1, 0}},
-		{evalFinished("test", "test", 1, "b", "pass"), cursor{Checking, "test", "b", "", "", 1, 1, 1}},
-		{decision("test", 1, "b", advance("review", 1)), cursor{Checking, "review", "b", "b", "", 2, 1, 0}},
-		{evalStarted("review", "r1", 1, "b"), cursor{Checking, "review", "b", "b", "", 2, 1, 0}},
-		{evalFinished("review", "r1", 1, "b", "pass"), cursor{Checking, "review", "b", "b", "", 2, 1, 1}},
-		{evalStarted("review", "r2", 1, "b"), cursor{Checking, "review", "b", "b", "", 2, 1, 1}},
-		{evalFinished("review", "r2", 1, "b", "fail"), cursor{Checking, "review", "b", "b", "", 2, 1, 2}},
-		{decision("review", 1, "b", loopBack("implement", 2)), cursor{Checking, "implement", "b", "b", "fix it", 0, 2, 0}},
-		{changeStarted(2, "b"), cursor{Changing, "implement", "b", "b", "fix it", 0, 2, 0}},
-		{changeFinished(2, "c"), cursor{Changing, "implement", "c", "b", "", 1, 2, 0}},
-		{evalStarted("test", "test", 2, "c"), cursor{Checking, "test", "c", "b", "", 1, 2, 0}},
-		{evalFinished("test", "test", 2, "c", "pass"), cursor{Checking, "test", "c", "b", "", 1, 2, 1}},
-		{decision("test", 2, "c", advance("review", 2)), cursor{Checking, "review", "c", "c", "", 2, 2, 0}},
-		{evalStarted("review", "r1", 2, "c"), cursor{Checking, "review", "c", "c", "", 2, 2, 0}},
-		{evalFinished("review", "r1", 2, "c", "pass"), cursor{Checking, "review", "c", "c", "", 2, 2, 1}},
-		{decision("review", 2, "c", endBy("all_accepted", Accepted)), cursor{Accepted, "review", "c", "c", "", 3, 2, 0}},
+		{first, cursor{Waiting, "", "a", "", "please revise", 0, 1, 0}},
+		{changeStarted(1, "a"), cursor{Working, "implement", "a", "", "please revise", 0, 1, 0}},
+		{changeFinished(1, "b"), cursor{Working, "implement", "b", "", "", 1, 1, 0}},
+		{evalStarted("test", "test", 1, "b"), cursor{Validating, "test", "b", "", "", 1, 1, 0}},
+		{evalFinished("test", "test", 1, "b", "pass"), cursor{Validating, "test", "b", "", "", 1, 1, 1}},
+		{decision("test", 1, "b", advance("review", 1)), cursor{Validating, "review", "b", "b", "", 2, 1, 0}},
+		{evalStarted("review", "r1", 1, "b"), cursor{Validating, "review", "b", "b", "", 2, 1, 0}},
+		{evalFinished("review", "r1", 1, "b", "pass"), cursor{Validating, "review", "b", "b", "", 2, 1, 1}},
+		{evalStarted("review", "r2", 1, "b"), cursor{Validating, "review", "b", "b", "", 2, 1, 1}},
+		{evalFinished("review", "r2", 1, "b", "fail"), cursor{Validating, "review", "b", "b", "", 2, 1, 2}},
+		{decision("review", 1, "b", loopBack("implement", 2)), cursor{Validating, "implement", "b", "b", "fix it", 0, 2, 0}},
+		{changeStarted(2, "b"), cursor{Working, "implement", "b", "b", "fix it", 0, 2, 0}},
+		{changeFinished(2, "c"), cursor{Working, "implement", "c", "b", "", 1, 2, 0}},
+		{evalStarted("test", "test", 2, "c"), cursor{Validating, "test", "c", "b", "", 1, 2, 0}},
+		{evalFinished("test", "test", 2, "c", "pass"), cursor{Validating, "test", "c", "b", "", 1, 2, 1}},
+		{decision("test", 2, "c", advance("review", 2)), cursor{Validating, "review", "c", "c", "", 2, 2, 0}},
+		{evalStarted("review", "r1", 2, "c"), cursor{Validating, "review", "c", "c", "", 2, 2, 0}},
+		{evalFinished("review", "r1", 2, "c", "pass"), cursor{Validating, "review", "c", "c", "", 2, 2, 1}},
+		{decision("review", 2, "c", endBy("all_accepted", Passed)), cursor{Passed, "review", "c", "c", "", 3, 2, 0}},
 	} {
 		events = append(events, c.e)
 		s := replay(t, events...)
 		got := cursor{s.Status, s.Step, s.HeadSHA, s.AcceptedSHA, s.PendingFeedback, s.StepIndex, s.Round, len(s.CompletedVerdicts)}
-		if got != c.want || s.BaseSHA != "a" || s.LastSeq != len(events) || s.V2 != (len(events) > 1) {
+		if got != c.want || s.BaseSHA != "a" || s.LastSeq != len(events) {
 			t.Fatalf("seq %d %s: %+v, want %+v", len(events), c.e.Event, got, c.want)
 		}
 	}
@@ -245,22 +228,22 @@ func TestReplayWithWorkflow(t *testing.T) {
 	r1 := func(outcome string) []Event {
 		return seq(changed, evalStarted("review", "r1", 1, "b"), evalFinished("review", "r1", 1, "b", outcome))
 	}
-	accept := decision("review", 1, "b", endBy("all_accepted", Accepted))
+	pass := decision("review", 1, "b", endBy("all_accepted", Passed))
 	for name, c := range map[string]struct {
 		events []Event
 		// status is empty if the workflow rules the log out.
 		status string
 	}{
-		"complete":            {seq(r1("pass"), evalStarted("review", "r2", 1, "b"), evalFinished("review", "r2", 1, "b", "pass"), accept), Accepted},
-		"any error":           {seq(r1("error"), decision("review", 1, "b", endBy("any_error", Errored))), Errored},
-		"accepted without r2": {seq(r1("pass"), accept), ""},
-		"rejected without r2": {seq(r1("fail"), decision("review", 1, "b", endBy("no_on_reject", Rejected))), ""},
+		"complete":          {seq(r1("pass"), evalStarted("review", "r2", 1, "b"), evalFinished("review", "r2", 1, "b", "pass"), pass), Passed},
+		"any error":         {seq(r1("error"), decision("review", 1, "b", endBy("any_error", Error))), Error},
+		"passed without r2": {seq(r1("pass"), pass), ""},
+		"failed without r2": {seq(r1("fail"), decision("review", 1, "b", endBy("no_on_reject", Failed))), ""},
 		"unknown step": {seq(changed, evalStarted("other", "r1", 1, "b"), evalFinished("other", "r1", 1, "b", "pass"),
-			decision("other", 1, "b", endBy("all_accepted", Accepted))), ""},
-		"unchecked before review": {seq(changed, ended(Unchecked, "")), ""},
-		"errored before review":   {seq(changed, ended(Errored, Interrupted)), Errored},
+			decision("other", 1, "b", endBy("all_accepted", Passed))), ""},
+		"unvalidated before review": {seq(changed, ended(Unvalidated, "")), ""},
+		"error before review":       {seq(changed, ended(Error, Interrupted)), Error},
 		"review replayed as change": {seq(changed, Event{Event: ChangeStarted, Step: "review", Round: 1, CommitSHA: "b"},
-			Event{Event: ChangeFinished, Step: "review", Round: 1, HeadSHA: "b"}, ended(Unchecked, "")), ""},
+			Event{Event: ChangeFinished, Step: "review", Round: 1, HeadSHA: "b"}, ended(Unvalidated, "")), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			replay(t, c.events...)
@@ -298,14 +281,14 @@ func TestReplayWithWorkflowRequiresEveryStep(t *testing.T) {
 		// status is empty if the workflow rules the log out.
 		status string
 	}{
-		"accepted after every step":  {seq(polish(accepted, "b"), ended(Accepted, "")), Accepted},
-		"unchecked after every step": {seq(polish(accepted, "c"), ended(Unchecked, "")), Unchecked},
-		"accepted before review":     {seq(tested, decision("test", 1, "b", endBy("all_accepted", Accepted))), ""},
-		"accepted before polish":     {seq(reviewed, decision("review", 1, "b", endBy("all_accepted", Accepted))), ""},
-		"review skipped":             {seq(tested, decision("test", 1, "b", advance("polish", 1))), ""},
-		"budget exhausted":           {seq(failedTwice, decision("test", 2, "b", endBy("budget_exhausted", Rejected))), Rejected},
-		"loop back over budget":      {seq(failedTwice, decision("test", 2, "b", loopBack("implement", 3))), ""},
-		"rejected within budget":     {seq(failed, decision("test", 1, "b", endBy("no_on_reject", Rejected))), ""},
+		"passed after every step":      {seq(polish(accepted, "b"), ended(Passed, "")), Passed},
+		"unvalidated after every step": {seq(polish(accepted, "c"), ended(Unvalidated, "")), Unvalidated},
+		"passed before review":         {seq(tested, decision("test", 1, "b", endBy("all_accepted", Passed))), ""},
+		"passed before polish":         {seq(reviewed, decision("review", 1, "b", endBy("all_accepted", Passed))), ""},
+		"review skipped":               {seq(tested, decision("test", 1, "b", advance("polish", 1))), ""},
+		"budget exhausted":             {seq(failedTwice, decision("test", 2, "b", endBy("budget_exhausted", Failed))), Failed},
+		"loop back over budget":        {seq(failedTwice, decision("test", 2, "b", loopBack("implement", 3))), ""},
+		"failed within budget":         {seq(failed, decision("test", 1, "b", endBy("no_on_reject", Failed))), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			replay(t, c.events...)
@@ -325,12 +308,11 @@ func TestReplayWithoutWorkflow(t *testing.T) {
 		// status is empty if the run cannot be verified.
 		status string
 	}{
-		"accepted by decision": {seq(passed, decision("test", 1, "a", endBy("all_accepted", Accepted))), ""},
-		"accepted at the end":  {seq(advanced, changeFinished(1, "a"), ended(Accepted, "")), ""},
-		"unchecked":            {[]Event{queued(), changeStarted(1, "a"), changeFinished(1, "b"), ended(Unchecked, "")}, ""},
-		"resumed":              {seq(advanced, ended(Errored, Interrupted), Event{Event: RunResumed}), Queued},
-		"invalid workflow":     {[]Event{queued(), ended(Errored, WorkflowInvalid)}, Errored},
-		"legacy":               {[]Event{queued(), {Event: RunStarted}, {Event: GateWaiting, CommitSHA: "a"}}, WaitingGate},
+		"passed by decision": {seq(passed, decision("test", 1, "a", endBy("all_accepted", Passed))), ""},
+		"passed at the end":  {seq(advanced, changeFinished(1, "a"), ended(Passed, "")), ""},
+		"unvalidated":        {[]Event{queued(), changeStarted(1, "a"), changeFinished(1, "b"), ended(Unvalidated, "")}, ""},
+		"resumed":            {seq(advanced, ended(Error, Interrupted), Event{Event: RunResumed}), Waiting},
+		"invalid workflow":   {[]Event{queued(), ended(Error, WorkflowInvalid)}, Error},
 	} {
 		t.Run(name, func(t *testing.T) {
 			replay(t, c.events...)
@@ -342,7 +324,7 @@ func TestReplayWithoutWorkflow(t *testing.T) {
 	}
 }
 
-func TestV2Endings(t *testing.T) {
+func TestEndings(t *testing.T) {
 	change := []Event{queued(), changeStarted(1, "a"), changeFinished(1, "b")}
 	check := []Event{queued(), evalStarted("test", "test", 1, "a")}
 	accepted := seq(check, evalFinished("test", "test", 1, "a", "pass"), decision("test", 1, "a", advance("implement", 1)), changeStarted(1, "a"))
@@ -350,18 +332,18 @@ func TestV2Endings(t *testing.T) {
 		events         []Event
 		status, reason string
 	}{
-		"no check":          {seq(change, ended(Unchecked, "")), Unchecked, ""},
-		"accepted, no edit": {seq(accepted, changeFinished(1, "a"), ended(Accepted, "")), Accepted, ""},
-		"edit after accept": {seq(accepted, changeFinished(1, "b"), ended(Unchecked, "")), Unchecked, ""},
-		"change error":      {[]Event{queued(), changeStarted(1, "a"), ended(Errored, ProtectedPath)}, Errored, ProtectedPath},
-		"invalid workflow":  {[]Event{queued(), ended(Errored, WorkflowInvalid)}, Errored, WorkflowInvalid},
-		"interrupted check": {seq(check, ended(Errored, Interrupted)), Errored, Interrupted},
-		"any_error":         {seq(check, evalFinished("test", "test", 1, "a", "error"), decision("test", 1, "a", endBy("any_error", Errored))), Errored, ""},
-		"no_on_reject":      {seq(check, evalFinished("test", "test", 1, "a", "fail"), decision("test", 1, "a", endBy("no_on_reject", Rejected))), Rejected, ""},
-		"budget_exhausted":  {seq(check, evalFinished("test", "test", 1, "a", "fail"), decision("test", 1, "a", endBy("budget_exhausted", Rejected))), Rejected, ""},
-		"stopped queued":    {[]Event{queued(), {Event: RunStopped}}, Cancelled, Stopped},
-		"stopped changing":  {[]Event{queued(), changeStarted(1, "a"), {Event: RunStopped}}, Cancelled, Stopped},
-		"stopped checking":  {seq(check, Event{Event: RunStopped}), Cancelled, Stopped},
+		"no check":           {seq(change, ended(Unvalidated, "")), Unvalidated, ""},
+		"passed, no edit":    {seq(accepted, changeFinished(1, "a"), ended(Passed, "")), Passed, ""},
+		"edit after passing": {seq(accepted, changeFinished(1, "b"), ended(Unvalidated, "")), Unvalidated, ""},
+		"change error":       {[]Event{queued(), changeStarted(1, "a"), ended(Error, ProtectedPath)}, Error, ProtectedPath},
+		"invalid workflow":   {[]Event{queued(), ended(Error, WorkflowInvalid)}, Error, WorkflowInvalid},
+		"interrupted check":  {seq(check, ended(Error, Interrupted)), Error, Interrupted},
+		"any_error":          {seq(check, evalFinished("test", "test", 1, "a", "error"), decision("test", 1, "a", endBy("any_error", Error))), Error, ""},
+		"no_on_reject":       {seq(check, evalFinished("test", "test", 1, "a", "fail"), decision("test", 1, "a", endBy("no_on_reject", Failed))), Failed, ""},
+		"budget_exhausted":   {seq(check, evalFinished("test", "test", 1, "a", "fail"), decision("test", 1, "a", endBy("budget_exhausted", Failed))), Failed, ""},
+		"stopped waiting":    {[]Event{queued(), {Event: RunStopped}}, Cancelled, Stopped},
+		"stopped working":    {[]Event{queued(), changeStarted(1, "a"), {Event: RunStopped}}, Cancelled, Stopped},
+		"stopped validating": {seq(check, Event{Event: RunStopped}), Cancelled, Stopped},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if s := replay(t, c.events...); s.Status != c.status || s.Reason != c.reason {
@@ -379,7 +361,7 @@ func TestResume(t *testing.T) {
 		decision("review", 1, "b", loopBack("implement", 2)),
 	}
 	inReview := seq(loop, changeStarted(2, "b"), changeFinished(2, "c"), evalStarted("review", "r1", 2, "c"), evalFinished("review", "r1", 2, "c", "pass"))
-	interrupted := ended(Errored, Interrupted)
+	interrupted := ended(Error, Interrupted)
 	for name, c := range map[string]struct {
 		before []Event
 		cause  Event
@@ -387,23 +369,23 @@ func TestResume(t *testing.T) {
 		next   []Event
 		status string
 	}{
-		"before first step": {[]Event{queued()}, interrupted, []Event{changeStarted(1, "a")}, Changing},
-		"during change":     {seq(loop, changeStarted(2, "b")), interrupted, []Event{changeStarted(2, "b"), changeFinished(2, "c")}, Changing},
-		"after change":      {seq(loop, changeStarted(2, "b"), changeFinished(2, "c")), interrupted, []Event{evalStarted("review", "r1", 2, "c")}, Checking},
-		"after last change": {[]Event{queued(), changeStarted(1, "a"), changeFinished(1, "b")}, interrupted, []Event{ended(Unchecked, "")}, Unchecked},
-		"after loop back":   {loop, interrupted, []Event{changeStarted(2, "b")}, Changing},
+		"before first step": {[]Event{queued()}, interrupted, []Event{changeStarted(1, "a")}, Working},
+		"during change":     {seq(loop, changeStarted(2, "b")), interrupted, []Event{changeStarted(2, "b"), changeFinished(2, "c")}, Working},
+		"after change":      {seq(loop, changeStarted(2, "b"), changeFinished(2, "c")), interrupted, []Event{evalStarted("review", "r1", 2, "c")}, Validating},
+		"after last change": {[]Event{queued(), changeStarted(1, "a"), changeFinished(1, "b")}, interrupted, []Event{ended(Unvalidated, "")}, Unvalidated},
+		"after loop back":   {loop, interrupted, []Event{changeStarted(2, "b")}, Working},
 		"group incomplete": {seq(inReview, evalStarted("review", "r2", 2, "c")), interrupted,
-			[]Event{evalStarted("review", "r2", 2, "c"), evalFinished("review", "r2", 2, "c", "pass"), decision("review", 2, "c", endBy("all_accepted", Accepted))}, Accepted},
-		"group settled": {inReview, interrupted, []Event{decision("review", 2, "c", endBy("all_accepted", Accepted))}, Accepted},
+			[]Event{evalStarted("review", "r2", 2, "c"), evalFinished("review", "r2", 2, "c", "pass"), decision("review", 2, "c", endBy("all_accepted", Passed))}, Passed},
+		"group settled": {inReview, interrupted, []Event{decision("review", 2, "c", endBy("all_accepted", Passed))}, Passed},
 		"evaluator error": {seq(inReview, evalStarted("review", "r2", 2, "c"), evalFinished("review", "r2", 2, "c", "error")),
-			decision("review", 2, "c", endBy("any_error", Errored)), []Event{evalStarted("review", "r2", 2, "c")}, Checking},
+			decision("review", 2, "c", endBy("any_error", Error)), []Event{evalStarted("review", "r2", 2, "c")}, Validating},
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := replay(t, c.before...)
 			events := seq(c.before, c.cause, resumed)
 			want := before
 			want.erroredEvaluators, want.activeEvaluator = nil, ""
-			want.Status, want.V2, want.LastSeq = Queued, true, len(events)
+			want.Status, want.LastSeq = Waiting, len(events)
 			if got := replay(t, events...); !reflect.DeepEqual(got, want) {
 				t.Fatalf("resumed %+v\nwant %+v", got, want)
 			}
@@ -414,19 +396,19 @@ func TestResume(t *testing.T) {
 	}
 }
 
-func TestV2Landing(t *testing.T) {
-	unchecked := []Event{queued(), changeStarted(1, "a"), changeFinished(1, "b"), ended(Unchecked, "")}
-	accepted := []Event{
+func TestMerging(t *testing.T) {
+	unvalidated := []Event{queued(), changeStarted(1, "a"), changeFinished(1, "b"), ended(Unvalidated, "")}
+	passed := []Event{
 		queued(), changeStarted(1, "a"), changeFinished(1, "b"), evalStarted("test", "test", 1, "b"),
-		evalFinished("test", "test", 1, "b", "pass"), decision("test", 1, "b", endBy("all_accepted", Accepted)),
+		evalFinished("test", "test", 1, "b", "pass"), decision("test", 1, "b", endBy("all_accepted", Passed)),
 	}
 	request := Event{Event: LandRequested, CommitSHA: "b"}
 	blocked := Event{Event: LandBlocked, Reason: StaleBranch}
-	for status, events := range map[string][]Event{Unchecked: unchecked, Accepted: accepted} {
-		if s := replay(t, seq(events, request)...); s.Status != Landing || s.PreLandingStatus != status {
+	for status, events := range map[string][]Event{Unvalidated: unvalidated, Passed: passed} {
+		if s := replay(t, seq(events, request)...); s.Status != Merging || s.PreMergingStatus != status {
 			t.Errorf("%+v", s)
 		}
-		if s := replay(t, seq(events, request, blocked)...); s.Status != status || s.PreLandingStatus != "" {
+		if s := replay(t, seq(events, request, blocked)...); s.Status != status || s.PreMergingStatus != "" {
 			t.Errorf("%+v", s)
 		}
 		if s := replay(t, seq(events, blocked, Event{Event: UpdateConflict})...); s.Status != status {
@@ -444,80 +426,78 @@ func TestV2Landing(t *testing.T) {
 	}
 }
 
-func TestV2Invalid(t *testing.T) {
+func TestInvalidEvents(t *testing.T) {
 	fresh := []Event{queued()}
-	changing := seq(fresh, changeStarted(1, "a"))
-	changed := seq(changing, changeFinished(1, "b"))
-	checking := seq(changed, evalStarted("test", "test", 1, "b"))
-	passed := seq(checking, evalFinished("test", "test", 1, "b", "pass"))
-	failed := seq(checking, evalFinished("test", "test", 1, "b", "fail"))
-	accepted := seq(passed, decision("test", 1, "b", endBy("all_accepted", Accepted)))
-	rejected := seq(failed, decision("test", 1, "b", endBy("no_on_reject", Rejected)))
-	landing := seq(accepted, Event{Event: LandRequested, CommitSHA: "b"})
-	waiting := []Event{queued(), {Event: RunStarted}, {Event: GateWaiting, CommitSHA: "a"}}
+	working := seq(fresh, changeStarted(1, "a"))
+	changed := seq(working, changeFinished(1, "b"))
+	validating := seq(changed, evalStarted("test", "test", 1, "b"))
+	passed := seq(validating, evalFinished("test", "test", 1, "b", "pass"))
+	failed := seq(validating, evalFinished("test", "test", 1, "b", "fail"))
+	passedRun := seq(passed, decision("test", 1, "b", endBy("all_accepted", Passed)))
+	failedRun := seq(failed, decision("test", 1, "b", endBy("no_on_reject", Failed)))
+	merging := seq(passedRun, Event{Event: LandRequested, CommitSHA: "b"})
 	fractional := loopBack("implement", 2)
 	fractional["next_round"] = 2.5
 	for name, c := range map[string]struct {
 		before []Event
 		e      Event
 	}{
+		"run_queued twice":              {fresh, queued()},
 		"change on wrong commit":        {fresh, changeStarted(1, "x")},
 		"change without commit":         {fresh, changeStarted(1, "")},
 		"change in wrong round":         {fresh, changeStarted(2, "a")},
 		"change without step":           {fresh, Event{Event: ChangeStarted, Round: 1, CommitSHA: "a"}},
 		"change finished without start": {fresh, changeFinished(1, "b")},
-		"change finished without head":  {changing, changeFinished(1, "")},
+		"change finished without head":  {working, changeFinished(1, "")},
 		"change finished twice":         {changed, changeFinished(1, "c")},
-		"check during change":           {changing, evalStarted("test", "test", 1, "a")},
+		"check during change":           {working, evalStarted("test", "test", 1, "a")},
 		"step entered twice":            {changed, changeStarted(1, "b")},
 		"evaluator without id":          {changed, evalStarted("test", "", 1, "b")},
-		"result without id":             {checking, evalFinished("test", "", 1, "b", "pass")},
-		"result for wrong commit":       {checking, evalFinished("test", "test", 1, "a", "pass")},
-		"result for wrong step":         {checking, evalFinished("review", "test", 1, "b", "pass")},
+		"result without id":             {validating, evalFinished("test", "", 1, "b", "pass")},
+		"result for wrong commit":       {validating, evalFinished("test", "test", 1, "a", "pass")},
+		"result for wrong step":         {validating, evalFinished("review", "test", 1, "b", "pass")},
 		"result without start":          {passed, evalFinished("test", "lint", 1, "b", "pass")},
-		"result of other evaluator":     {checking, evalFinished("test", "lint", 1, "b", "pass")},
+		"result of other evaluator":     {validating, evalFinished("test", "lint", 1, "b", "pass")},
 		"result twice":                  {passed, evalFinished("test", "test", 1, "b", "pass")},
 		"verdict overwritten":           {seq(failed, evalStarted("test", "test", 1, "b")), evalFinished("test", "test", 1, "b", "pass")},
-		"result from before resume":     {seq(checking, ended(Errored, Interrupted), Event{Event: RunResumed}, evalStarted("test", "lint", 1, "b")), evalFinished("test", "test", 1, "b", "pass")},
-		"unknown evaluator outcome":     {checking, evalFinished("test", "test", 1, "b", "maybe")},
-		"decision without verdicts":     {checking, decision("test", 1, "b", endBy("all_accepted", Accepted))},
-		"decision before any check":     {fresh, decision("test", 1, "a", endBy("any_error", Errored))},
-		"decision on wrong commit":      {passed, decision("test", 1, "a", endBy("all_accepted", Accepted))},
-		"accept despite error":          {seq(passed, evalStarted("test", "lint", 1, "b"), evalFinished("test", "lint", 1, "b", "error")), decision("test", 1, "b", endBy("all_accepted", Accepted))},
-		"accept despite failure":        {failed, decision("test", 1, "b", endBy("all_accepted", Accepted))},
-		"reject despite pass":           {passed, decision("test", 1, "b", endBy("no_on_reject", Rejected))},
-		"unknown rule":                  {passed, decision("test", 1, "b", endBy("whatever", Accepted))},
-		"rule with wrong outcome":       {passed, decision("test", 1, "b", endBy("all_accepted", Unchecked))},
+		"result from before resume":     {seq(validating, ended(Error, Interrupted), Event{Event: RunResumed}, evalStarted("test", "lint", 1, "b")), evalFinished("test", "test", 1, "b", "pass")},
+		"unknown evaluator outcome":     {validating, evalFinished("test", "test", 1, "b", "maybe")},
+		"decision without verdicts":     {validating, decision("test", 1, "b", endBy("all_accepted", Passed))},
+		"decision before any check":     {fresh, decision("test", 1, "a", endBy("any_error", Error))},
+		"decision on wrong commit":      {passed, decision("test", 1, "a", endBy("all_accepted", Passed))},
+		"pass despite error":            {seq(passed, evalStarted("test", "lint", 1, "b"), evalFinished("test", "lint", 1, "b", "error")), decision("test", 1, "b", endBy("all_accepted", Passed))},
+		"pass despite failure":          {failed, decision("test", 1, "b", endBy("all_accepted", Passed))},
+		"fail despite pass":             {passed, decision("test", 1, "b", endBy("no_on_reject", Failed))},
+		"unknown rule":                  {passed, decision("test", 1, "b", endBy("whatever", Passed))},
+		"rule with wrong outcome":       {passed, decision("test", 1, "b", endBy("all_accepted", Unvalidated))},
 		"advance changes round":         {passed, decision("test", 1, "b", advance("review", 2))},
 		"advance to earlier step":       {passed, decision("test", 1, "b", advance("implement", 1))},
 		"loop keeps round":              {failed, decision("test", 1, "b", loopBack("implement", 1))},
 		"loop to unknown step":          {failed, decision("test", 1, "b", loopBack("review", 2))},
 		"loop to itself":                {failed, decision("test", 1, "b", loopBack("test", 2))},
 		"fractional round":              {failed, decision("test", 1, "b", fractional)},
-		"end of queued run":             {fresh, ended(Unchecked, "")},
-		"end during change":             {changing, ended(Unchecked, "")},
-		"end during check":              {checking, ended(Unchecked, "")},
-		"end as accepted unchecked":     {changed, ended(Accepted, "")},
-		"end as rejected":               {changed, ended(Rejected, "")},
+		"end of waiting run":            {fresh, ended(Unvalidated, "")},
+		"end during change":             {working, ended(Unvalidated, "")},
+		"end during check":              {validating, ended(Unvalidated, "")},
+		"end as passed unvalidated":     {changed, ended(Passed, "")},
+		"end as failed":                 {changed, ended(Failed, "")},
 		"end without outcome":           {changed, ended("", "")},
-		"resume accepted":               {accepted, Event{Event: RunResumed}},
-		"resume rejected":               {rejected, Event{Event: RunResumed}},
-		"resume invalid workflow":       {seq(fresh, ended(Errored, WorkflowInvalid)), Event{Event: RunResumed}},
-		"land rejected":                 {rejected, Event{Event: LandRequested, CommitSHA: "b"}},
-		"land wrong commit":             {accepted, Event{Event: LandRequested, CommitSHA: "a"}},
-		"merge wrong commit":            {landing, Event{Event: Merged, CommitSHA: "a"}},
-		"stop landing":                  {landing, Event{Event: RunStopped}},
-		"supersede while checking":      {checking, Event{Event: RunSuperseded}},
-		"v0.1 event in v2 run":          {changing, Event{Event: StepStarted}},
-		"v0.1 start of resumed run":     {seq(changing, ended(Errored, Interrupted), Event{Event: RunResumed}), Event{Event: RunStarted}},
-		"v2 event in running v0.1 run":  {[]Event{queued(), {Event: RunStarted}}, changeStarted(1, "a")},
-		"resume waiting v0.1 run":       {waiting, Event{Event: RunResumed}},
+		"end with old state name":       {changed, ended("unchecked", "")},
+		"resume passed":                 {passedRun, Event{Event: RunResumed}},
+		"resume failed":                 {failedRun, Event{Event: RunResumed}},
+		"resume invalid workflow":       {seq(fresh, ended(Error, WorkflowInvalid)), Event{Event: RunResumed}},
+		"merge failed":                  {failedRun, Event{Event: LandRequested, CommitSHA: "b"}},
+		"merge wrong commit":            {passedRun, Event{Event: LandRequested, CommitSHA: "a"}},
+		"merged wrong commit":           {merging, Event{Event: Merged, CommitSHA: "a"}},
+		"stop merging":                  {merging, Event{Event: RunStopped}},
+		"supersede while validating":    {validating, Event{Event: RunSuperseded}},
+		"unknown event":                 {working, Event{Event: "step_started"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := replay(t, c.before...)
 			before := s
 			if err := s.Apply(c.e); err == nil {
-				t.Errorf("accepted: %+v", s)
+				t.Errorf("applied: %+v", s)
 			}
 			if !reflect.DeepEqual(s, before) {
 				t.Errorf("state changed: %+v", s)

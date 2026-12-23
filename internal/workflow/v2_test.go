@@ -250,23 +250,23 @@ func TestDecideCheck(t *testing.T) {
 	reviews := func(claude, codex string) []EvalOutcome {
 		return []EvalOutcome{report("review-claude", claude), report("review-codex", codex)}
 	}
-	errored := CheckDecision{Rule: RuleAnyError, Outcome: Errored}
+	anyError := CheckDecision{Rule: RuleAnyError, Outcome: RunError}
 	for name, c := range map[string]struct {
 		wf          Workflow
 		step, round int
 		outcomes    []EvalOutcome
 		want        CheckDecision
 	}{
-		"error beats pass":    {wf, 2, 1, reviews(Pass, Error), errored},
-		"error beats fail":    {wf, 2, 3, reviews(Fail, Error), errored},
-		"unknown outcome":     {wf, 2, 1, reviews(Pass, ""), errored},
-		"missing evaluator":   {wf, 2, 1, reviews(Pass, Pass)[:1], errored},
-		"repeated evaluator":  {wf, 2, 1, []EvalOutcome{report("review-codex", Pass), report("review-codex", Pass)}, errored},
-		"no outcomes":         {wf, 2, 1, nil, errored},
+		"error beats pass":    {wf, 2, 1, reviews(Pass, Error), anyError},
+		"error beats fail":    {wf, 2, 3, reviews(Fail, Error), anyError},
+		"unknown outcome":     {wf, 2, 1, reviews(Pass, ""), anyError},
+		"missing evaluator":   {wf, 2, 1, reviews(Pass, Pass)[:1], anyError},
+		"repeated evaluator":  {wf, 2, 1, []EvalOutcome{report("review-codex", Pass), report("review-codex", Pass)}, anyError},
+		"no outcomes":         {wf, 2, 1, nil, anyError},
 		"advance":             {wf, 1, 2, []EvalOutcome{report("test", Pass)}, CheckDecision{Rule: RuleAllAccepted, NextStep: 2, NextRound: 2, AcceptedSHA: "sha"}},
-		"accept last step":    {wf, 2, 3, reviews(Pass, Pass), CheckDecision{Rule: RuleAllAccepted, Outcome: Accepted, AcceptedSHA: "sha"}},
-		"no on_reject":        {noLoop, 2, 3, reviews(Pass, Fail), CheckDecision{Rule: RuleNoOnReject, Outcome: Rejected}},
-		"budget exhausted":    {wf, 2, 3, reviews(Fail, Pass), CheckDecision{Rule: RuleBudgetExhausted, Outcome: Rejected}},
+		"accept last step":    {wf, 2, 3, reviews(Pass, Pass), CheckDecision{Rule: RuleAllAccepted, Outcome: RunPassed, AcceptedSHA: "sha"}},
+		"no on_reject":        {noLoop, 2, 3, reviews(Pass, Fail), CheckDecision{Rule: RuleNoOnReject, Outcome: RunFailed}},
+		"budget exhausted":    {wf, 2, 3, reviews(Fail, Pass), CheckDecision{Rule: RuleBudgetExhausted, Outcome: RunFailed}},
 		"loop with all notes": {wf, 2, 2, reviews(Fail, Pass), CheckDecision{Rule: RuleLoopBack, NextStep: 0, NextRound: 3, Feedback: reviews(Fail, Pass)}},
 	} {
 		if got := DecideCheck(c.wf, c.step, c.round, "sha", c.outcomes); !reflect.DeepEqual(got, c.want) {
@@ -276,7 +276,7 @@ func TestDecideCheck(t *testing.T) {
 }
 
 func TestEndOutcome(t *testing.T) {
-	for _, c := range [][3]string{{"a", "a", Accepted}, {"b", "a", Unchecked}, {"a", "", Unchecked}, {"", "", Unchecked}} {
+	for _, c := range [][3]string{{"a", "a", "passed"}, {"b", "a", "unvalidated"}, {"a", "", "unvalidated"}, {"", "", "unvalidated"}} {
 		if got := EndOutcome(c[0], c[1]); got != c[2] {
 			t.Error(c, got)
 		}

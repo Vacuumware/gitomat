@@ -3,7 +3,6 @@ package runstate
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -34,20 +33,20 @@ func traceText(spans []Span) []string {
 
 func TestTrace(t *testing.T) {
 	changed := []Event{queued(), changeStarted(1, "a"), changeFinished(1, "b")}
-	accepted := seq(changed,
+	passed := seq(changed,
 		evalStarted("review", "review", 1, "b"), evalFinished("review", "review", 1, "b", "pass"),
-		decision("review", 1, "b", endBy("all_accepted", Accepted)))
-	rejected := seq(changed,
+		decision("review", 1, "b", endBy("all_accepted", Passed)))
+	failed := seq(changed,
 		evalStarted("review", "review", 1, "b"), evalFinished("review", "review", 1, "b", "fail"),
-		decision("review", 1, "b", endBy("no_on_reject", Rejected)))
+		decision("review", 1, "b", endBy("no_on_reject", Failed)))
 	loop := seq(changed,
 		evalStarted("review", "codex", 1, "b"), evalFinished("review", "codex", 1, "b", "fail"),
 		decision("review", 1, "b", loopBack("implement", 2)),
 		changeStarted(2, "b"), changeFinished(2, "c"),
 		evalStarted("review", "codex", 2, "c"), evalFinished("review", "codex", 2, "c", "pass"),
-		decision("review", 2, "c", endBy("all_accepted", Accepted)))
+		decision("review", 2, "c", endBy("all_accepted", Passed)))
 	request := Event{Event: LandRequested, CommitSHA: "b"}
-	reviewed := []string{"queued 5s", "implement · round 1 1m 00s", "review · round 1 1m 00s"}
+	reviewed := []string{"waiting 5s", "implement · round 1 1m 00s", "review · round 1 1m 00s"}
 
 	for _, c := range []struct {
 		name   string
@@ -56,43 +55,39 @@ func TestTrace(t *testing.T) {
 		want   []string
 	}{
 		{"no events", nil, 10, []string{}},
-		{"queued", timed([]Event{queued()}, 0), 90, []string{"queued 1m 30s so far"}},
+		{"waiting", timed([]Event{queued()}, 0), 90, []string{"waiting 1m 30s so far"}},
 		{"running change", timed(changed[:2], 0, 10), 70, []string{
-			"queued 10s", "implement · round 1 1m 00s so far"}},
+			"waiting 10s", "implement · round 1 1m 00s so far"}},
 		{"running evaluator", timed(seq(changed, evalStarted("review", "codex", 1, "b")), 0, 5, 65, 66), 96, []string{
-			"queued 5s", "implement · round 1 1m 00s", "review / codex · round 1 30s so far"}},
+			"waiting 5s", "implement · round 1 1m 00s", "review / codex · round 1 30s so far"}},
 		{"multi-round loop waiting on human", timed(loop, 0, 5, 65, 66, 126, 126, 130, 190, 191, 251, 251), 251 + 3600, []string{
-			"queued 5s", "implement · round 1 1m 00s", "review / codex · round 1 1m 00s",
-			"implement · round 2 1m 00s", "review / codex · round 2 1m 00s", "waiting (accepted) 1h 00m so far"}},
-		{"unchecked waiting on human", timed(seq(changed, ended(Unchecked, "")), 0, 5, 65, 65), 65 + 2*86400 + 3*3600, []string{
-			"queued 5s", "implement · round 1 1m 00s", "waiting (unchecked) 2d 3h so far"}},
-		{"merged", timed(seq(accepted, request, Event{Event: Merged, CommitSHA: "b", MergedSHA: "m"}), 0, 5, 65, 66, 126, 126, 726, 728), 9999,
-			append(slices.Clone(reviewed), "waiting (accepted) 10m 02s")},
-		{"landing", timed(seq(accepted, request), 0, 5, 65, 66, 126, 126, 726), 730,
-			append(slices.Clone(reviewed), "waiting (accepted) 10m 04s so far")},
-		{"land blocked", timed(seq(accepted, request, Event{Event: LandBlocked, Reason: StaleBranch}), 0, 5, 65, 66, 126, 126, 726, 727), 787,
-			append(slices.Clone(reviewed), "waiting (accepted) 11m 01s so far")},
-		{"land blocked then merged", timed(seq(accepted, request, Event{Event: LandBlocked, Reason: StaleBranch}, request, Event{Event: Merged, CommitSHA: "b", MergedSHA: "m"}), 0, 5, 65, 66, 126, 126, 726, 727, 786, 788), 9999,
-			append(slices.Clone(reviewed), "waiting (accepted) 11m 02s")},
-		{"update conflict keeps waiting", timed(seq(accepted, Event{Event: UpdateConflict}), 0, 5, 65, 66, 126, 126, 186), 246,
-			append(slices.Clone(reviewed), "waiting (accepted) 2m 00s so far")},
-		{"rejected then stopped", timed(seq(rejected, Event{Event: RunStopped}), 0, 5, 65, 66, 126, 126, 3726), 9999,
-			append(slices.Clone(reviewed), "waiting (rejected) 1h 00m")},
-		{"superseded", timed(seq(accepted, Event{Event: RunSuperseded, SupersededBy: "child"}), 0, 5, 65, 66, 126, 126, 186), 9999,
-			append(slices.Clone(reviewed), "waiting (accepted) 1m 00s")},
-		{"stopped while queued", timed([]Event{queued(), {Event: RunStopped}}, 0, 30), 9999, []string{"queued 30s"}},
-		{"stopped while changing", timed(seq(changed[:2], Event{Event: RunStopped}), 0, 5, 50), 9999, []string{
-			"queued 5s", "implement · round 1 45s"}},
-		{"interrupted and resumed", timed(seq(changed[:2], ended(Errored, Interrupted), Event{Event: RunResumed}, changeStarted(1, "a")), 0, 5, 20, 80, 82), 92, []string{
-			"queued 5s", "implement · round 1 15s", "waiting (errored) 1m 00s", "queued 2s", "implement · round 1 10s so far"}},
+			"waiting 5s", "implement · round 1 1m 00s", "review / codex · round 1 1m 00s",
+			"implement · round 2 1m 00s", "review / codex · round 2 1m 00s", "passed 1h 00m so far"}},
+		{"unvalidated waiting on human", timed(seq(changed, ended(Unvalidated, "")), 0, 5, 65, 65), 65 + 2*86400 + 3*3600, []string{
+			"waiting 5s", "implement · round 1 1m 00s", "unvalidated 2d 3h so far"}},
+		{"merged", timed(seq(passed, request, Event{Event: Merged, CommitSHA: "b", MergedSHA: "m"}), 0, 5, 65, 66, 126, 126, 726, 728), 9999,
+			append(slices.Clone(reviewed), "passed 10m 02s")},
+		{"merging", timed(seq(passed, request), 0, 5, 65, 66, 126, 126, 726), 730,
+			append(slices.Clone(reviewed), "passed 10m 04s so far")},
+		{"merge blocked", timed(seq(passed, request, Event{Event: LandBlocked, Reason: StaleBranch}), 0, 5, 65, 66, 126, 126, 726, 727), 787,
+			append(slices.Clone(reviewed), "passed 11m 01s so far")},
+		{"merge blocked then merged", timed(seq(passed, request, Event{Event: LandBlocked, Reason: StaleBranch}, request, Event{Event: Merged, CommitSHA: "b", MergedSHA: "m"}), 0, 5, 65, 66, 126, 126, 726, 727, 786, 788), 9999,
+			append(slices.Clone(reviewed), "passed 11m 02s")},
+		{"update conflict keeps waiting", timed(seq(passed, Event{Event: UpdateConflict}), 0, 5, 65, 66, 126, 126, 186), 246,
+			append(slices.Clone(reviewed), "passed 2m 00s so far")},
+		{"failed then stopped", timed(seq(failed, Event{Event: RunStopped}), 0, 5, 65, 66, 126, 126, 3726), 9999,
+			append(slices.Clone(reviewed), "failed 1h 00m")},
+		{"superseded", timed(seq(passed, Event{Event: RunSuperseded, SupersededBy: "child"}), 0, 5, 65, 66, 126, 126, 186), 9999,
+			append(slices.Clone(reviewed), "passed 1m 00s")},
+		{"stopped while waiting", timed([]Event{queued(), {Event: RunStopped}}, 0, 30), 9999, []string{"waiting 30s"}},
+		{"stopped while working", timed(seq(changed[:2], Event{Event: RunStopped}), 0, 5, 50), 9999, []string{
+			"waiting 5s", "implement · round 1 45s"}},
+		{"interrupted and resumed", timed(seq(changed[:2], ended(Error, Interrupted), Event{Event: RunResumed}, changeStarted(1, "a")), 0, 5, 20, 80, 82), 92, []string{
+			"waiting 5s", "implement · round 1 15s", "error 1m 00s", "waiting 2s", "implement · round 1 10s so far"}},
 		{"clock went backwards", timed(changed[:2], 100, 50), 40, []string{
-			"queued 0s", "implement · round 1 0s so far"}},
+			"waiting 0s", "implement · round 1 0s so far"}},
 		{"damaged log drops what it would have ended", timed(seq(changed[:2], evalFinished("review", "codex", 1, "a", "pass")), 0, 10, 80), 9999, []string{
-			"queued 10s"}},
-		{"partial v0.1 log", timed([]Event{queued(), {Event: RunStarted}, {Event: StepStarted, Step: "implement", StepType: "agent", Round: 1}}, 0, 1, 2), 62, []string{
-			"queued 2s", "implement · round 1 1m 00s so far"}},
-		{"v0.1 started without a step", timed([]Event{queued(), {Event: RunStarted}}, 0, 1), 30, []string{
-			"queued 30s so far"}},
+			"waiting 10s"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := traceText(Trace(c.events, t0.Add(time.Duration(c.now)*time.Second)))
@@ -100,32 +95,6 @@ func TestTrace(t *testing.T) {
 				t.Errorf("got  %q\nwant %q", got, c.want)
 			}
 		})
-	}
-}
-
-func TestTraceHistoricalLog(t *testing.T) {
-	data, err := os.ReadFile("testdata/v1_merged.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var events []Event
-	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
-		var e Event
-		if err := json.Unmarshal(line, &e); err != nil {
-			t.Fatal(err)
-		}
-		events = append(events, e)
-	}
-	spans := Trace(events, time.Now())
-	want := []string{
-		"queued 2s", "implement · round 1 4m 58s", "review · round 1 1m 58s",
-		"waiting (waiting_gate) 51m 01s",
-	}
-	if got := traceText(spans); !slices.Equal(got, want) {
-		t.Errorf("got  %q\nwant %q", got, want)
-	}
-	if spans[1].Kind != SpanStep {
-		t.Errorf("v0.1 step kind = %q", spans[1].Kind)
 	}
 }
 

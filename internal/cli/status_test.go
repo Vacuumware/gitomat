@@ -57,7 +57,7 @@ func TestStatusPlainList(t *testing.T) {
 	}
 	h.run("run", "new", "demo/ticket-001")
 	r := h.run("status")
-	if !strings.HasPrefix(r.stdout, want+"RUN ") || !strings.Contains(r.stdout, "demo/001-001  queued  quick     "+base[:7]) {
+	if !strings.HasPrefix(r.stdout, want+"RUN ") || !strings.Contains(r.stdout, "demo/001-001  waiting  quick     "+base[:7]) {
 		t.Fatalf("stdout = %s", r.stdout)
 	}
 	h.run("run", "stop", "demo/ticket-001-run-001")
@@ -89,7 +89,7 @@ func TestStatusJSONBytes(t *testing.T) {
 func TestPlainRunRendering(t *testing.T) {
 	text := runText(app.RunDetail{
 		RunSummary: app.RunSummary{
-			Project: "demo", TicketID: "ticket-001", RunID: "ticket-001-run-001", State: "waiting_gate",
+			Project: "demo", TicketID: "ticket-001", RunID: "ticket-001-run-001", State: "passed",
 			HeadSHA: strings.Repeat("a", 40), Stale: true,
 		},
 		Findings:       []verdict.Finding{{Severity: "major", File: "a.go", Line: 3, Message: "bad\n\x1b[31mred"}},
@@ -106,10 +106,10 @@ func TestPlainRunRendering(t *testing.T) {
 
 	log := logText(app.RunLogResult{Events: []runstate.Event{
 		{Seq: 1, TS: time.Unix(0, 0), Event: "run_queued", Actor: "assistant", Detail: map[string]any{"comment": "two\nlines"}},
-		{Seq: 2, TS: time.Unix(1, 0), Event: "step_started", Step: "test", Round: 1},
+		{Seq: 2, TS: time.Unix(1, 0), Event: "change_started", Step: "implement", Round: 1},
 	}})
 	want := "1 1970-01-01T00:00:00Z run_queued actor=assistant comment=\"two\\nlines\"\n" +
-		"2 1970-01-01T00:00:01Z step_started step=test round=1\n"
+		"2 1970-01-01T00:00:01Z change_started step=implement round=1\n"
 	if log != want {
 		t.Errorf("log = %q", log)
 	}
@@ -122,7 +122,7 @@ func TestUpdateAndConflictCLI(t *testing.T) {
 	defer stop()
 	h.run("run", "new", "demo/ticket-001")
 	const run = "demo/ticket-001-run-001"
-	head := h.waitRun("ticket-001-run-001", "accepted")["head_sha"].(string)
+	head := h.waitRun("ticket-001-run-001", "passed")["head_sha"].(string)
 
 	if r := h.run("run", "update", run, "--sha", head, "--json"); r.code != 2 || r.errorCode(t) != "not_stale" {
 		t.Fatalf("exit %d %s", r.code, r.stdout)
@@ -147,7 +147,7 @@ func TestUpdateAndConflictCLI(t *testing.T) {
 	if r := h.run("run", "merge", run, "--sha", head); r.stderr != "gm: superseded: cannot merge demo/001-001: run is superseded by demo/001-002\n" {
 		t.Fatalf("exit %d %q", r.code, r.stderr)
 	}
-	head = h.waitRun("ticket-001-run-002", "accepted")["head_sha"].(string)
+	head = h.waitRun("ticket-001-run-002", "passed")["head_sha"].(string)
 	r = h.run("run", "approve", "demo/ticket-001-run-002", "--sha", head)
 	merged := gittest.Git(t, repo, "rev-parse", "main")[:7]
 	if want := "merged demo/001-002 as " + merged + "\n"; r.stdout != want {
@@ -211,7 +211,7 @@ func checkUpdatedTicket(t *testing.T, h *harness, merged string) {
 }
 
 func TestRunNote(t *testing.T) {
-	child := app.RunSummary{State: runstate.Accepted, ParentRunID: "ticket-001-run-002", ParentKind: "revise"}
+	child := app.RunSummary{State: runstate.Passed, ParentRunID: "ticket-001-run-002", ParentKind: "revise"}
 	stale := child
 	stale.Stale = true
 	replaced := child
@@ -220,7 +220,7 @@ func TestRunNote(t *testing.T) {
 		run  app.RunSummary
 		want string
 	}{
-		{app.RunSummary{State: runstate.Accepted}, ""},
+		{app.RunSummary{State: runstate.Passed}, ""},
 		{app.RunSummary{State: runstate.Cancelled, Reason: runstate.Stopped}, "stopped"},
 		{child, "← 002 (revise)"},
 		{stale, "← 002 (revise); stale"},
@@ -236,12 +236,12 @@ func TestTraceText(t *testing.T) {
 	text := runText(app.RunDetail{Trace: []runstate.Span{
 		{Kind: runstate.SpanQueue, DurationMS: 5000},
 		{Kind: runstate.SpanEvaluator, Step: "review", Evaluator: "codex", Round: 2, DurationMS: 192_000},
-		{Kind: runstate.SpanWaiting, State: runstate.Accepted, DurationMS: 3_900_000, Live: true},
+		{Kind: runstate.SpanOutcome, State: runstate.Passed, DurationMS: 3_900_000, Live: true},
 	}})
 	for _, want := range []string{
-		"stage            queued  5s\n",
+		"stage            waiting  5s\n",
 		"stage            review / codex · round 2  3m 12s\n",
-		"stage            waiting (accepted)  1h 05m so far\n",
+		"stage            passed  1h 05m so far\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in\n%s", want, text)
@@ -271,7 +271,6 @@ func TestLogTextExplainsGuardsAndExecSteps(t *testing.T) {
 		`{"seq":1,"event":"change_finished","step":"implement","round":1,"commit_sha":"aaaaaaaaaaaa","head_sha":"bbbbbbbbbbbb","detail":{"guards":["ancestry","protected_paths"]}}`,
 		`{"seq":2,"event":"evaluator_started","step":"test","round":1,"detail":{"evaluator":"test","attempt":1,"cmd":["go","test","./..."]}}`,
 		`{"seq":3,"event":"evaluator_finished","step":"test","round":1,"detail":{"evaluator":"test","outcome":"pass","summary":"","exit_code":0,"duration_ms":1500}}`,
-		`{"seq":4,"event":"check_passed"}`,
 	} {
 		var e runstate.Event
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
@@ -284,7 +283,6 @@ func TestLogTextExplainsGuardsAndExecSteps(t *testing.T) {
 		` change_finished step=implement round=1 commit=aaaaaaa head=bbbbbbb guards=ancestry,protected_paths`,
 		` evaluator_started step=test round=1 cmd="go test ./..." evaluator="test"`,
 		` evaluator_finished step=test round=1 exit_code=0 duration=1.5s evaluator="test" outcome="pass"`,
-		` check_passed check="gm guards"`,
 	} {
 		if !strings.HasSuffix(lines[i], want) {
 			t.Errorf("line %d = %q, want suffix %q", i+1, lines[i], want)

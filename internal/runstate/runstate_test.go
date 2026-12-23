@@ -7,29 +7,12 @@ import (
 	"testing"
 )
 
-func TestReplay(t *testing.T) {
-	events := []Event{{Event: RunQueued, BaseSHA: "a", HeadSHA: "a"}, {Event: RunStarted}, {Event: StepStarted, Step: "write"}, {Event: StepFailed}, {Event: LoopBack, Round: 2}, {Event: StepFinished, HeadSHA: "b"}, {Event: ReviewVerdict}, {Event: CheckFailed}, {Event: CheckPassed}, {Event: GateWaiting, CommitSHA: "b"}, {Event: UpdateConflict}, {Event: LandBlocked}, {Event: LandRequested}, {Event: LandBlocked}, {Event: LandRequested}, {Event: Merged, MergedSHA: "c"}, {Event: RunStopped}}
-	want := []string{Queued, Running, Running, Running, Running, Running, Running, Running, Running, WaitingGate, WaitingGate, WaitingGate, Landing, WaitingGate, Landing, Merged, Merged}
-	for i := range events {
-		events[i].Seq = i + 1
-		s, err := Replay(events[:i+1])
-		if err != nil || s.Status != want[i] {
-			t.Fatalf("%d: %+v %v", i, s, err)
-		}
-		if i == len(events)-1 && (s.LastSeq != 16 || s.BaseSHA != "a" || s.HeadSHA != "b" || s.CandidateSHA != "b" || s.MergedSHA != "c" || s.Round != 2) {
-			t.Error(s)
-		}
-	}
-}
-
 func TestTerminal(t *testing.T) {
 	for _, c := range []struct{ from, event, status, reason string }{
-		{Queued, RunStopped, Cancelled, Stopped}, {Running, RunStopped, Cancelled, Stopped}, {WaitingGate, RunStopped, Cancelled, Stopped}, {WaitingGate, RunSuperseded, Cancelled, Superseded}, {Queued, RunFailed, Failed, WorkflowInvalid}, {Running, RunInterrupted, Failed, Interrupted},
+		{Waiting, RunStopped, Cancelled, Stopped}, {Working, RunStopped, Cancelled, Stopped},
+		{Failed, RunStopped, Cancelled, Stopped}, {Passed, RunSuperseded, Cancelled, Superseded},
 	} {
 		checkTerminal(t, c.from, c.event, c.status, c.reason)
-	}
-	for _, reason := range []string{WorkflowInvalid, ProtectedPath, CheckFailed, RoundsExhausted, InvalidVerdict, ReadonlyViolation, Timeout, RunnerError, AncestryViolation, Interrupted} {
-		checkTerminal(t, Running, RunFailed, Failed, reason)
 	}
 }
 
@@ -50,11 +33,8 @@ func checkTerminal(t *testing.T, from, event, status, reason string) {
 }
 
 func TestInvalid(t *testing.T) {
-	for _, c := range [][2]string{{"", RunStarted}, {Queued, RunFailed}, {Running, RunFailed}, {Landing, RunStopped}, {Running, Merged}, {WaitingGate, GateWaiting}, {Running, GateWaiting}, {WaitingGate, LandRequested}, {Running, "unknown"}} {
+	for _, c := range [][2]string{{"", RunStopped}, {Waiting, RunQueued}, {Merging, RunStopped}, {Working, Merged}, {Failed, LandRequested}, {Working, "unknown"}} {
 		s := State{Status: c[0], HeadSHA: "a"}
-		if s.Status == WaitingGate {
-			s.CandidateSHA = "a"
-		}
 		before := s
 		if err := s.Apply(Event{Event: c[1], CommitSHA: "b", Reason: "bad"}); err == nil || !reflect.DeepEqual(s, before) {
 			t.Error(c)
@@ -63,11 +43,11 @@ func TestInvalid(t *testing.T) {
 }
 
 func TestEnvelope(t *testing.T) {
-	data, err := json.Marshal(Event{Seq: 1, Event: RunStarted})
+	data, err := json.Marshal(Event{Seq: 1, Event: RunQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(data), `":`) != 6 || !strings.Contains(string(data), `"event":"run_started"`) {
+	if strings.Count(string(data), `":`) != 6 || !strings.Contains(string(data), `"event":"run_queued"`) {
 		t.Error(string(data))
 	}
 }

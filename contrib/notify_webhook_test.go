@@ -38,7 +38,7 @@ func TestNotifyWebhookSignsWithoutSecretInArgv(t *testing.T) {
 	writeShim(t, bin, "curl", record+`cat >"$POSTED"`+"\n")
 
 	const secret = "s3cr3t-webhook-key"
-	const event = "{\"schema_version\":1,\"state\":\"accepted\",\"title\":\"café \\\\ 100% -n\"}\n\n"
+	const event = "{\"schema_version\":1,\"state\":\"passed\",\"title\":\"café \\\\ 100% -n\"}\n\n"
 	cmd := exec.Command("sh", "notify-webhook.sh")
 	cmd.Stdin = strings.NewReader(event)
 	cmd.Env = append(os.Environ(),

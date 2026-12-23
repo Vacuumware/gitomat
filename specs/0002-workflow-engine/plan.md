@@ -12,10 +12,10 @@ Zero `os/exec`, `net/http`, or `flag` imports; strictly additive so all `v0.1.0`
    - Pure 5-rule `DecideCheck(wf, stepIdx, round, headSHA, outcomes)` + `EndOutcome`.
    - Comprehensive unit tests covering valid/invalid schemas, evaluator ID rules, `max_rounds`, prompt matching, and all 5 decision rules.
 2. `internal/runstate`:
-   - Add v2 states (`changing`, `checking`, `accepted`, `rejected`, `unchecked`, `errored`) and 3 lifecycle predicates (`Executing()`, `Busy()`, `Final()`).
+   - Add v2 states (`working`, `validating`, `passed`, `failed`, `unvalidated`, `error`) and 3 lifecycle predicates (`Executing()`, `Busy()`, `Final()`).
    - Add v2 events (`change_started`, `change_finished`, `evaluator_started`, `evaluator_finished`, `decision`, `run_ended`, `run_resumed`) and replay-derived cursor fields (`StepIndex`, `AcceptedSHA`, `PreLandingStatus`, `PendingFeedback`, `CompletedVerdicts`).
    - Always start new/revised/updated runs at `StepIndex = 0` (zero `start_step` machinery).
-   - Preserve 100% `v0.1` replay compatibility with real historical `v0.1` event log fixtures.
+   - Replay only v2 events; a `v0.1` log is unreadable.
 3. `internal/gate`:
    - Add `CheckV2` for `Merge` (alias `Approve`), `Revise` (`HasChange`, no `--step`), `Update` (requires `head_sha != base_sha`, stale, unchanged workflow; no trailing-check restriction since it starts at step 1), `Resume` (`errored` except `workflow_invalid`), and `Stop` (any non-final except `landing`).
    - Forbid `Merge` when `head_sha == base_sha`; check `TicketBusy` on sibling runs.
@@ -23,10 +23,10 @@ Zero `os/exec`, `net/http`, or `flag` imports; strictly additive so all `v0.1.0`
 
 ## Slice 2 — Engine, Actions, CLI, Web & E2E (Ticket 2)
 1. `internal/app`:
-   - Rewrite `execution.go` around the replay-derived cursor (always starting at step 1 for fresh/revise/update runs), `Changing`/`Checking`/`DecideCheck`, safe `git checkout --force --detach <head_sha> && git clean -fd` evaluator isolation, strict candidate publication sequence, artifact naming `<evaluator>-r<round>-a<attempt>`, worktree cleanup on `accepted`/`rejected`/`unchecked`, and resume reconciliation.
+   - Rewrite `execution.go` around the replay-derived cursor (always starting at step 1 for fresh/revise/update runs), `Working`/`Validating`/`DecideCheck`, safe `git checkout --force --detach <head_sha> && git clean -fd` evaluator isolation, strict candidate publication sequence, artifact naming `<evaluator>-r<round>-a<attempt>`, worktree cleanup on `passed`/`failed`/`unvalidated`, and resume reconciliation.
    - Update `prompt.go` (accumulated human revision comments in frozen brief; update context for `update` runs; diff included for evaluators when `head_sha != base_sha`; sibling/prior verdicts never passed to evaluators; rejecting group feedback passed only to `change` target).
-   - Update `actions.go`, `land.go`, `reconcile.go`, `run.go`, `status.go`, `init.go` (`Merge`/`Approve`, `Revise`, `Update`, `Resume`, `Stop`, `ExplainWorkflow`, v1 view-only status resilience, `gm init` v2 starter workflow).
-   - Acceptance tests for crash/resume at every boundary, `land_blocked` restoring `accepted`/`unchecked`, `Revise` and `Update` starting at step 1 with context, review-only runs, and v0.1 log fixtures.
+   - Update `actions.go`, `land.go`, `reconcile.go`, `run.go`, `status.go`, `init.go` (`Merge`/`Approve`, `Revise`, `Update`, `Resume`, `Stop`, `ExplainWorkflow`, status resilience to unreadable logs, `gm init` v2 starter workflow).
+   - Acceptance tests for crash/resume at every boundary, `land_blocked` restoring `passed`/`unvalidated`, `Revise` and `Update` starting at step 1 with context, and review-only runs.
 2. `internal/cli` & `internal/web`:
    - CLI: `gm workflow explain`, `gm run merge` (`approve` alias), `gm run resume`, `gm run revise` (no `--step`), updated `gm status` & `--log`.
    - Web: updated dashboard groups, calm review-only run page, stale verdict markers, decision trace, eligible-only action forms (`/merge`, `/resume`), updated parity & web tests.

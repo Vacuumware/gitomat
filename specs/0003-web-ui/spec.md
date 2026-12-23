@@ -35,22 +35,21 @@ A handle is the short display form of an ID. It is computed, never stored.
 ### Rule
 A ticket's **phase** is derived from its runs each time it is read; nothing is stored. A run is **settled** when nothing is left to do on it:
 - it is `merged` or `cancelled` (stopped or superseded);
-- it is `accepted` or `unchecked` with `head_sha == base_sha`, so there is nothing to merge; or
-- it is a v0.1 run (`State.Legacy`), because those are view-only.
+- it is `passed` or `unvalidated` with `head_sha == base_sha`, so there is nothing to merge.
 
 Every other run is an **open run**. The first matching line decides:
 
 | # | Condition | Phase | Tab |
 |---|---|---|---|
-| 1 | A run is busy (`State.Busy()`: `queued`, `changing`, `checking`, `landing`) | `in_progress` | Open |
+| 1 | A run is busy (`State.Busy()`: `waiting`, `working`, `validating`, `merging`) | `in_progress` | Open |
 | 2 | A run is open | `needs_you` | Open |
 | 3 | The ticket has no runs | `not_started` | Open |
 | 4 | Otherwise (all runs are settled) | `closed` | Closed |
 
 Consequences:
-- An `accepted` or `unchecked` run with changes, a `rejected` run, and an `errored` run each keep the ticket open.
+- A `passed` or `unvalidated` run with changes, a `failed` run, and a run in state `error` each keep the ticket open.
 - **Closed means "nothing left to do", not "succeeded"**. A ticket whose only run was stopped is closed. The run's own label says how it ended.
-- **Stopping settles a run without merging it.** To close a ticket with a rejected review-only run, or with an errored first attempt left over after a later run was merged, stop that run with `gm run stop` or the web UI's **Cancel** button. The ticket shows which run keeps it open, so an actionable run is never hidden.
+- **Stopping settles a run without merging it.** To close a ticket with a failed review-only run, or with a first attempt in state `error` left over after a later run was merged, stop that run with `gm run stop` or the web UI's **Cancel** button. The ticket shows which run keeps it open, so an actionable run is never hidden.
 - A new run on a closed ticket opens it again.
 - Deleted tickets appear in neither tab, as in `gm ticket list` today. Their direct URL and `gm ticket show` still work, and `gm status` still lists their runs.
 
@@ -83,11 +82,11 @@ type TicketDetail struct {
 - **`RunSummary`** gains `parent_kind` (`revise` or `update`, omitted if empty).
 - **`EvaluatorVerdict`** gains `runner` from the existing event (omitted for command evaluators). §6 needs it to tell agent text from command output.
 - **Phase rule**: a pure function over replayed states in `internal/runstate`, tested without files or Git.
-- **State label and lineage text** (§4): methods on `RunSummary`, used by both adapters. The CLI prints the label as it is; the web UI maps it to a plain-English badge (§7).
+- **State label and lineage text** (§4): methods on `RunSummary`, used by both adapters. The CLI prints the label as it is, and the web UI shows the same label on a coloured badge (§7).
 - **`StatusResult`** gains `overall`: `{"running": bool, "needs_attention": bool}`, computed once in `internal/app` over every run of the projects in scope, including finished runs that the listing leaves out. It follows the status lamp rules on each run's listed fields:
-  - busy: `queued`, `changing`, `checking`, `landing`, `waiting_gate`, `running`.
-  - settled: `merged`, `cancelled`, `superseded`, or `failed`; or `accepted` or `unchecked` with `head_sha` equal to `base_sha` and `stale` false. `failed` is final and offers no actions, so nobody can act on it; `errored` and `rejected` can still be cancelled and are not settled.
-  - needs attention: `waiting_gate`, or neither busy nor settled, including any unknown state and a run whose log cannot be read.
+  - busy: `waiting`, `working`, `validating`, `merging`.
+  - settled: `merged`, `cancelled`, `superseded`, or `failed`; or `passed` or `unvalidated` with `head_sha` equal to `base_sha` and `stale` false. A `failed` run does not need attention: a check failed with no retry left, and revising it is optional. A run in state `error` is stuck until somebody resumes, revises, or cancels it, so it is not settled.
+  - needs attention: neither busy nor settled, including any unknown state and a run whose log cannot be read.
   - `running` is true if any run is busy; `needs_attention` if any run needs attention.
 
 All `--json` changes add fields; none is renamed, removed, or given a new meaning. One behaviour changes: `gm ticket list` and `gm ticket show` currently fail on an invalid ticket file. They now report it as a problem and exit 0, like `gm status` does for a corrupt run.
@@ -134,7 +133,7 @@ From top to bottom:
 4. **Tickets**:
    - **Open** has up to three headed groups: **Needs you**, **In progress**, **Not started**. Empty groups are left out. **(proposal)**
    - **Closed** is one list.
-   - In **In progress**, tickets with an executing open run (`changing`, `checking`) come before the rest, such as `queued` ones, so what runs right now is on top.
+   - In **In progress**, tickets with an executing open run (`working`, `validating`) come before the rest, such as `waiting` ones, so what runs right now is on top.
    - Within a group, and within those two tiers of **In progress**, the most recently updated ticket comes first. Equal times sort by project name, then by higher ticket number.
 
 There is no footer.
@@ -152,10 +151,10 @@ No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket li
 
 ### Run page
 1. **Header**: ticket title, ticket handle as a link to the ticket page, run handle, state badge, and lineage or forward link.
-2. **Notices**: error, stale, and update conflict (see below). A `rejected` run still leads calmly with its evaluator and finding counts.
-3. **Facts**, including the raw reason code. The message of a failed run is in its notice instead.
+2. **Notices**: error, stale, and update conflict (see below). A `failed` run still leads calmly with its evaluator and finding counts.
+3. **Facts**, including the raw reason code. The message of a run in state `error` is in its notice instead.
    Below them, a **Timing** card lists the run's stages with their durations (§10), as `gm status <run>` prints them.
-4. **Review**: verdicts with their findings, in a `<details>` element. Its summary line counts the findings on the current commit, for example `Review · 2 findings`. It is open for a `rejected` run and collapsed for every other. Verdicts on the current commit come first. Each is headed by its evaluator and outcome, with a green badge for `pass`, amber for `fail`, red for `error`, and plain grey for any other outcome. Verdicts on earlier commits follow in one collapsed `Earlier rounds (N)` `<details>` element, where N counts their distinct round numbers; it is left out if there are none. Their outcome badges are plain grey, and there are no `stale` markers. A blank evaluator summary is omitted. Lines and space separate verdicts and findings; findings are not indented, so their text has the full width of a phone. Command evaluators (`run` checks) are verdicts like agent reviewers: each shows its evaluator name, outcome badge, step and round, and its output and findings as plain text. There is no separate Checks card; `gm status --json` still reports `checks`.
+4. **Review**: verdicts with their findings, in a `<details>` element. Its summary line counts the findings on the current commit, for example `Review · 2 findings`. It is open for a `failed` run and collapsed for every other. Verdicts on the current commit come first. Each is headed by its evaluator and outcome, with a green badge for `pass`, amber for `fail`, red for `error`, and plain grey for any other outcome. Verdicts on earlier commits follow in one collapsed `Earlier rounds (N)` `<details>` element, where N counts their distinct round numbers; it is left out if there are none. Their outcome badges are plain grey, and there are no `stale` markers. A blank evaluator summary is omitted. Lines and space separate verdicts and findings; findings are not indented, so their text has the full width of a phone. Command evaluators (`run` checks) are verdicts like agent reviewers: each shows its evaluator name, outcome badge, step and round, and its output and findings as plain text. There is no separate Checks card; `gm status --json` still reports `checks`.
 5. **Diff**. Each file that can be previewed (§6) has a **Preview** link.
 6. **Artifacts**, if any.
 7. **Actions**, last, if any is available. No link jumps to them.
@@ -163,10 +162,10 @@ No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket li
 The page does not show the frozen ticket, the decision trace, or the failed worktree. The CLI and the run's files still have them. No page shows a worktree path: where a message, summary, or finding (its text or its file name) on the run page contains the path of the run's worktree, the page writes `(worktree)`, and files inside it are shown relative to it.
 
 **Notices** are in plain English and name only actions that the page offers:
-- **Failed run** (`errored` or `failed`): what went wrong, derived from the reason, and what can be done, followed by the recorded message. A run interrupted by a restart says `Interrupted when the gm service restarted. Tap Resume to pick up where it left off.` Others name the offered ones of **Resume**, **Comment & revise**, and **Cancel**. An unknown reason gets a general sentence.
+- **Run in state `error`**: what went wrong, derived from the reason, and what can be done, followed by the recorded message. A run interrupted by a restart says `Interrupted when the gm service restarted. Tap Resume to pick up where it left off.` Others name the offered ones of **Resume**, **Comment & revise**, and **Cancel**. An unknown reason gets a general sentence.
 - **Stale run**: `Target branch moved since this run started. Tap Update & re-check to rebase and re-check.` The second sentence is left out if Update is not offered.
 
-Only actions allowed by `internal/gate` are shown. Forms, hidden full SHAs, error codes, and redirects stay as they are. The stop button always reads **Cancel**, for running and for ended or rejected runs, and web messages say "cancel" too. Its route stays `…/stop`, and the CLI command stays `gm run stop`.
+Only actions allowed by `internal/gate` are shown. Forms, hidden full SHAs, error codes, and redirects stay as they are. The stop button always reads **Cancel**, for running and for ended runs, and web messages say "cancel" too. Its route stays `…/stop`, and the CLI command stays `gm run stop`.
 
 ### Workflow pages
 Workflows are read-only. The workflow name in the facts of a ticket links to `/projects/<p>/workflows/<w>`; in the facts of a run, it links to `…/runs/<r>/workflow`. A project's ticket list links to its workflows; the list of all projects does not.
@@ -228,21 +227,16 @@ All of this text is untrusted. One small package, `internal/markdown`, holds the
 - **Accessibility**: project rows and tabs are ordinary links inside a labelled `<nav>`, with `aria-current="page"` on the current one. The switcher is a native `<details>`, so its summary and rows can be reached and used by keyboard. Every state is written as text, never shown by colour alone. Keyboard focus stays visible. Headings inside rendered Markdown are styled smaller than the page's own.
 
 ### State badges
-The web UI maps the shared state label to plain English. CLI text and `--json` keep the shared label.
+Badges show the shared state label exactly as CLI text and `--json` do; only the colour is the web UI's own.
 
-| Shared label | Web label | Badge |
-|---|---|---|
-| `accepted` | `ready to merge` | green |
-| `rejected` | `review failed` | amber |
-| `unchecked` | `review needed` | amber |
-| `errored` | `error` | red |
-| `changing` | `working` | solid blue |
-| `checking` | `reviewing` | solid blue |
-| `queued` | `queued` | pale blue |
-| `merged`, `superseded`, `cancelled` | unchanged | plain grey |
-| `landing`, `running` | unchanged | solid blue |
-| `waiting_gate` | unchanged | amber |
-| `failed`, `unreadable` | unchanged | red |
+| Label | Badge |
+|---|---|
+| `passed` | green |
+| `failed`, `unvalidated` | amber |
+| `error`, `unreadable` | red |
+| `working`, `validating`, `merging` | solid blue |
+| `waiting` | pale blue |
+| `merged`, `superseded`, `cancelled`, any other | plain grey |
 
 ### Status lamp
 The `Gitomat` link in the header starts with the Gitomat G, drawn like the gmlamp widget: the favicon's G without its green circle, filled cream `#F6F3F2` and scaled onto a round lamp in the same proportion as on the favicon, green `#2fbf5a` when `overall.running` is true and red `#d94040` when it is false, with an orange ring around it when `overall.needs_attention` is true. It sits on the blue brand block without a tile or a caption, as inline SVG whose colours are SVG attributes, because the CSP refuses inline styles. Its colours are fixed and do not follow the theme.
@@ -258,7 +252,7 @@ The `Gitomat` link in the header starts with the Gitomat G, drawn like the gmlam
 All tests use temporary state directories, local repositories, and fake runners, as today.
 
 - **Handles** (`internal/ids`): stored ID to handle and back, four-digit numbers, project names with digits, dots, and hyphens; long and short input accepted; missing project, too few digits, and wrong kind rejected.
-- **Phase rule** (`internal/runstate`), table-driven: no runs; each busy state; accepted and unchecked with and without changes; rejected; errored; only stopped; superseded parent with an open child; errored run next to a merged one, before and after it is stopped; new run after a merge; v0.1 `failed` and `waiting_gate`.
+- **Phase rule** (`internal/runstate`), table-driven: no runs; each busy state; passed and unvalidated with and without changes; failed; error; only stopped; superseded parent with an open child; a run in state error next to a merged one, before and after it is stopped; new run after a merge.
 - **Damaged files** (`internal/app`): invalid ticket file, missing ticket file with and without runs, corrupt log, unreadable branch. Other tickets stay listed.
 - **CLI output**: handles in tables, confirmations, and errors; `superseded` versus `cancelled`; lineage note; `PHASE` column; runs in `gm ticket show`; short and long arguments give the same result; existing `--json` fields keep their values.
 - **Web routes** (`httptest`): lists for all and one project, both tabs, project rows keeping the tab, 400 for a bad `state`, 404 for an unknown project, existing run and ticket URLs, and no route for creating tickets or starting new runs.
@@ -266,14 +260,14 @@ All tests use temporary state directories, local repositories, and fake runners,
 - **Project switcher**: closed text for all and one project, `All projects` first, branch and SHA of each project, current choice marked, an unreadable repo, and no pills or footer.
 - **Run page**: section order with actions last and no jump link, ticket link in the header, and no frozen ticket, decision trace, or worktree path, even if the recorded message contains one.
 - **Notices**: failure text by reason and offered actions, and stale text with and without Update.
-- **State badges**: web label and colour of every state, and unchanged shared labels.
-- **Status lamp**: green, red, and the ring for each combination of `overall`, with the lamp directly before the name in the brand link; served pages follow `gm --json status` for a queued run, a cancelled run, and an unreadable config.
-- **Review block**: open for `rejected` and closed otherwise, with the finding count in its summary; current results first with coloured outcome badges, earlier rounds collapsed with plain badges and no `stale` marker, and blank summaries omitted.
+- **State badges**: colour of every state, with the same label as the CLI and `--json`.
+- **Status lamp**: green, red, and the ring for each combination of `overall`, with the lamp directly before the name in the brand link; served pages follow `gm --json status` for a waiting run, a cancelled run, and an unreadable config.
+- **Review block**: open for `failed` and closed otherwise, with the finding count in its summary; current results first with coloured outcome badges, earlier rounds collapsed with plain badges and no `stale` marker, and blank summaries omitted.
 - **Page loads**: immutable stylesheet at its hashed address, redirect from `/static/style.css`, 404 for an old hash; gzip only when accepted, with the same content and security headers as the plain response, and never for images or `diff.patch`.
 - **Markdown safety**: raw HTML and `<script>`; `javascript:`, `data:`, relative, mixed-case, and entity-encoded link targets; autolinks; images; aligned tables without inline styles; text over the size limit; command output left unrendered.
 - **Preview**: added and changed `.md` files; 404 for unchanged, deleted, non-Markdown, symlinked, and `../` paths.
 - **Zero JavaScript**: every page type has no `<script>`, `on…=` attribute, `style=` attribute, or meta refresh, and sends the existing CSP.
-- **Parity**: tickets, phases, open runs, lineage, and labels (through the badge table in §7) on the pages match `gm ticket list --json`, `gm ticket show --json`, and `gm status --json` for the same fixture. The existing action parity tests stay.
+- **Parity**: tickets, phases, open runs, lineage, and labels on the pages match `gm ticket list --json`, `gm ticket show --json`, and `gm status --json` for the same fixture. The existing action parity tests stay.
 
 ## 9. Proposals Beyond HC's Decisions
 None of these blocks the work. They are built as written unless HC objects when approving this spec:
@@ -289,30 +283,29 @@ How long each stage of a run took is derived from the timestamps in `events.json
 - **Derivation**: `runstate.Trace(events, now)`, a pure function. It replays the log and returns spans in order:
   | Kind | From | To |
   |---|---|---|
-  | `queue` | the run becoming `queued` (`run_queued`, or `run_resumed`) | the first step start, or the run ending first (a v0.1 `run_started` does not end it) |
+  | `queue` | the run becoming `waiting` (`run_queued`, or `run_resumed`) | the first step start, or the run ending first |
   | `change` | `change_started` | the next event (normally `change_finished`) |
   | `evaluator` | `evaluator_started` | the next event (normally `evaluator_finished`) |
-  | `step` (v0.1) | `step_started` | the next event |
-  | `waiting` | the run becoming `accepted`, `unchecked`, `rejected`, `errored`, or v0.1 `waiting_gate` | merge, stop, supersede, or resume; landing and a blocked landing (`land_requested`, `land_blocked`) do not end it |
+  | `outcome` | the run becoming `passed`, `unvalidated`, `failed`, or `error` | merge, stop, supersede, or resume; merging and a blocked merge (`land_requested`, `land_blocked`) do not end it |
 - A span that has not ended is **live**: it has no `ended_at`, and its duration runs up to the time of the read.
 - **Damaged or odd logs**: replay stops at the first event that does not apply, and spans still open at that point are dropped. A timestamp earlier than its span's start gives `0s`, never a negative duration. An event without a timestamp starts no span.
-- **Read model**: `RunDetail.Trace` (`trace` in `gm status <run> --json`) holds each span's `kind`, `step`, `evaluator`, `round`, `state` (of a waiting span), `started_at`, `ended_at`, `duration_ms`, and `live`. `Span.Label` and `Span.DurationText` give the text both adapters show, such as `review / codex · round 2` and `3m 12s so far`.
+- **Read model**: `RunDetail.Trace` (`trace` in `gm status <run> --json`) holds each span's `kind`, `step`, `evaluator`, `round`, `state` (of an outcome span), `started_at`, `ended_at`, `duration_ms`, and `live`. `Span.Label` and `Span.DurationText` give the text both adapters show, such as `waiting`, `review / codex · round 2`, `passed`, and `3m 12s so far`.
 - **CLI**: `gm status <run>` prints one `stage` line per span.
 - **Web**: the run page's **Timing** card lists the same lines as a two-column list, without JavaScript.
 
 ## 11. Step Progress
 Where each workflow step of a ticket's latest run stands is derived from the run's frozen workflow and its `events.jsonl` each time the ticket is read. Nothing is stored, and no event or field is added to the log.
 
-- **Derivation**: `runstate.Progress(events, steps)`, a pure function. `steps` are the step names of the frozen workflow in order; without a valid snapshot (v0.1 runs) they come from the step events in the order they first appear. Each step is `waiting`, `running`, `passed`, `failed`, or `skipped`:
+- **Derivation**: `runstate.Progress(events, steps)`, a pure function. `steps` are the step names of the frozen workflow in order; without a valid snapshot they come from the step events in the order they first appear. Each step is `waiting`, `running`, `passed`, `failed`, or `skipped` (step statuses, not run states):
   | Event | Status of its step |
   |---|---|
-  | `change_started`, `evaluator_started`, v0.1 `step_started` | `running`; later steps go back to `waiting` (a loop back runs them again) |
-  | `change_finished`, v0.1 `step_finished` | `passed`; later steps go back to `waiting` |
+  | `change_started`, `evaluator_started` | `running`; later steps go back to `waiting` (a loop back runs them again) |
+  | `change_finished` | `passed`; later steps go back to `waiting` |
   | `decision` with rule `all_accepted` | `passed` |
-  | any other `decision`, v0.1 `step_failed` | `failed` |
-  | `run_ended`, v0.1 `run_failed` or `run_interrupted`, while a step is running | `failed` |
+  | any other `decision` | `failed` |
+  | `run_ended` while a step is running | `failed` |
   | `run_resumed` | the failed step is `waiting` again |
-  When a run is `rejected`, `merged`, `cancelled`, or v0.1 `failed`, its waiting and running steps are `skipped`. An `errored` run keeps them `waiting`, because it can be resumed. Replay stops at the first event that does not apply, so a damaged log shows what is known.
+  When a run is `failed`, `merged`, or `cancelled`, its waiting and running steps are `skipped`. A run in state `error` keeps them `waiting`, because it can be resumed. Replay stops at the first event that does not apply, so a damaged log shows what is known.
 - **Read model**: `TicketDetail.Progress` (`progress` in `gm ticket list --json` and `gm ticket show --json`) holds the `run_id` of the ticket's highest-numbered run and its `steps`, each with `step`, `status`, and `round` (the round it last started in). It is omitted for a ticket without runs and when that run's log cannot be read.
 - **CLI**: `gm ticket show` prints `steps       003: implement passed, test running, review waiting` below the phase.
 - **Web**: each ticket row of the ticket lists has a collapsed `<details>` element below its nested runs, summarised as `Steps · run 003 · 1 of 3 passed`. Open, it lists the steps in order, with the step name in monospace on the left and a status LED (`sb-led`) with its uppercase label on the right, then the run's number as a link to the run page, its state badge, and when it was queued. A ticket without runs has no such element. No JavaScript is used.

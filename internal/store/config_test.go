@@ -87,7 +87,7 @@ func TestMinimalConfigDefaults(t *testing.T) {
 }
 
 func TestNotifyConfig(t *testing.T) {
-	all := []string{"accepted", "unchecked", "rejected", "errored", "merged", "cancelled"}
+	all := []string{"passed", "unvalidated", "failed", "error", "merged", "cancelled"}
 	cases := map[string]struct {
 		doc     string
 		enabled []string
@@ -109,7 +109,7 @@ func TestNotifyConfig(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 		var enabled []string
-		for _, state := range append([]string{"queued", "landing"}, all...) {
+		for _, state := range append([]string{"waiting", "merging"}, all...) {
 			if c.Notify.Enabled(state) {
 				enabled = append(enabled, state)
 			}
@@ -150,7 +150,7 @@ func TestMergeKeysOutsideNotify(t *testing.T) {
 		if c.Listen != "127.0.0.1:9000" || c.Limits.MaxConcurrentSteps == nil || *c.Limits.MaxConcurrentSteps != 3 {
 			t.Errorf("%s: merged values are missing: %+v", name, c)
 		}
-		if c.Notify.Enabled("accepted") != tc.notify {
+		if c.Notify.Enabled("passed") != tc.notify {
 			t.Errorf("%s: notify enabled = %v, want %v", name, !tc.notify, tc.notify)
 		}
 	}
@@ -158,8 +158,9 @@ func TestMergeKeysOutsideNotify(t *testing.T) {
 
 func TestNotifyConfigRejects(t *testing.T) {
 	cases := map[string]struct{ doc, want string }{
-		"unknown state":       {"command: [x]\n  on: [accepted, landed]", `unknown state "landed"`},
-		"non-notifiable":      {"on: [queued]", `unknown state "queued"`},
+		"unknown state":       {"command: [x]\n  on: [passed, landed]", `unknown state "landed"`},
+		"old state name":      {"command: [x]\n  on: [accepted]", `unknown state "accepted", must be one of passed, unvalidated, failed, error, merged, cancelled`},
+		"non-notifiable":      {"on: [waiting]", `unknown state "waiting"`},
 		"empty on":            {"command: [x]\n  on: []", "notify.on must be a non-empty list"},
 		"null on":             {"command: [x]\n  on:", "notify.on must be a non-empty list"},
 		"empty command":       {"command: []", "notify.command must be a non-empty list"},
@@ -171,7 +172,7 @@ func TestNotifyConfigRejects(t *testing.T) {
 		"boolean argument":    {"command: [x, true]", `notify.command must contain only strings, got "true"`},
 		"aliased null":        {"command: [x, &n null, *n]", "notify.command must contain only strings"},
 		"null state":          {"command: [x]\n  on: [null]", "notify.on must contain only strings"},
-		"null among states":   {"command: [x]\n  on: [accepted, null]", "notify.on must contain only strings"},
+		"null among states":   {"command: [x]\n  on: [passed, null]", "notify.on must contain only strings"},
 		"command as a string": {"command: x", "cannot unmarshal"},
 		"bad timeout":         {"timeout: soon", "invalid duration"},
 		"zero timeout":        {"timeout: 0s", "greater than zero"},

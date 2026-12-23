@@ -82,53 +82,57 @@ Go validates structure only — never workflow wisdom (no required tests, review
 
 ### States & Lifecycle Predicates
 Separating execution, ticket occupancy, and finality prevents ended runs from locking tickets while still allowing `merge`, `revise`, `update`, and `resume`:
-- **Active / Executing**: `changing`, `checking` (legacy v0.1: `running`)
-- **Busy** (occupies ticket; blocks new runs, `resume`, `revise`, and `update` on sibling runs): `queued`, `changing`, `checking`, `landing` (legacy v0.1: `running`, `waiting_gate`)
-- **Ended (non-busy, actionable if eligible)**: `accepted`, `rejected`, `unchecked`, `errored`
-- **Final** (replay cut-off, append refusal): `merged`, `cancelled` (legacy v0.1: `failed`)
+- **Active / Executing**: `working`, `validating`
+- **Busy** (occupies ticket; blocks new runs, `resume`, `revise`, and `update` on sibling runs): `waiting`, `working`, `validating`, `merging`
+- **Ended (non-busy, actionable if eligible)**: `passed`, `failed`, `unvalidated`, `error`
+- **Final** (replay cut-off, append refusal): `merged`, `cancelled`
+
+The meaning of the ended states: `passed` means every check passed the final commit; `unvalidated` means the run finished but no check passed its final commit; `failed` means a check ran and failed with no retry left; `error` means the run stopped on an error and can be resumed. `merging` is the brief moment while a merge is in progress. Check results (`pass`, `fail`, `error`) are not run states.
+
+Logs store only these names. A run whose log holds a retired name (`accepted`, `rejected`, `unchecked`, `errored`) is unreadable, with a note naming the old word; other runs are unaffected.
 
 ### Idempotent Step-1 Entry for ALL Runs
 Every run (`gm run new`, `gm run revise`, and `gm run update`) **always starts at step 1 (`steps[0]`)**. There is no `start_step`, no `--step` flag, and no step-skipping machinery anywhere in Go. Additional context (`revise` comment + findings, or `update` notice) is passed to the first `change` step; a `change` step that needs no edits makes zero changes, keeps `head_sha` unchanged, and advances straight to the checks.
 
 ### Fixed 5-Rule Decision Core (`workflow.DecideCheck`)
 Pure function invoked when all evaluators in a `check` group settle on pinned revision `R` at `(round, step_index)`:
-1. **`any_error`**: Any evaluator outcome is `error` → end run as `errored`.
+1. **`any_error`**: Any evaluator outcome is `error` → end run in state `error`.
 2. **`all_accepted`**: All evaluator outcomes are `pass` → advance to `step_index + 1` (recording `accepted_sha = R`).
-3. **`no_on_reject`**: At least one `fail` and `step.OnReject == ""` → end run as `rejected`.
-4. **`budget_exhausted`**: At least one `fail` and `round >= wf.MaxRounds` → end run as `rejected`.
+3. **`no_on_reject`**: At least one `fail` and `step.OnReject == ""` → end run as `failed`.
+4. **`budget_exhausted`**: At least one `fail` and `round >= wf.MaxRounds` → end run as `failed`.
 5. **`loop_back`**: Otherwise → increment `round`, attach the entire rejecting group's reports (including passing evaluators) as feedback, and jump to `step.OnReject`.
 
 **End-of-steps rule** (single rule whenever advancing reaches `step_index == len(steps)`):
-- If `accepted_sha != "" && accepted_sha == head_sha` → end run as `accepted`.
-- Otherwise → end run as `unchecked`.
+- If `accepted_sha != "" && accepted_sha == head_sha` → end run as `passed`.
+- Otherwise → end run as `unvalidated`.
 
 ### Event Transition & Recovery Table (v2)
-`runstate.Replay` derives the complete execution cursor `{Status, StepIndex, Step, Round, BaseSHA, HeadSHA, AcceptedSHA, PreLandingStatus, PendingFeedback, CompletedVerdicts}` so fresh runs, crash recovery, and `gm run resume` all start from the exact same replayed state.
+`runstate.Replay` derives the complete execution cursor `{Status, StepIndex, Step, Round, BaseSHA, HeadSHA, AcceptedSHA, PreMergingStatus, PendingFeedback, CompletedVerdicts}` so fresh runs, crash recovery, and `gm run resume` all start from the exact same replayed state.
 
 | Event | Required Payload | Resulting State | Cursor / State Update | Worktree |
 |---|---|---|---|---|
-| `run_queued` | `base_sha`, `head_sha`, `detail.workflow`, optional `parent_run_id`/`parent_kind`/`detail.initial_context` | `queued` | `round=1`, `step_index=0` (always step 1), `head=head_sha`, optional `pending_feedback=initial_context` | none |
-| `change_started` | `step`, `round`, `commit_sha` | `changing` | `step`, `round` | active |
-| `change_finished` | `step`, `round`, `head_sha` | `changing` | `head=head_sha`, consume `pending_feedback`, advance to `step_index+1` | active |
-| `evaluator_started` | `step`, `round`, `commit_sha`, `runner`/`cmd`, `detail.evaluator`, `detail.attempt` | `checking` | `step`, `round` | active |
-| `evaluator_finished` | `step`, `round`, `commit_sha`, `detail.evaluator`, `detail.outcome` (`pass`/`fail`/`error`), verdict/summary/findings | `checking` | record reusable verdict if `pass`/`fail` for `(round, step, commit_sha)` | active |
-| `decision` | `step`, `round`, `commit_sha`, `detail.rule`, `detail.next_step`/`detail.next_round` OR `detail.outcome`, optional `detail.feedback` | `checking` (if advancing/looping) or `accepted`/`rejected`/`errored` | atomic transition: sets `accepted_sha` on `all_accepted`, sets `pending_feedback` + `(next_step, next_round)` on `loop_back`, or ends run | remove on `accepted`/`rejected`; keep on `errored` |
-| `run_ended` | `detail.outcome` (`accepted`/`unchecked`/`errored`), optional `reason`, `message` | `accepted`/`unchecked`/`errored` | emitted only when ending outside `decision` (end-of-steps after `change`, `change` error, `workflow_invalid`, `interrupted`) | remove on `accepted`/`unchecked`; keep on `errored` |
-| `run_resumed` | `actor` | `queued` | preserves cursor (`step_index`, `round`, `head_sha`, `pending_feedback`, reusable `pass`/`fail` verdicts) | recreated cleanly at `head_sha` on claim |
-| `land_requested` | `actor`, `commit_sha`, `detail.expected_branch_sha`, `detail.squash_sha` | `landing` | saves `pre_landing_status` (`accepted`/`unchecked`) | none |
-| `land_blocked` | `reason` | restores `pre_landing_status` | — | none |
+| `run_queued` | `base_sha`, `head_sha`, `detail.workflow`, optional `parent_run_id`/`parent_kind`/`detail.initial_context` | `waiting` | `round=1`, `step_index=0` (always step 1), `head=head_sha`, optional `pending_feedback=initial_context` | none |
+| `change_started` | `step`, `round`, `commit_sha` | `working` | `step`, `round` | active |
+| `change_finished` | `step`, `round`, `head_sha` | `working` | `head=head_sha`, consume `pending_feedback`, advance to `step_index+1` | active |
+| `evaluator_started` | `step`, `round`, `commit_sha`, `runner`/`cmd`, `detail.evaluator`, `detail.attempt` | `validating` | `step`, `round` | active |
+| `evaluator_finished` | `step`, `round`, `commit_sha`, `detail.evaluator`, `detail.outcome` (`pass`/`fail`/`error`), verdict/summary/findings | `validating` | record reusable verdict if `pass`/`fail` for `(round, step, commit_sha)` | active |
+| `decision` | `step`, `round`, `commit_sha`, `detail.rule`, `detail.next_step`/`detail.next_round` OR `detail.outcome`, optional `detail.feedback` | `validating` (if advancing/looping) or `passed`/`failed`/`error` | atomic transition: sets `accepted_sha` on `all_accepted`, sets `pending_feedback` + `(next_step, next_round)` on `loop_back`, or ends run | remove on `passed`/`failed`; keep on `error` |
+| `run_ended` | `detail.outcome` (`passed`/`unvalidated`/`error`), optional `reason`, `message` | `passed`/`unvalidated`/`error` | emitted only when ending outside `decision` (end-of-steps after `change`, `change` error, `workflow_invalid`, `interrupted`) | remove on `passed`/`unvalidated`; keep on `error` |
+| `run_resumed` | `actor` | `waiting` | preserves cursor (`step_index`, `round`, `head_sha`, `pending_feedback`, reusable `pass`/`fail` verdicts) | recreated cleanly at `head_sha` on claim |
+| `land_requested` | `actor`, `commit_sha`, `detail.expected_branch_sha`, `detail.squash_sha` | `merging` | saves `pre_merging_status` (`passed`/`unvalidated`) | none |
+| `land_blocked` | `reason` | restores `pre_merging_status` | — | none |
 | `merged` | `commit_sha`, `merged_sha` | `merged` (final) | `merged_sha` | removed |
 | `run_stopped` / `run_superseded` | `actor`, `reason`, optional `superseded_by` | `cancelled` (final) | — | removed |
 
-### Historical `v0.1` Compatibility
-`runstate.Replay` continues to accept all `v0.1` events (`run_started`, `step_started`, `step_finished`, `step_failed`, `review_verdict`, `check_passed`, `check_failed`, `loop_back`, `gate_waiting`, `run_failed`, `run_interrupted`, `run_stopped`, `run_superseded`, `land_requested`, `land_blocked`, `merged`). Historical `v0.1` runs are **view-only** in `gm status` and the web UI; workflow parse failures on legacy v1 snapshots never break `gm status`.
+### No `v0.1` Compatibility
+`runstate.Replay` accepts only the events in the table above. The `v0.1`-only events (`run_started`, `step_started`, `step_finished`, `step_failed`, `review_verdict`, `check_passed`, `check_failed`, `loop_back`, `gate_waiting`, `run_failed`, `run_interrupted`) are unknown events, so a `v0.1` log is unreadable like any damaged log and never breaks `gm status` for other runs.
 
 ## 3. Execution, Isolation & Candidate Publication
 - **Dirty target repo**: allowed on run start (worktree starts from committed branch tip, same as `v0.1.0`); refused on merge (same as `v0.1.0`).
 - **`change` step publication sequence** (strict order):
   1. Verify detached HEAD and ancestry (`base_sha` is ancestor of `HEAD`).
   2. If working tree has changes, commit them (`gitx.CommitStep`) → `new_head`. If clean and `HEAD` advanced, verify ancestry and use `HEAD`. If clean and `HEAD == head_sha`, keep `new_head = head_sha`.
-  3. Check protected paths against `base_sha..new_head`. If violated, do NOT update archived ref or `head_sha` → emit `run_ended(errored, protected_path)`.
+  3. Check protected paths against `base_sha..new_head`. If violated, do NOT update archived ref or `head_sha` → emit `run_ended(error, protected_path)`.
   4. Update archived ref `refs/gitomat/runs/<run-id>` to `new_head`, then append `change_finished(head_sha: new_head)`.
 - **`check` group evaluator isolation**:
   - Evaluators run sequentially (`limits.max_concurrent_steps: 1`) at pinned `head_sha`.
@@ -147,11 +151,11 @@ All eligibility lives in pure Go (`internal/gate`), shared by CLI and web UI:
 
 | Action | CLI | Eligible States | Preconditions | Effect |
 |---|---|---|---|---|
-| **Merge** | `gm run merge <ref> --sha <sha>` (alias: `gm run approve`) | `accepted`, `unchecked` | `head_sha != base_sha`, `sha` matches `head_sha`, `branch_sha == base_sha`, archived ref matches, no dirty repo | Lands one squash commit onto target branch (preserving `v0.1` landing & crash reconciliation) → `merged` |
-| **Revise** | `gm run revise <ref> --sha <sha> --comment <text>` | `accepted`, `rejected`, `unchecked`, `errored` | No busy sibling run for ticket; workflow has ≥1 `change` step; non-empty comment | Creates linked child run starting at step 1 from `head_sha` with original `base_sha`, fresh budget, appends comment to frozen brief, passes comment + latest rejecting findings as initial context to the first `change` step; marks parent `cancelled` (`superseded`) |
-| **Update** | `gm run update <ref> --sha <sha>` | `accepted`, `unchecked` | No busy sibling run; `head_sha != base_sha`; `branch_sha != base_sha` (stale); workflow unchanged | Merges/rebases candidate onto latest branch tip (recording `update_conflict` if conflicted); creates linked child run starting at step 1 on the updated commit with explicit update context telling the first `change` step the prior candidate is already updated onto the new base and to make no edits unless needed to adapt; marks parent `cancelled` (`superseded`) |
-| **Resume** | `gm run resume <ref>` | `errored` (except `workflow_invalid`) | No busy sibling run for ticket | Appends `run_resumed`, re-queues the SAME run preserving cursor & reusable verdicts |
-| **Stop** | `gm run stop <ref>` | Any non-final state except `landing` (idempotent on `cancelled`) | — | Stops worker if running, removes worktree, appends `run_stopped` → `cancelled` |
+| **Merge** | `gm run merge <ref> --sha <sha>` (alias: `gm run approve`) | `passed`, `unvalidated` | `head_sha != base_sha`, `sha` matches `head_sha`, `branch_sha == base_sha`, archived ref matches, no dirty repo | Lands one squash commit onto target branch (preserving `v0.1` landing & crash reconciliation) → `merged` |
+| **Revise** | `gm run revise <ref> --sha <sha> --comment <text>` | `passed`, `failed`, `unvalidated`, `error` | No busy sibling run for ticket; workflow has ≥1 `change` step; non-empty comment | Creates linked child run starting at step 1 from `head_sha` with original `base_sha`, fresh budget, appends comment to frozen brief, passes comment + latest rejecting findings as initial context to the first `change` step; marks parent `cancelled` (`superseded`) |
+| **Update** | `gm run update <ref> --sha <sha>` | `passed`, `unvalidated` | No busy sibling run; `head_sha != base_sha`; `branch_sha != base_sha` (stale); workflow unchanged | Merges/rebases candidate onto latest branch tip (recording `update_conflict` if conflicted); creates linked child run starting at step 1 on the updated commit with explicit update context telling the first `change` step the prior candidate is already updated onto the new base and to make no edits unless needed to adapt; marks parent `cancelled` (`superseded`) |
+| **Resume** | `gm run resume <ref>` | `error` (except `workflow_invalid`) | No busy sibling run for ticket | Appends `run_resumed`, re-queues the SAME run preserving cursor & reusable verdicts |
+| **Stop** | `gm run stop <ref>` | Any non-final state except `merging` (idempotent on `cancelled`) | — | Stops worker if running, removes worktree, appends `run_stopped` → `cancelled` |
 
 ## 5. CLI & Web UI
 
@@ -164,12 +168,13 @@ All eligibility lives in pure Go (`internal/gate`), shared by CLI and web UI:
 
 ### Web UI (Zero-JS, Shared Data Path)
 - Dashboard groups:
-  - **Ready to merge**: `accepted` or `unchecked` runs with `head_sha != base_sha` (badge distinguishes `accepted` vs `unchecked`).
-  - **Landing**: `landing`.
-  - **Running**: `changing`, `checking` (legacy `running`).
-  - **Queued**: `queued`.
-  - **Recently finished**: review-only `accepted`/`rejected`, `rejected`, `errored`, `merged`, `cancelled`, legacy `failed`.
+  - **Ready to merge**: `passed` or `unvalidated` runs with `head_sha != base_sha` (badge distinguishes `passed` vs `unvalidated`).
+  - **Merging**: `merging`.
+  - **Running**: `working`, `validating`.
+  - **Waiting**: `waiting`.
+  - **Recently finished**: review-only `passed`/`failed`, `failed`, `error`, `merged`, `cancelled`.
+  - Badges show the same state name as the CLI and `--json`.
 - Run detail page:
-  - For `rejected` runs, lead calmly with evaluator/finding counts (e.g. `2 evaluators · 5 findings`), not an error banner.
+  - For `failed` runs, lead calmly with evaluator/finding counts (e.g. `2 evaluators · 5 findings`), not an error banner.
   - Show evaluator verdicts with `stale` indicator when `commit_sha != head_sha`, plus decision trace.
-  - Render ONLY eligible/relevant actions from `internal/gate`: `Merge` (POST `/merge`) only when `head_sha != base_sha`; `Revise` when workflow has ≥1 `change` step; `Resume` (POST `/resume`) when `errored`; `Update` when stale and `head_sha != base_sha`; `Stop` when stoppable. Pure review runs (`head_sha == base_sha`) show zero merge buttons and zero fake gates.
+  - Render ONLY eligible/relevant actions from `internal/gate`: `Merge` (POST `/merge`) only when `head_sha != base_sha`; `Revise` when workflow has ≥1 `change` step; `Resume` (POST `/resume`) when `error`; `Update` when stale and `head_sha != base_sha`; `Stop` when stoppable. Pure review runs (`head_sha == base_sha`) show zero merge buttons and zero fake gates.

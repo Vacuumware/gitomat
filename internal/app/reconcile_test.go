@@ -86,7 +86,7 @@ func TestReconcileLanding(t *testing.T) {
 		}, runstate.Merged},
 		"diverged": {func(f *runFixture, squash string) {
 			gittest.Git(f.t, f.repo, "commit", "--quiet", "--allow-empty", "-m", "other")
-		}, runstate.Accepted},
+		}, runstate.Passed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -203,7 +203,7 @@ func TestUnverifiedLandingStaysPending(t *testing.T) {
 				restore()
 				wantCode(t, err, CodeLandPending)
 				r := f.load(testRun)
-				if r.state.Status != runstate.Landing || lastOf(r).Event != runstate.LandRequested {
+				if r.state.Status != runstate.Merging || lastOf(r).Event != runstate.LandRequested {
 					t.Fatalf("state = %+v, events = %v", r.state, eventNames(r))
 				}
 

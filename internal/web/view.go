@@ -65,36 +65,30 @@ func workflowPath(project, name string) string {
 	return workflowsPath(project) + "/" + name
 }
 
-// badge is how the pages show a run state. Class is a badge modifier of the
-// stylesheet, or "" for the plain grey badge.
+// badge is how the pages show a run state. Label is the state label as the CLI
+// and --json show it. Class is a badge modifier of the stylesheet, or "" for
+// the plain grey badge.
 type badge struct {
 	Label, Class string
 }
 
-// stateBadges maps the run state labels, whose words the CLI prints, to the
-// plain-English badges of the pages.
-var stateBadges = map[string]badge{
-	runstate.Queued:      {"queued", "gm-badge--queued"},
-	runstate.Changing:    {"working", "sb-badge--info"},
-	runstate.Checking:    {"reviewing", "sb-badge--info"},
-	runstate.Accepted:    {"ready to merge", "sb-badge--ok"},
-	runstate.Rejected:    {"review failed", "sb-badge--attention"},
-	runstate.Unchecked:   {"review needed", "sb-badge--attention"},
-	runstate.Errored:     {"error", "sb-badge--error"},
-	runstate.Landing:     {"landing", "sb-badge--info"},
-	runstate.Running:     {"running", "sb-badge--info"},
-	runstate.WaitingGate: {"waiting_gate", "sb-badge--attention"},
-	runstate.Failed:      {"failed", "sb-badge--error"},
-	unreadable:           {unreadable, "sb-badge--error"},
+// stateBadgeClasses maps run state labels to badge modifiers.
+var stateBadgeClasses = map[string]string{
+	runstate.Waiting:     "gm-badge--waiting",
+	runstate.Working:     "sb-badge--info",
+	runstate.Validating:  "sb-badge--info",
+	runstate.Merging:     "sb-badge--info",
+	runstate.Passed:      "sb-badge--ok",
+	runstate.Failed:      "sb-badge--attention",
+	runstate.Unvalidated: "sb-badge--attention",
+	runstate.Error:       "sb-badge--error",
+	unreadable:           "sb-badge--error",
 }
 
-// stateBadge returns the badge of a run state label. Labels without an entry,
-// such as merged, keep their text on the plain badge.
+// stateBadge returns the badge of a run state label. Labels without a class,
+// such as merged, are on the plain badge.
 func stateBadge(label string) badge {
-	if b, ok := stateBadges[label]; ok {
-		return b
-	}
-	return badge{Label: label}
+	return badge{Label: label, Class: stateBadgeClasses[label]}
 }
 
 // outcomeClasses maps evaluator outcomes to badge modifiers. Any other outcome
@@ -281,7 +275,7 @@ func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.
 
 // executingRank is 0 for a ticket with an open run that is working through its
 // steps and 1 otherwise, so that what runs right now tops the In progress group
-// above queued work. Only an In progress ticket can have such a run.
+// above waiting work. Only an In progress ticket can have such a run.
 func executingRank(t app.TicketDetail) int {
 	for _, r := range t.Runs {
 		if slices.Contains(t.OpenRuns, r.RunID) && (runstate.State{Status: r.State}).Executing() {

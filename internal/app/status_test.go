@@ -82,11 +82,11 @@ func TestStatusWithoutProjects(t *testing.T) {
 func TestStatusListsRuns(t *testing.T) {
 	t.Parallel()
 	f, head := waitingFixture(t)
-	failed := f.runNew(f.newTicket("Failed"))
-	f.appendEvents(failed, runstate.Event{Event: runstate.RunStarted},
-		runstate.Event{Event: runstate.RunFailed, Reason: runstate.RunnerError, Detail: map[string]any{"message": "usage limit"}})
-	f.addWorktree(failed)
-	queued := f.runNew(f.newTicket("Queued"))
+	stuck := f.runNew(f.newTicket("Stuck"))
+	f.appendEvents(stuck, runstate.Event{Event: runstate.ChangeStarted, Step: "implement", Round: 1, CommitSHA: f.load(stuck).state.HeadSHA},
+		runstate.Event{Event: runstate.RunEnded, Reason: runstate.RunnerError, Detail: map[string]any{"outcome": runstate.Error, "message": "usage limit"}})
+	f.addWorktree(stuck)
+	waiting := f.runNew(f.newTicket("Waiting"))
 	other := gittest.NewRepo(t, "aaa", "trunk")
 	if _, err := Init(context.Background(), f.st, f.getenv, InitRequest{Path: other}); err != nil {
 		t.Fatal(err)
@@ -103,23 +103,29 @@ func TestStatusListsRuns(t *testing.T) {
 		!slices.Equal(p.Workflows, []WorkflowRef{{Name: "default", Path: ".gitomat/workflows/default.md"}}) {
 		t.Fatalf("project = %+v", p)
 	}
-	if ids := runIDsOf(p.Runs); !slices.Equal(ids, []string{queued, testRun}) {
+	if ids := runIDsOf(p.Runs); !slices.Equal(ids, []string{waiting, stuck, testRun}) {
 		t.Fatalf("active runs = %v", ids)
 	}
-	if r := p.Runs[1]; r.State != "accepted" || r.HeadSHA != head || r.BaseSHA != base || r.Stale ||
+	if r := p.Runs[2]; r.State != "passed" || r.HeadSHA != head || r.BaseSHA != base || r.Stale ||
 		r.WorktreePresent || r.WorktreePath != "" || r.Workflow != "default" {
 		t.Fatalf("run = %+v", r)
 	}
-	if r := p.Runs[0]; r.WorktreePresent || r.WorktreePath != "" {
-		t.Fatalf("queued run = %+v", r)
+	if r := p.Runs[1]; r.State != "error" || r.Reason != "runner_error" || r.Message != "usage limit" || !r.WorktreePresent {
+		t.Fatalf("run in state error = %+v", r)
+	}
+	if r := p.Runs[0]; r.State != "waiting" || r.WorktreePresent || r.WorktreePath != "" {
+		t.Fatalf("waiting run = %+v", r)
 	}
 
+	if _, err := f.stop(waiting); err != nil {
+		t.Fatal(err)
+	}
 	all := f.status("demo", true).Projects[0]
-	if ids := runIDsOf(all.Runs); !slices.Equal(ids, []string{queued, failed, testRun}) {
+	if ids := runIDsOf(all.Runs); !slices.Equal(ids, []string{waiting, stuck, testRun}) {
 		t.Fatalf("all runs = %v", ids)
 	}
-	if r := all.Runs[1]; r.Reason != "runner_error" || r.Message != "usage limit" || !r.WorktreePresent {
-		t.Fatalf("failed run = %+v", r)
+	if ids := runIDsOf(f.status("demo", false).Projects[0].Runs); !slices.Equal(ids, []string{stuck, testRun}) {
+		t.Fatalf("active runs = %v", ids)
 	}
 
 	f.commitOnMain("x.txt", "x\n")
@@ -136,23 +142,21 @@ func TestOverallLampRules(t *testing.T) {
 		stale, unread     bool
 		want              Overall
 	}{
-		{state: runstate.Queued, want: Overall{Running: true}},
-		{state: runstate.Changing, want: Overall{Running: true}},
-		{state: runstate.Checking, want: Overall{Running: true}},
-		{state: runstate.Landing, want: Overall{Running: true}},
-		{state: runstate.Running, want: Overall{Running: true}},
-		{state: runstate.WaitingGate, want: Overall{Running: true, NeedsAttention: true}},
+		{state: runstate.Waiting, want: Overall{Running: true}},
+		{state: runstate.Working, want: Overall{Running: true}},
+		{state: runstate.Validating, want: Overall{Running: true}},
+		{state: runstate.Merging, want: Overall{Running: true}},
 		{state: runstate.Merged},
 		{state: runstate.Cancelled},
 		{state: runstate.Superseded},
-		{state: runstate.Accepted, base: a, head: a},
-		{state: runstate.Unchecked, base: a, head: a},
-		{state: runstate.Accepted, base: a, head: b, want: Overall{NeedsAttention: true}},
-		{state: runstate.Unchecked, base: a, head: b, want: Overall{NeedsAttention: true}},
-		{state: runstate.Accepted, base: a, head: a, stale: true, want: Overall{NeedsAttention: true}},
-		{state: runstate.Rejected, want: Overall{NeedsAttention: true}},
-		{state: runstate.Errored, want: Overall{NeedsAttention: true}},
-		{state: runstate.Failed},
+		{state: runstate.Passed, base: a, head: a},
+		{state: runstate.Unvalidated, base: a, head: a},
+		{state: runstate.Passed, base: a, head: b, want: Overall{NeedsAttention: true}},
+		{state: runstate.Unvalidated, base: a, head: b, want: Overall{NeedsAttention: true}},
+		{state: runstate.Passed, base: a, head: a, stale: true, want: Overall{NeedsAttention: true}},
+		{state: runstate.Failed, base: a, head: b},
+		{state: runstate.Error, want: Overall{NeedsAttention: true}},
+		{state: "accepted", base: a, head: a, want: Overall{NeedsAttention: true}},
 		{state: "mystery", want: Overall{NeedsAttention: true}},
 		{unread: true, want: Overall{NeedsAttention: true}},
 	} {
@@ -182,9 +186,9 @@ func TestStatusOverall(t *testing.T) {
 	}
 	check(false, false)
 
-	queued := f.runNew("ticket-001")
+	waiting := f.runNew("ticket-001")
 	check(true, false)
-	if _, err := f.stop(queued); err != nil {
+	if _, err := f.stop(waiting); err != nil {
 		t.Fatal(err)
 	}
 	check(false, false)
@@ -194,13 +198,20 @@ func TestStatusOverall(t *testing.T) {
 	check(false, false)
 
 	failed := f.runNew(f.newTicket("Failed"))
-	f.appendEvents(failed, runstate.Event{Event: runstate.RunStarted},
-		runstate.Event{Event: runstate.RunFailed, Reason: runstate.RunnerError})
+	f.fail(failed)
 	if s := f.load(failed).state.Status; s != runstate.Failed {
 		t.Fatalf("state = %q, want %q", s, runstate.Failed)
 	}
-	if ids := runIDsOf(f.status("demo", false).Projects[0].Runs); slices.Contains(ids, failed) {
-		t.Fatalf("default listing includes the failed run: %v", ids)
+	if ids := runIDsOf(f.status("demo", false).Projects[0].Runs); !slices.Contains(ids, failed) {
+		t.Fatalf("default listing leaves out the failed run: %v", ids)
+	}
+	check(false, false)
+
+	stuck := f.runNew(f.newTicket("Stuck"))
+	f.appendEvents(stuck, runstate.Event{Event: runstate.RunEnded, Reason: runstate.Interrupted, Detail: map[string]any{"outcome": runstate.Error}})
+	check(false, true)
+	if _, err := f.stop(stuck); err != nil {
+		t.Fatal(err)
 	}
 	check(false, false)
 
@@ -261,7 +272,7 @@ func TestRunStatusDiffAndLog(t *testing.T) {
 		}
 		return runner.Result{FinalMessage: `{"verdict":"pass","summary":"Good.","findings":[{"severity":"nit","file":"b.txt","line":1,"message":"typo"}]}`}, nil
 	}))
-	if r.state.Status != runstate.Accepted {
+	if r.state.Status != runstate.Passed {
 		t.Fatalf("state = %+v", r.state)
 	}
 	d := f.runStatus(testRun)
@@ -278,7 +289,7 @@ func TestRunStatusDiffAndLog(t *testing.T) {
 	if d.Verdicts[0].Runner != "" || d.Verdicts[1].Runner != "claude" {
 		t.Fatalf("runners = %q, %q", d.Verdicts[0].Runner, d.Verdicts[1].Runner)
 	}
-	checkTrace(t, d, f.load(testRun).events, "waiting (accepted)")
+	checkTrace(t, d, f.load(testRun).events, "passed")
 	diff, err := RunDiff(context.Background(), f.st, f.getenv, "demo/"+testRun)
 	if err != nil || len(diff.Files) != 2 || diff.Files[0].Path != "a.txt" || !strings.Contains(diff.Files[1].Patch, "+++ b/b.txt") {
 		t.Fatalf("diff = %+v, %v", diff, err)
@@ -313,7 +324,7 @@ func TestRunPreview(t *testing.T) {
 		}
 		return runner.Result{}, nil
 	}, say(passVerdict)))
-	if r.state.Status != runstate.Accepted {
+	if r.state.Status != runstate.Passed {
 		t.Fatalf("state = %+v", r.state)
 	}
 	// Neither the checkout nor a later commit may show through.
@@ -354,10 +365,10 @@ func TestRunLabelAndLineage(t *testing.T) {
 		run                         RunSummary
 		label, lineage, replacement string
 	}{
-		{RunSummary{State: runstate.Accepted}, "accepted", "", ""},
+		{RunSummary{State: runstate.Passed}, "passed", "", ""},
 		{RunSummary{State: runstate.Cancelled, Reason: runstate.Stopped}, "cancelled", "", ""},
 		{RunSummary{State: runstate.Cancelled, Reason: runstate.Superseded, SupersededBy: "ticket-001-run-003"}, "superseded", "", "→ 003"},
-		{RunSummary{State: runstate.Queued, ParentRunID: "ticket-001-run-002", ParentKind: "revise"}, "queued", "← 002 (revise)", ""},
+		{RunSummary{State: runstate.Waiting, ParentRunID: "ticket-001-run-002", ParentKind: "revise"}, "waiting", "← 002 (revise)", ""},
 		{RunSummary{State: runstate.Merged, ParentRunID: "ticket-001-run-1000", ParentKind: "update"}, "merged", "← 1000 (update)", ""},
 		{RunSummary{State: runstate.Failed, ParentRunID: "ticket-001-run-002"}, "failed", "← 002", ""},
 	} {
@@ -369,8 +380,8 @@ func TestRunLabelAndLineage(t *testing.T) {
 
 func TestCurrentStep(t *testing.T) {
 	for state, want := range map[string]string{
-		runstate.Queued: "", runstate.Changing: "test", runstate.Checking: "test", runstate.Running: "test",
-		runstate.Landing: "", runstate.Accepted: "", runstate.Errored: "",
+		runstate.Waiting: "", runstate.Working: "test", runstate.Validating: "test",
+		runstate.Merging: "", runstate.Passed: "", runstate.Error: "",
 	} {
 		if got := (RunSummary{State: state, Step: "test"}).CurrentStep(); got != want {
 			t.Errorf("%s: current step %q, want %q", state, got, want)
@@ -383,7 +394,7 @@ func TestRunStatusOfFailedChecks(t *testing.T) {
 	f := newRunFixture(t, workflowWithCmd(`["false"]`))
 	r := f.execute(fakes(writes(t, "a.txt", "content\n"), say(passVerdict)))
 	d := f.runStatus(testRun)
-	if r.state.Status != runstate.Rejected || len(d.Verdicts) != 2 || d.Verdicts[1].Outcome != "fail" || d.WorktreePresent {
+	if r.state.Status != runstate.Failed || len(d.Verdicts) != 2 || d.Verdicts[1].Outcome != "fail" || d.WorktreePresent {
 		t.Fatal(d)
 	}
 }
@@ -420,12 +431,16 @@ func TestRunStatusActions(t *testing.T) {
 	want(testRun, ActionOption{Action: "revise"},
 		ActionOption{Action: "stop"})
 
-	queued := f.runNew(f.newTicket("Queued"))
-	want(queued, ActionOption{Action: "stop"})
-	if _, err := f.stop(queued); err != nil {
+	waiting := f.runNew(f.newTicket("Waiting"))
+	want(waiting, ActionOption{Action: "stop"})
+	if _, err := f.stop(waiting); err != nil {
 		t.Fatal(err)
 	}
-	want(queued)
+	want(waiting)
+
+	failed := f.runNew(f.newTicket("Failed"))
+	f.fail(failed)
+	want(failed, ActionOption{Action: "revise"}, ActionOption{Action: "stop"})
 }
 
 func TestShellQuote(t *testing.T) {
@@ -441,53 +456,38 @@ func TestShellQuote(t *testing.T) {
 	}
 }
 
-func TestLegacyRunDoesNotOccupyTicket(t *testing.T) {
+func TestRunWithOldStateNameIsUnreadable(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{runstate.Running, runstate.WaitingGate} {
-		t.Run(status, func(t *testing.T) {
-			t.Parallel()
-			f := newRunFixture(t, workflowWithCmd(`["true"]`))
-			legacy := f.runNew("ticket-001")
-			f.appendEvents(legacy, runstate.Event{Event: runstate.RunStarted})
-			if status == runstate.WaitingGate {
-				f.appendEvents(legacy, runstate.Event{Event: runstate.GateWaiting, CommitSHA: f.load(legacy).state.HeadSHA})
-			}
-			if s := f.load(legacy).state; s.Status != status || s.Busy() {
-				t.Fatalf("state = %+v, busy = %t", s, s.Busy())
-			}
-			fresh := f.runNew("ticket-001")
-			if _, err := f.stop(fresh); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := TicketDelete(context.Background(), f.st, f.getenv, "demo/ticket-001"); err != nil {
-				t.Fatal(err)
-			}
-			if s := f.load(legacy).state.Status; s != status {
-				t.Fatalf("legacy run changed to %s", s)
-			}
-		})
-	}
-}
-
-func TestLegacyRunViewOnly(t *testing.T) {
-	f := newRunFixture(t, workflowWithCmd(`["true"]`))
-	id := f.runNew("ticket-001")
-	if err := os.WriteFile(f.st.WorkflowSnapshotPath("demo", id), []byte("---\nschema_version: 1\n---\n"), 0644); err != nil {
+	f, _ := waitingFixture(t)
+	ticket := f.newTicket("Old")
+	old := f.runNew(ticket)
+	line, err := json.Marshal(runstate.Event{Seq: 2, TS: time.Now().UTC(), Event: runstate.RunEnded, Project: "demo",
+		TicketID: ticket, RunID: old, Reason: runstate.Interrupted, Detail: map[string]any{"outcome": "errored"}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	head := f.load(id).state.HeadSHA
-	f.appendEvents(id, runstate.Event{Event: runstate.RunStarted}, runstate.Event{Event: runstate.GateWaiting, CommitSHA: head, HeadSHA: head})
-	d := f.runStatus(id)
-	if d.State != runstate.WaitingGate || len(d.Actions) != 0 {
-		t.Fatal(d)
+	events, err := os.OpenFile(f.st.EventsPath("demo", old), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	checkTrace(t, d, f.load(id).events, "waiting (waiting_gate)")
-	if len(d.Trace) != 2 || d.Trace[0].Label() != "queued" {
-		t.Errorf("trace = %+v", d.Trace)
+	if _, err := events.Write(append(line, '\n')); err != nil {
+		t.Fatal(err)
 	}
-	_, err := f.stop(id)
-	wantCode(t, err, CodeInvalidState)
-	if len(f.load(id).events) != 3 {
-		t.Fatal("legacy log modified")
+	if err := events.Close(); err != nil {
+		t.Fatal(err)
 	}
+
+	res := f.status("", false)
+	p := res.Projects[0]
+	if len(p.Problems) != 1 || !strings.Contains(p.Problems[0], old) || !strings.Contains(p.Problems[0], `old run state name "errored"`) {
+		t.Fatalf("problems = %q", p.Problems)
+	}
+	if ids := runIDsOf(p.Runs); !slices.Equal(ids, []string{testRun}) {
+		t.Fatalf("runs = %v", ids)
+	}
+	if !res.Overall.NeedsAttention {
+		t.Fatal("an unreadable run must need attention")
+	}
+	_, err = RunStatus(context.Background(), f.st, f.getenv, "demo/"+old)
+	wantCode(t, err, CodeCorruptLog)
 }

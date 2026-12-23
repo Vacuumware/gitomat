@@ -32,12 +32,12 @@ const (
 
 // NotifyStates lists the run states notify.on accepts.
 var NotifyStates = []string{
-	runstate.Accepted, runstate.Unchecked, runstate.Rejected, runstate.Errored,
+	runstate.Passed, runstate.Unvalidated, runstate.Failed, runstate.Error,
 	runstate.Merged, runstate.Cancelled,
 }
 
 // defaultNotifyOn is used when notify.on is omitted.
-var defaultNotifyOn = []string{runstate.Accepted, runstate.Unchecked, runstate.Rejected, runstate.Errored}
+var defaultNotifyOn = []string{runstate.Passed, runstate.Unvalidated, runstate.Failed, runstate.Error}
 
 // ErrNoConfig is returned by LoadConfig when config.yaml does not exist yet.
 var ErrNoConfig = errors.New("config.yaml does not exist")

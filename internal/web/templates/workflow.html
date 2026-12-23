@@ -17,7 +17,7 @@
 {{with .AllowProtectedPaths}}<p class="gm-note">May change protected paths: {{range $i, $p := .}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}</p>{{end}}
 {{range $step := .Steps}}<div class="gm-result">
 <h3 class="gm-verdict__title">{{.Name}} <span class="sb-badge">{{.Kind}}</span></h3>
-{{with .OnReject}}<p class="gm-note">If rejected, back to {{.}}</p>{{end}}
+{{with .OnReject}}<p class="gm-note">If a check fails, back to {{.}}</p>{{end}}
 {{range .Invocations}}<div class="gm-invocation">
 <dl class="gm-facts">
 {{if ne .ID $step.Name}}<dt>Evaluator</dt><dd>{{.ID}}</dd>

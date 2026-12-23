@@ -29,14 +29,14 @@ type StepProgress struct {
 
 // Progress derives the status of each step of a run from its events alone.
 // steps names the steps of the run's frozen workflow in order; it is nil when
-// that workflow is unavailable, as for v0.1 runs. Steps that only the events
-// name are appended in the order they first appear.
+// that workflow is unavailable. Steps that only the events name are appended in
+// the order they first appear.
 //
 // A step that starts or finishes again, as after a loop back, sends the steps
 // after it back to waiting, because they have not seen its new result. Steps
-// that a rejected or ended run did not finish are skipped; those of an errored
-// run keep waiting, because it can be resumed. Events after the first one that
-// does not replay are ignored, so a damaged log shows what is known.
+// that a failed or ended run did not finish are skipped; those of a run in
+// state error keep waiting, because it can be resumed. Events after the first
+// one that does not replay are ignored, so a damaged log shows what is known.
 func Progress(events []Event, steps []string) []StepProgress {
 	res := make([]StepProgress, 0, len(steps))
 	index := func(step string) int {
@@ -71,26 +71,23 @@ func Progress(events []Event, steps []string) []StepProgress {
 		}
 	}
 	var s State
-	// skippedAt is when the run first became rejected or ended, which is when
+	// skippedAt is when the run first became failed or ended, which is when
 	// its unfinished steps were skipped; a later cancellation does not move it.
 	var skippedAt time.Time
 	for _, e := range events {
 		if s.Final() || s.Apply(e) != nil {
 			break
 		}
-		if skippedAt.IsZero() && (s.Final() || s.Status == Rejected) {
+		if skippedAt.IsZero() && (s.Final() || s.Status == Failed) {
 			skippedAt = e.TS
 		}
 		switch e.Event {
-		case ChangeStarted, EvaluatorStarted, StepStarted:
+		case ChangeStarted, EvaluatorStarted:
 			current = index(e.Step)
 			set(StepRunning, e.Round, e.TS, true)
-		case ChangeFinished, StepFinished:
+		case ChangeFinished:
 			current = index(e.Step)
 			set(StepPassed, e.Round, e.TS, true)
-		case StepFailed:
-			current = index(e.Step)
-			set(StepFail, e.Round, e.TS, false)
 		case Decision:
 			current = index(e.Step)
 			if d, _ := decodeDetail(e); d.Rule == workflow.RuleAllAccepted {
@@ -98,7 +95,7 @@ func Progress(events []Event, steps []string) []StepProgress {
 			} else {
 				set(StepFail, 0, e.TS, false)
 			}
-		case RunEnded, RunFailed, RunInterrupted:
+		case RunEnded:
 			if current >= 0 && res[current].Status == StepRunning {
 				set(StepFail, 0, e.TS, false)
 			}
@@ -109,7 +106,7 @@ func Progress(events []Event, steps []string) []StepProgress {
 		}
 	}
 
-	if s.Final() || s.Status == Rejected {
+	if s.Final() || s.Status == Failed {
 		for i, p := range res {
 			if p.Status == StepWaiting || p.Status == StepRunning {
 				res[i].Status, res[i].ChangedAt = StepSkipped, skippedAt

@@ -90,7 +90,7 @@ func (f *runFixture) waitSettled(runID string) *run {
 	var r *run
 	eventually(f.t, runID+" to settle", func() bool {
 		r = f.load(runID)
-		return !r.state.Busy() && (r.state.Status == runstate.Errored || !f.worktreePresent(runID))
+		return !r.state.Busy() && (r.state.Status == runstate.Error || !f.worktreePresent(runID))
 	})
 	return r
 }
@@ -125,8 +125,8 @@ func (f *runFixture) stepFile(runID, name string) string {
 
 func wantFailed(t *testing.T, r *run, reason string) {
 	t.Helper()
-	if r.state.Status != runstate.Errored || r.state.Reason != reason {
-		t.Fatalf("state = %s (%s), want failed (%s)\nevents = %v", r.state.Status, r.state.Reason, reason, eventNames(r))
+	if r.state.Status != runstate.Error || r.state.Reason != reason {
+		t.Fatalf("state = %s (%s), want error (%s)\nevents = %v", r.state.Status, r.state.Reason, reason, eventNames(r))
 	}
 }
 
@@ -154,7 +154,7 @@ func TestCrossModelWorkflowReachesGate(t *testing.T) {
 			return runner.Result{FinalMessage: "```json\n" + passVerdict + "\n```"}, nil
 		}))
 
-	if r.state.Status != runstate.Accepted || r.state.Round != 2 {
+	if r.state.Status != runstate.Passed || r.state.Round != 2 {
 		t.Fatal(eventNames(r))
 	}
 	started := r.events[1]
@@ -223,7 +223,7 @@ func TestExecFailureLoopsBackWithOutput(t *testing.T) {
 		}
 		return runner.Result{}, nil
 	}, say(passVerdict)))
-	if r.state.Status != runstate.Accepted {
+	if r.state.Status != runstate.Passed {
 		t.Fatalf("state = %+v", r.state)
 	}
 	prompt := f.stepFile(testRun, "implement-r2-a1.prompt.md")
@@ -293,14 +293,13 @@ func anyStrings(v any) []string {
 func TestReviewsFailClosed(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		res    runner.Result
-		err    error
-		reason string
+		res runner.Result
+		err error
 	}{
-		"prose":          {runner.Result{FinalMessage: "Looks good to me"}, nil, runstate.InvalidVerdict},
-		"duplicate keys": {runner.Result{FinalMessage: `{"verdict":"fail","verdict":"pass","summary":"s","findings":[]}`}, nil, runstate.InvalidVerdict},
-		"non-zero exit":  {runner.Result{ExitCode: 1, FinalMessage: passVerdict}, nil, runstate.RunnerError},
-		"harness error":  {runner.Result{FinalMessage: passVerdict}, &runner.HarnessError{Msg: "usage limit hit"}, runstate.RunnerError},
+		"prose":          {runner.Result{FinalMessage: "Looks good to me"}, nil},
+		"duplicate keys": {runner.Result{FinalMessage: `{"verdict":"fail","verdict":"pass","summary":"s","findings":[]}`}, nil},
+		"non-zero exit":  {runner.Result{ExitCode: 1, FinalMessage: passVerdict}, nil},
+		"harness error":  {runner.Result{FinalMessage: passVerdict}, &runner.HarnessError{Msg: "usage limit hit"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -318,7 +317,7 @@ func TestBlockerExhaustsRounds(t *testing.T) {
 	t.Parallel()
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
 	r := f.execute(fakes(writes(t, "a", "x"), say(`{"verdict":"pass","summary":"s","findings":[{"severity":"blocker","message":"no"}]}`)))
-	if r.state.Status != runstate.Rejected || lastOf(r).Detail["rule"] != "budget_exhausted" {
+	if r.state.Status != runstate.Failed || lastOf(r).Detail["rule"] != "budget_exhausted" {
 		t.Fatal(eventNames(r))
 	}
 	loops := 0
@@ -347,7 +346,7 @@ func TestMaxRoundsCountsAttempts(t *testing.T) {
 				attempts++
 				return runner.Result{FinalMessage: `{"verdict":"fail","summary":"s","findings":[]}`}, nil
 			}))
-			if r.state.Status != runstate.Rejected || lastOf(r).Detail["rule"] != "budget_exhausted" {
+			if r.state.Status != runstate.Failed || lastOf(r).Detail["rule"] != "budget_exhausted" {
 				t.Fatal(eventNames(r))
 			}
 			loops := 0
@@ -379,7 +378,7 @@ func TestStepTimeouts(t *testing.T) {
 		t.Parallel()
 		wf := strings.Replace(workflowWithCmd(`["sleep", "300"]`), "    on_reject: implement", "        timeout: 50ms", 1)
 		f := newRunFixture(t, wf)
-		if r := f.execute(fakes(say(""), say(passVerdict))); r.state.Status != runstate.Rejected {
+		if r := f.execute(fakes(say(""), say(passVerdict))); r.state.Status != runstate.Failed {
 			t.Fatal(eventNames(r))
 		}
 	})
@@ -387,7 +386,7 @@ func TestStepTimeouts(t *testing.T) {
 		t.Parallel()
 		wf := strings.Replace(workflowWithCmd(`["sleep", "300"]`), "    on_reject: implement", "        timeout: 50ms\n    on_reject: implement", 1)
 		f := newRunFixture(t, wf)
-		if r := f.execute(fakes(say(""), say(passVerdict))); r.state.Status != runstate.Rejected {
+		if r := f.execute(fakes(say(""), say(passVerdict))); r.state.Status != runstate.Failed {
 			t.Fatal(eventNames(r))
 		}
 		if p := f.stepFile(testRun, "implement-r2-a1.prompt.md"); !strings.Contains(p, "timed out after 50ms") {
@@ -566,7 +565,7 @@ func TestSchedulerRespectsConcurrencyAndFIFO(t *testing.T) {
 		return runner.Result{}, nil
 	}, say(passVerdict)))
 	for _, id := range []string{first, second} {
-		if r := f.waitSettled(id); r.state.Status != runstate.Accepted {
+		if r := f.waitSettled(id); r.state.Status != runstate.Passed {
 			t.Fatalf("%s: %+v", id, r.state)
 		}
 	}
@@ -619,13 +618,13 @@ func TestChildWaitsUntilParentIsSuperseded(t *testing.T) {
 		wg.Wait()
 	}
 	schedule()
-	if s := f.load(testRun).state.Status; s != runstate.Accepted {
+	if s := f.load(testRun).state.Status; s != runstate.Passed {
 		t.Fatalf("parent = %s, want the supersede to have failed", s)
 	}
-	if s := f.load(child).state.Status; s != runstate.Queued {
+	if s := f.load(child).state.Status; s != runstate.Waiting {
 		t.Fatalf("child = %s while its parent is not superseded", s)
 	}
-	if s := f.load(unrelated).state.Status; s != runstate.Accepted {
+	if s := f.load(unrelated).state.Status; s != runstate.Passed {
 		t.Fatalf("unrelated run = %s, want it to be executed", s)
 	}
 
@@ -634,7 +633,7 @@ func TestChildWaitsUntilParentIsSuperseded(t *testing.T) {
 	if s := f.load(testRun).state; s.SupersededBy != child {
 		t.Fatalf("parent = %+v", s)
 	}
-	if s := f.load(child).state.Status; s != runstate.Accepted {
+	if s := f.load(child).state.Status; s != runstate.Passed {
 		t.Fatalf("child = %s after the repair", s)
 	}
 }
@@ -653,7 +652,7 @@ func TestClaimReconcilesFirst(t *testing.T) {
 	if e, err := d.claim(context.Background(), "demo", child); e != nil || err != nil {
 		t.Fatalf("claim = %v, %v while the parent cannot be repaired", e, err)
 	}
-	if s := f.load(child).state.Status; s != runstate.Queued {
+	if s := f.load(child).state.Status; s != runstate.Waiting {
 		t.Fatalf("child = %s", s)
 	}
 
@@ -664,7 +663,7 @@ func TestClaimReconcilesFirst(t *testing.T) {
 	if s := f.load(testRun).state; s.SupersededBy != child || f.worktreePresent(testRun) {
 		t.Fatalf("parent = %+v, want it superseded before the child started", s)
 	}
-	if s := f.load(child).state.Status; s != runstate.Queued {
+	if s := f.load(child).state.Status; s != runstate.Waiting {
 		t.Fatalf("child = %s", s)
 	}
 }
@@ -695,7 +694,7 @@ func TestClaimErrorKeepsRunQueued(t *testing.T) {
 			if e, err := d.claim(context.Background(), "demo", testRun); e != nil || err == nil {
 				t.Fatalf("claim = %v, %v, want an error", e, err)
 			}
-			if r := f.load(testRun); r.state.Status != runstate.Queued || len(r.events) != 1 {
+			if r := f.load(testRun); r.state.Status != runstate.Waiting || len(r.events) != 1 {
 				t.Fatalf("state = %+v, events = %v", r.state, eventNames(r))
 			}
 
@@ -746,7 +745,7 @@ Review it.
 	stop := f.startDaemon(fakes(review("first"), review("second")))
 	r := f.waitSettled(testRun)
 	stop()
-	if r.state.Status != runstate.Accepted {
+	if r.state.Status != runstate.Passed {
 		t.Fatal(eventNames(r))
 	}
 	root := f.st.ArtifactsDir("demo", testRun)
@@ -827,7 +826,7 @@ Review it.
 			stop = f.startDaemon(fakes(edit, review))
 			r = f.waitSettled(testRun)
 			stop()
-			if r.state.Status != runstate.Accepted || !slices.Equal(reviewed, []string{"review-r1-a2"}) {
+			if r.state.Status != runstate.Passed || !slices.Equal(reviewed, []string{"review-r1-a2"}) {
 				t.Fatalf("events = %v, reviewed in %q", eventNames(r), reviewed)
 			}
 		})
@@ -848,8 +847,8 @@ func TestInvalidFrozenWorkflow(t *testing.T) {
 func TestDaemonRestart(t *testing.T) {
 	t.Parallel()
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
-	waiting := f.runNew(f.newTicket("Waiting"))
-	f.waitAtGate(waiting)
+	passed := f.runNew(f.newTicket("Passed"))
+	f.waitAtGate(passed)
 	f.runNew("ticket-001")
 	started := make(chan struct{})
 	stop := f.startDaemon(fakes(func(ctx context.Context, _ runner.Request) (runner.Result, error) {
@@ -859,10 +858,10 @@ func TestDaemonRestart(t *testing.T) {
 	}, nil))
 	<-started
 	stop()
-	if s := f.load(testRun).state.Status; s != runstate.Changing {
+	if s := f.load(testRun).state.Status; s != runstate.Working {
 		t.Fatalf("state after shutdown = %s", s)
 	}
-	queued := f.runNew(f.newTicket("Queued"))
+	waiting := f.runNew(f.newTicket("Waiting"))
 
 	d, err := StartDaemon(context.Background(), f.st, f.getenv, DaemonOptions{})
 	if err != nil {
@@ -874,11 +873,11 @@ func TestDaemonRestart(t *testing.T) {
 	if last := r.events[len(r.events)-1]; last.Event != runstate.RunEnded {
 		t.Fatalf("last event = %+v", last)
 	}
-	if !f.worktreePresent(testRun) || f.worktreePresent(waiting) {
-		t.Fatal("worktrees of interrupted and waiting runs must be kept")
+	if !f.worktreePresent(testRun) || f.worktreePresent(passed) {
+		t.Fatal("only the worktree of the interrupted run must be kept")
 	}
-	if f.load(queued).state.Status != runstate.Queued || f.load(waiting).state.Status != runstate.Accepted {
-		t.Fatal("queued and waiting runs must survive a restart")
+	if f.load(waiting).state.Status != runstate.Waiting || f.load(passed).state.Status != runstate.Passed {
+		t.Fatal("waiting and passed runs must survive a restart")
 	}
 }
 
@@ -963,7 +962,7 @@ Check correctness.
 	stop := f.startDaemon(fakes(first, second))
 	r := f.waitSettled(testRun)
 	stop()
-	if r.state.Status != runstate.Errored || !f.worktreePresent(testRun) {
+	if r.state.Status != runstate.Error || !f.worktreePresent(testRun) {
 		t.Fatal(r.state)
 	}
 	f.git("update-ref", "-d", gitx.ArchivedRef(testRun))
@@ -978,7 +977,7 @@ Check correctness.
 	}
 	f.startDaemon(fakes(nil, say(passVerdict)))
 	r = f.waitSettled(testRun)
-	if r.state.Status != runstate.Accepted || r.state.HeadSHA != r.state.BaseSHA || f.git("rev-parse", gitx.ArchivedRef(testRun)) != r.state.HeadSHA {
+	if r.state.Status != runstate.Passed || r.state.HeadSHA != r.state.BaseSHA || f.git("rev-parse", gitx.ArchivedRef(testRun)) != r.state.HeadSHA {
 		t.Fatal(r.state)
 	}
 	if got := f.runStatus(testRun); len(got.Verdicts) != 3 || len(got.Actions) != 1 || got.Actions[0].Action != "stop" {
@@ -1015,7 +1014,7 @@ Edit.
 	}
 	f.startDaemon(fakes(writes(t, "ok", "yes"), nil))
 	r = f.waitSettled(testRun)
-	if r.state.Status != runstate.Unchecked || f.git("diff", "--name-only", "main", ref) != "ok" {
+	if r.state.Status != runstate.Unvalidated || f.git("diff", "--name-only", "main", ref) != "ok" {
 		t.Fatal(r.state)
 	}
 }
@@ -1046,7 +1045,7 @@ Review it.
 				t.Fatal(err)
 			}
 			r := f.waitSettled(id)
-			if r.state.Status != runstate.Accepted || lastOf(r).Event != runstate.Decision {
+			if r.state.Status != runstate.Passed || lastOf(r).Event != runstate.Decision {
 				t.Fatal(eventNames(r))
 			}
 			if finished {

@@ -27,7 +27,7 @@ func LastActivity(events []Event) time.Time {
 
 func stageEvent(event string) bool {
 	switch event {
-	case ChangeStarted, ChangeFinished, EvaluatorStarted, EvaluatorFinished, StepStarted, StepFinished, StepFailed:
+	case ChangeStarted, ChangeFinished, EvaluatorStarted, EvaluatorFinished:
 		return true
 	}
 	return false

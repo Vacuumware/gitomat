@@ -51,7 +51,7 @@ func TestStylesheet(t *testing.T) {
 		t.Error("the stylesheet does not start with the unchanged s-bahn.css")
 	}
 	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add", ".gm-switcher", ".gm-tab",
-		".gm-nested", ".gm-lineage", ".gm-md", ".gm-badge--queued{background:var(--blue-tint)", ".gm-review summary")
+		".gm-nested", ".gm-lineage", ".gm-md", ".gm-badge--waiting{background:var(--blue-tint)", ".gm-review summary")
 	wantMissing(t, css, "http://", "https://", "gm-crumbs")
 
 	brand := strings.Index(css, ".gm-brand{min-height:48px;padding-left:var(--space-2);")
@@ -99,7 +99,7 @@ func TestGzip(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	stopDaemon := f.startDaemon(writeFeature)
-	f.waitFor(firstRun, runstate.Accepted)
+	f.waitFor(firstRun, runstate.Passed)
 	stopDaemon()
 	gittest.WriteFile(t, f.st.ArtifactsDir("demo", firstRun), "shot.png", png)
 

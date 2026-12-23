@@ -122,7 +122,7 @@ func PrepareLanding(ctx context.Context, st *store.Store, getenv func(string) st
 // ApplyLanding moves the target branch from ExpectedBranchSHA to SquashSHA.
 // It returns stale_branch only if the branch is confirmed to have moved
 // elsewhere, and land_pending for any other failure (including a checkout that
-// became dirty), in which case the run stays landing and reconciliation retries.
+// became dirty), in which case the run stays merging and reconciliation retries.
 func ApplyLanding(ctx context.Context, l Landing) error {
 	err := gitx.LandBranch(ctx, l.RepoPath, l.Branch, l.SquashSHA, l.ExpectedBranchSHA, "gm land "+l.RunID)
 	switch {
@@ -131,7 +131,7 @@ func ApplyLanding(ctx context.Context, l Landing) error {
 	case errors.Is(err, gitx.ErrStaleBranch):
 		// The branch may have moved to or past the squash commit although Git
 		// reported a failure, e.g. when it was killed after updating the ref.
-		// Unless divergence is confirmed, the run must stay landing so that
+		// Unless divergence is confirmed, the run must stay merging so that
 		// reconciliation can still recognize a squash commit that landed.
 		cur, err := gitx.BranchSHA(ctx, l.RepoPath, l.Branch)
 		if err != nil {

@@ -6,20 +6,19 @@ import (
 	"time"
 )
 
-// Kinds of trace spans. SpanStep is a step of a v0.1 run, which does not tell
-// changes from checks.
+// Kinds of trace spans. A queue span is the time a run is waiting; an outcome
+// span is the time it waits on people after its steps ended.
 const (
 	SpanQueue     = "queue"
 	SpanChange    = "change"
 	SpanEvaluator = "evaluator"
-	SpanStep      = "step"
-	SpanWaiting   = "waiting"
+	SpanOutcome   = "outcome"
 )
 
-// Span is one stage of a run in the duration trace. State is the run state a
-// waiting span started in; the span lasts through any landing attempts until
-// the run is merged, stopped, superseded, or resumed. A live span has not ended: its duration runs up to the
-// time the trace was taken, and EndedAt is zero.
+// Span is one stage of a run in the duration trace. State is the run state an
+// outcome span started in; the span lasts through any merge attempts until the
+// run is merged, stopped, superseded, or resumed. A live span has not ended:
+// its duration runs up to the time the trace was taken, and EndedAt is zero.
 type Span struct {
 	Kind       string    `json:"kind"`
 	Step       string    `json:"step,omitempty"`
@@ -72,7 +71,7 @@ func Trace(events []Event, now time.Time) []Span {
 			end(&phase, e.TS)
 			if kind := phaseKind(s.Status); kind != "" && !e.TS.IsZero() {
 				sp := Span{Kind: kind, StartedAt: e.TS}
-				if kind == SpanWaiting {
+				if kind == SpanOutcome {
 					sp.State = s.Status
 				}
 				phase = open(sp)
@@ -110,26 +109,19 @@ func elapsed(from, to time.Time) time.Duration {
 // that step spans cover or that end the run.
 func phaseKind(status string) string {
 	switch status {
-	case Queued:
+	case Waiting:
 		return SpanQueue
-	case Accepted, Unchecked, Rejected, Errored, WaitingGate:
-		return SpanWaiting
+	case Passed, Unvalidated, Failed, Error:
+		return SpanOutcome
 	}
 	return ""
 }
 
-// continues reports whether an open span of kind lasts into status. A queue
-// span lasts until the first step starts, which a v0.1 run_started precedes.
-// A waiting span lasts through landing and a blocked landing, because the run
-// waits on people until it is merged, stopped, superseded, or resumed.
+// continues reports whether an open span of kind lasts into status. An outcome
+// span lasts through merging and a blocked merge, because the run waits on
+// people until it is merged, stopped, superseded, or resumed.
 func continues(kind, status string) bool {
-	switch kind {
-	case SpanQueue:
-		return status == Running
-	case SpanWaiting:
-		return status == Landing || phaseKind(status) == SpanWaiting
-	}
-	return false
+	return kind == SpanOutcome && (status == Merging || phaseKind(status) == SpanOutcome)
 }
 
 func stepKind(event string) string {
@@ -138,21 +130,19 @@ func stepKind(event string) string {
 		return SpanChange
 	case EvaluatorStarted:
 		return SpanEvaluator
-	case StepStarted:
-		return SpanStep
 	}
 	return ""
 }
 
-// Label names the stage for people, such as "review / review-codex · round 2"
-// or "waiting (accepted)".
+// Label names the stage for people, such as "review / review-codex · round 2",
+// "waiting", or the state of an outcome span, such as "passed".
 func (sp Span) Label() string {
 	switch sp.Kind {
 	case SpanQueue:
-		return "queued"
-	case SpanWaiting:
-		return "waiting (" + sp.State + ")"
-	case SpanChange, SpanEvaluator, SpanStep:
+		return Waiting
+	case SpanOutcome:
+		return sp.State
+	case SpanChange, SpanEvaluator:
 		name := sp.Step
 		if sp.Evaluator != "" && sp.Evaluator != sp.Step {
 			name += " / " + sp.Evaluator

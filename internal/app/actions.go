@@ -82,7 +82,7 @@ func (a *gateAction) check(ctx context.Context, action string) (idempotent bool,
 }
 
 func (a *gateAction) loadFacts(ctx context.Context, action string) (err error) {
-	if a.run.legacy() || a.run.state.Final() {
+	if a.run.state.Final() {
 		return nil
 	}
 	if action != gate.Merge && !a.run.state.Busy() {
@@ -108,7 +108,7 @@ func (a *gateAction) loadFacts(ctx context.Context, action string) (err error) {
 	if action == gate.Revise || action == gate.Resume {
 		return nil
 	}
-	if a.run.state.Status != runstate.Accepted && a.run.state.Status != runstate.Unchecked {
+	if a.run.state.Status != runstate.Passed && a.run.state.Status != runstate.Unvalidated {
 		return nil
 	}
 	if a.archivedSHA, err = gitx.RefSHA(ctx, a.repo, gitx.ArchivedRef(a.run.id)); err != nil {
@@ -122,9 +122,6 @@ func (a *gateAction) decide(ctx context.Context, action string) (gate.Decision, 
 	req := gate.Request{
 		TicketBusy: a.ticketBusy, Action: action, SHA: a.req.SHA, Comment: a.req.Comment,
 		ArchivedSHA: a.archivedSHA, BranchSHA: a.branchSHA,
-	}
-	if a.run.legacy() {
-		return gate.Decision{Code: CodeInvalidState}, nil
 	}
 	if action == gate.Merge && a.branchSHA != "" {
 		dirty, err := targetDirty(ctx, a.repo, a.project.Branch)
@@ -292,7 +289,7 @@ func (a *gateAction) land(ctx context.Context) error {
 		// Only the worktree removal can still have failed; reconciliation
 		// retries it.
 		return nil
-	case r.state.Status == runstate.Landing && !hasCode(err, CodeStaleBranch) && !hasCode(err, CodeLandPending):
+	case r.state.Status == runstate.Merging && !hasCode(err, CodeStaleBranch) && !hasCode(err, CodeLandPending):
 		return Errorf(CodeLandPending, "landing pending: %v", err)
 	}
 	return err
@@ -382,8 +379,8 @@ type child struct {
 }
 
 // revisionFindings returns the evaluator findings a revision of parent should
-// address. Only an errored run, whose head may never have been evaluated, falls
-// back to feedback on an earlier commit.
+// address. Only a run in state error, whose head may never have been
+// evaluated, falls back to feedback on an earlier commit.
 func revisionFindings(parent *run) string {
 	for _, verdict := range parent.state.CompletedVerdicts {
 		if verdict.Outcome == workflow.Fail {
@@ -391,7 +388,7 @@ func revisionFindings(parent *run) string {
 			return "Latest findings:\n" + string(data)
 		}
 	}
-	if parent.state.Status != runstate.Errored {
+	if parent.state.Status != runstate.Error {
 		return headFindings(parent)
 	}
 	if parent.state.PendingFeedback != "" {
@@ -481,7 +478,7 @@ func (a *gateAction) supersede(ctx context.Context, c child) (RunChildResult, er
 		return RunChildResult{}, err
 	}
 
-	// The queued child already supersedes its parent. Reconciliation repeats
+	// The waiting child already supersedes its parent. Reconciliation repeats
 	// whatever fails here before either run can be acted on.
 	if err := parent.append(supersededBy(r)); err == nil {
 		_ = RemoveRunWorktree(ctx, a.st, a.getenv, parent.project, parent.id)

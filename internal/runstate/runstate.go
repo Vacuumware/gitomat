@@ -7,35 +7,41 @@ import (
 	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
+// Run states. CLI text, --json, and the web UI all use these names.
 const (
-	Queued            = "queued"
-	Running           = "running"
-	WaitingGate       = "waiting_gate"
-	Landing           = "landing"
-	Merged            = "merged"
-	Failed            = "failed"
-	Cancelled         = "cancelled"
+	Waiting     = "waiting"
+	Working     = "working"
+	Validating  = "validating"
+	Merging     = "merging"
+	Passed      = workflow.RunPassed
+	Failed      = workflow.RunFailed
+	Unvalidated = workflow.RunUnvalidated
+	Error       = workflow.RunError
+	Merged      = "merged"
+	Cancelled   = "cancelled"
+)
+
+// Events. Merged is both an event and the state it leads to.
+const (
 	RunQueued         = "run_queued"
-	RunStarted        = "run_started"
-	StepStarted       = "step_started"
-	StepFinished      = "step_finished"
-	StepFailed        = "step_failed"
-	ReviewVerdict     = "review_verdict"
-	CheckPassed       = "check_passed"
-	CheckFailed       = "check_failed"
-	LoopBack          = "loop_back"
-	GateWaiting       = "gate_waiting"
+	ChangeStarted     = "change_started"
+	ChangeFinished    = "change_finished"
+	EvaluatorStarted  = "evaluator_started"
+	EvaluatorFinished = "evaluator_finished"
+	Decision          = "decision"
+	RunEnded          = "run_ended"
+	RunResumed        = "run_resumed"
 	LandRequested     = "land_requested"
 	LandBlocked       = "land_blocked"
 	UpdateConflict    = "update_conflict"
 	RunSuperseded     = "run_superseded"
 	RunStopped        = "run_stopped"
-	RunFailed         = "run_failed"
-	RunInterrupted    = "run_interrupted"
+)
+
+// Reasons.
+const (
 	WorkflowInvalid   = "workflow_invalid"
 	ProtectedPath     = "protected_path"
-	RoundsExhausted   = "rounds_exhausted"
-	InvalidVerdict    = "invalid_verdict"
 	ReadonlyViolation = "readonly_violation"
 	Timeout           = "timeout"
 	RunnerError       = "runner_error"
@@ -70,28 +76,22 @@ type Event struct {
 	Detail       map[string]any `json:"detail,omitempty"`
 }
 
-// State is the replayed state of a run. The fields from V2 on are only
-// maintained for v2 runs.
+// State is the replayed state of a run.
 type State struct {
-	Status, Reason, SupersededBy              string
-	BaseSHA, HeadSHA, CandidateSHA, MergedSHA string
+	Status, Reason, SupersededBy string
+	BaseSHA, HeadSHA, MergedSHA  string
 	// Step is the step last named by an event. StepIndex, not Step, says where
-	// a v2 run continues.
+	// the run continues.
 	Step           string
 	Round, LastSeq int
-	// Legacy is set for v0.1 runs, which are view-only history.
-	Legacy bool
 
-	// V2 is set by the first event that only v2 runs record, so a run that was
-	// never claimed does not have it yet.
-	V2 bool
 	// StepIndex is the step that is running or runs next. It equals the number
 	// of steps once all of them are done.
 	StepIndex int
 	// AcceptedSHA is the commit last accepted by a whole check group.
 	AcceptedSHA string
-	// PreLandingStatus is the status a blocked landing returns to.
-	PreLandingStatus string
+	// PreMergingStatus is the status a blocked merge returns to.
+	PreMergingStatus string
 	// PendingFeedback is context for the next change step, kept until that
 	// step finishes.
 	PendingFeedback string
@@ -108,7 +108,7 @@ type State struct {
 }
 
 func (s State) Stale(branch string) bool {
-	return (s.Status == WaitingGate || s.Status == Accepted || s.Status == Unchecked) && branch != s.BaseSHA
+	return (s.Status == Passed || s.Status == Unvalidated) && branch != s.BaseSHA
 }
 
 // Replay replays events, checking only that the log is consistent in itself.
@@ -118,7 +118,8 @@ func Replay(events []Event) (State, error) {
 
 // ReplayWithWorkflow replays events and also checks every event against the
 // run's frozen workflow. A nil wf means that workflow is unavailable; the run
-// then cannot be accepted or unchecked, because its steps cannot be verified.
+// then cannot become passed or unvalidated, because its steps cannot be
+// verified.
 func ReplayWithWorkflow(events []Event, wf *workflow.Workflow) (State, error) {
 	return replayEach(events, func(s *State, e Event) error { return s.ApplyWithWorkflow(e, wf) })
 }
@@ -150,7 +151,7 @@ func (s *State) ApplyWithWorkflow(e Event, wf *workflow.Workflow) error {
 	if err := next.Apply(e); err != nil {
 		return err
 	}
-	if wf == nil && (next.Status == Accepted || next.Status == Unchecked) {
+	if wf == nil && (next.Status == Passed || next.Status == Unvalidated) {
 		return fmt.Errorf("run %s without a valid frozen workflow", next.Status)
 	}
 	*s = next
@@ -164,127 +165,10 @@ func (s *State) Apply(e Event) error {
 		return nil
 	}
 	next := *s
-	apply := next.applyV1
-	if s.V2 || v2Only(e.Event) {
-		apply = next.applyV2
-	}
-	if err := apply(e); err != nil {
+	if err := next.apply(e); err != nil {
 		return err
 	}
 	next.LastSeq = e.Seq
 	*s = next
 	return nil
-}
-
-// applyV1 applies v0.1 events, including those that a v2 run shares before its
-// first v2 event.
-//
-// v0.1 replay compatibility (applyV1, State.Legacy, and the v0.1 handling in
-// progress and trace) stays through v0.x so existing run logs remain readable.
-// It is eligible for removal in v1.0, once v0.1 runs are archived.
-func (s *State) applyV1(e Event) error {
-	next := transition(s.Status, e)
-	if next == "" {
-		return fmt.Errorf("invalid %s in %q (reason %q)", e.Event, s.Status, e.Reason)
-	}
-	if s.CandidateSHA != "" && (e.HeadSHA != "" && e.HeadSHA != s.CandidateSHA || e.CommitSHA != "" && e.CommitSHA != s.CandidateSHA) {
-		return fmt.Errorf("candidate changed")
-	}
-	switch e.Event {
-	case RunQueued:
-		d, err := decodeDetail(e)
-		if err != nil {
-			return err
-		}
-		s.Legacy = d.StartStep != ""
-		s.PendingFeedback = d.InitialContext
-		s.BaseSHA = e.BaseSHA
-		s.HeadSHA = e.HeadSHA
-		s.Round = 1
-	case StepFinished:
-		if e.HeadSHA != "" {
-			s.HeadSHA = e.HeadSHA
-		}
-	case GateWaiting:
-		if e.CommitSHA == "" || e.CommitSHA != s.HeadSHA || e.HeadSHA != "" && e.HeadSHA != s.HeadSHA {
-			return fmt.Errorf("gate candidate differs from head")
-		}
-		s.CandidateSHA = e.CommitSHA
-	case Merged:
-		s.MergedSHA = e.MergedSHA
-	case RunFailed:
-		s.Reason = e.Reason
-	case RunInterrupted:
-		s.Reason = Interrupted
-	case RunStopped:
-		s.Reason = Stopped
-	case RunSuperseded:
-		s.Reason = Superseded
-		s.SupersededBy = e.SupersededBy
-	}
-	// Only queueing a run and stopping it while queued are common to v0.1 and v2.
-	if e.Event != RunQueued && e.Event != RunStopped {
-		s.Legacy = true
-	}
-	if e.Step != "" {
-		s.Step = e.Step
-	}
-	if e.Round != 0 {
-		s.Round = e.Round
-	}
-	s.Status = next
-	return nil
-}
-
-func transition(from string, e Event) string {
-	switch from {
-	case "":
-		if e.Event == RunQueued {
-			return Queued
-		}
-	case Queued:
-		switch e.Event {
-		case RunStarted:
-			return Running
-		case RunStopped:
-			return Cancelled
-		case RunFailed:
-			if e.Reason == WorkflowInvalid {
-				return Failed
-			}
-		}
-	case Running:
-		switch e.Event {
-		case StepStarted, StepFinished, StepFailed, ReviewVerdict, CheckPassed, CheckFailed, LoopBack:
-			return Running
-		case GateWaiting:
-			return WaitingGate
-		case RunStopped:
-			return Cancelled
-		case RunInterrupted:
-			return Failed
-		case RunFailed:
-			switch e.Reason {
-			case WorkflowInvalid, ProtectedPath, CheckFailed, RoundsExhausted, InvalidVerdict, ReadonlyViolation, Timeout, RunnerError, AncestryViolation, Interrupted:
-				return Failed
-			}
-		}
-	case WaitingGate:
-		switch e.Event {
-		case LandRequested:
-			return Landing
-		case LandBlocked, UpdateConflict:
-			return WaitingGate
-		case RunStopped, RunSuperseded:
-			return Cancelled
-		}
-	case Landing:
-		switch e.Event {
-		case Merged:
-			return Merged
-		case LandBlocked:
-			return WaitingGate
-		}
-	}
-	return ""
 }

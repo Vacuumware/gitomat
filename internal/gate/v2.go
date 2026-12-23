@@ -43,12 +43,12 @@ func Check(s runstate.State, r Request) Decision {
 		return checkMerged(s, r)
 	}
 	if r.Action == Stop {
-		if s.Final() || s.Status == runstate.Landing || s.Status == runstate.Running || s.Status == runstate.WaitingGate {
+		if s.Final() || s.Status == runstate.Merging {
 			return Decision{Code: "invalid_state"}
 		}
 		return Decision{}
 	}
-	if r.Action != Merge && (s.Status == runstate.Queued || s.Executing()) {
+	if r.Action != Merge && (s.Status == runstate.Waiting || s.Executing()) {
 		return Decision{Code: "ticket_busy"}
 	}
 	if !eligible(s.Status, r.Action) {
@@ -79,11 +79,11 @@ func checkMerged(s runstate.State, r Request) Decision {
 
 func eligible(status, action string) bool {
 	switch status {
-	case runstate.Accepted, runstate.Unchecked:
+	case runstate.Passed, runstate.Unvalidated:
 		return action != Resume
-	case runstate.Rejected:
+	case runstate.Failed:
 		return action == Revise
-	case runstate.Errored:
+	case runstate.Error:
 		return action == Revise || action == Resume
 	}
 	return false

@@ -98,7 +98,7 @@ Review it too.
 		"codex":  runner.Fake{Label: "codex", Fn: step},
 		"claude": runner.Fake{Label: "claude", Fn: step},
 	})
-	if r.state.Status != runstate.Accepted {
+	if r.state.Status != runstate.Passed {
 		t.Fatal(eventNames(r))
 	}
 	rangeArg := r.state.BaseSHA + ".." + r.state.HeadSHA

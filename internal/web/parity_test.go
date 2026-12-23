@@ -161,7 +161,7 @@ func wantListedTickets(tickets []app.TicketDetail) []string {
 				continue
 			}
 			row := path + " > " + pathOf(r.RunID) + " " + runText(r)
-			if (r.State == "changing" || r.State == "checking" || r.State == "running") && r.Step != "" {
+			if (r.State == "working" || r.State == "validating") && r.Step != "" {
 				row += " " + r.Step
 			}
 			if r.Stale {
@@ -215,22 +215,10 @@ func wantListedSteps(tickets []app.TicketDetail) map[string][]string {
 	return steps
 }
 
-// webLabels holds the state labels that the pages word differently from the CLI.
-var webLabels = map[string]string{
-	"accepted": "ready to merge", "rejected": "review failed", "unchecked": "review needed",
-	"errored": "error", "changing": "working", "checking": "reviewing",
-}
-
-func webLabel(label string) string {
-	if text, ok := webLabels[label]; ok {
-		return text
-	}
-	return label
-}
-
 // runText returns the number, label, and lineage that every list shows for r.
+// The pages show the same state label as the CLI.
 func runText(r app.RunSummary) string {
-	return collapse(strings.Join([]string{ids.RunNumber(r.RunID), webLabel(r.Label()), r.Lineage(), r.Replacement()}, " "))
+	return collapse(strings.Join([]string{ids.RunNumber(r.RunID), r.Label(), r.Lineage(), r.Replacement()}, " "))
 }
 
 // checkTicketLists compares the ticket lists of all projects and of each one
@@ -287,7 +275,7 @@ func (f *fixture) checkTicketPage(ticketID string) {
 	var links, runs []string
 	for _, r := range d.Runs {
 		links = append(links, pathOf(r.RunID))
-		row := fmt.Sprintf("%s %s %s → %s · queued %s", ids.RunNumber(r.RunID), webLabel(r.Label()), short(r.BaseSHA), short(r.HeadSHA), utc(r.QueuedAt))
+		row := fmt.Sprintf("%s %s %s → %s · queued %s", ids.RunNumber(r.RunID), r.Label(), short(r.BaseSHA), short(r.HeadSHA), utc(r.QueuedAt))
 		if r.MergedSHA != "" {
 			row += " · merged as " + short(r.MergedSHA)
 		}
@@ -317,7 +305,7 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 
 	check("title", all(`<h1 class="sb-headline-md">(.*?)</h1>`, body), []string{collapse(d.Title)})
 	check("state", all(`<p class="gm-meta">(.*?)</p>`, body),
-		[]string{collapse(strings.Join([]string{ids.Ref{Project: d.Project, ID: d.TicketID}.Handle(), d.Handle(), webLabel(d.Label()), d.Lineage(), d.Replacement(), app.TimeAgo(d.UpdatedAt, time.Now())}, " "))})
+		[]string{collapse(strings.Join([]string{ids.Ref{Project: d.Project, ID: d.TicketID}.Handle(), d.Handle(), d.Label(), d.Lineage(), d.Replacement(), app.TimeAgo(d.UpdatedAt, time.Now())}, " "))})
 	if got := strings.Contains(body, "Target branch moved since this run started."); got != d.Stale {
 		f.t.Errorf("%s: stale warning shown = %t, stale = %t", runID, got, d.Stale)
 	}
@@ -337,11 +325,7 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	check("update conflict", all(`<(?:span class="sb-card__meta"|li class="sb-mono"|code)>(.*?)</(?:span|li|code)>`, card(body, "Update conflict")), conflict)
 
 	const resultPattern = `<div class="gm-result">(.*?)</div>`
-	var reviews, actions []string
-	for _, r := range d.Reviews {
-		reviews = append(reviews, collapse(fmt.Sprintf("%s %s Round %d %s", r.Step, r.Verdict, r.Round, r.Summary)))
-	}
-	var findings []string
+	var reviews, actions, findings []string
 	var current, earlier []app.EvaluatorVerdict
 	for _, v := range d.Verdicts {
 		if v.Stale {
@@ -364,7 +348,7 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	if review == nil {
 		f.t.Fatalf("%s: no review block in\n%s", runID, body)
 	}
-	if open := review[1] != ""; open != (d.State == runstate.Rejected) {
+	if open := review[1] != ""; open != (d.State == runstate.Failed) {
 		f.t.Errorf("%s is %s: review block open = %t", runID, d.State, open)
 	}
 	plural := "s"
@@ -503,20 +487,20 @@ func TestStatusParity(t *testing.T) {
 	})
 
 	// Landing the revision of the first run makes the other waiting runs stale.
-	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
+	head := f.waitFor(firstRun, runstate.Passed).HeadSHA
 	merged := cliData[app.RunChildResult](f, "run", "revise", "demo/"+firstRun, "--sha", head, "--comment", "Say goodbye.", "--actor", "alice").RunID
-	f.waitFor(failed, runstate.Errored)
-	f.waitFor(stale, runstate.Accepted)
-	clashHead := f.waitFor(conflicted, runstate.Accepted).HeadSHA
-	head = f.waitFor(merged, runstate.Accepted).HeadSHA
+	f.waitFor(failed, runstate.Error)
+	f.waitFor(stale, runstate.Passed)
+	clashHead := f.waitFor(conflicted, runstate.Passed).HeadSHA
+	head = f.waitFor(merged, runstate.Passed).HeadSHA
 	cliData[app.RunApproveResult](f, "run", "approve", "demo/"+merged, "--sha", head, "--actor", "alice")
 	if _, code := f.cli("run", "update", "demo/"+conflicted, "--sha", clashHead, "--actor", "alice"); code != app.CodeMergeConflict {
 		t.Fatalf("update = %q, want a merge conflict", code)
 	}
 	fresh := f.newRun("Write notes")
-	f.waitFor(fresh, runstate.Accepted)
+	f.waitFor(fresh, runstate.Passed)
 	stopDaemon()
-	queued := f.newRun("Later")
+	waiting := f.newRun("Later")
 	gittest.WriteFile(t, f.st.ArtifactsDir("demo", fresh), "notes.txt", "notes")
 	gittest.WriteFile(t, f.st.ArtifactsDir("demo", fresh), "shot.png", png)
 
@@ -531,28 +515,28 @@ func TestStatusParity(t *testing.T) {
 		name, run string
 		holds     func(app.RunDetail) bool
 	}{
-		{"waiting", fresh, func(d app.RunDetail) bool {
-			return d.State == runstate.Accepted && !d.Stale && !d.WorktreePresent && len(d.Artifacts) == 2
+		{"passed", fresh, func(d app.RunDetail) bool {
+			return d.State == runstate.Passed && !d.Stale && !d.WorktreePresent && len(d.Artifacts) == 2
 		}},
 		{"stale", stale, func(d app.RunDetail) bool {
-			return d.State == runstate.Accepted && d.Stale && !d.WorktreePresent && d.UpdateConflict == nil
+			return d.State == runstate.Passed && d.Stale && !d.WorktreePresent && d.UpdateConflict == nil
 		}},
 		{"update conflict", conflicted, func(d app.RunDetail) bool {
-			return d.State == runstate.Accepted && d.Stale && d.UpdateConflict != nil && len(d.UpdateConflict.ConflictFiles) == 1
+			return d.State == runstate.Passed && d.Stale && d.UpdateConflict != nil && len(d.UpdateConflict.ConflictFiles) == 1
 		}},
-		{"failed", failed, func(d app.RunDetail) bool {
-			return d.State == runstate.Errored && d.WorktreePresent && d.WorktreeCleanup != ""
+		{"error", failed, func(d app.RunDetail) bool {
+			return d.State == runstate.Error && d.WorktreePresent && d.WorktreeCleanup != ""
 		}},
 		{"merged", merged, func(d app.RunDetail) bool {
 			live := slices.ContainsFunc(d.Trace, func(sp runstate.Span) bool { return sp.Live })
 			return d.State == runstate.Merged && d.MergedSHA != "" && !d.WorktreePresent &&
-				len(d.Trace) > 0 && d.Trace[len(d.Trace)-1].Kind == runstate.SpanWaiting && !live
+				len(d.Trace) > 0 && d.Trace[len(d.Trace)-1].Kind == runstate.SpanOutcome && !live
 		}},
 		{"superseded", firstRun, func(d app.RunDetail) bool {
 			return d.State == runstate.Cancelled && d.SupersededBy == merged && !d.WorktreePresent
 		}},
-		{"queued", queued, func(d app.RunDetail) bool {
-			return d.State == runstate.Queued && !d.WorktreePresent &&
+		{"waiting", waiting, func(d app.RunDetail) bool {
+			return d.State == runstate.Waiting && !d.WorktreePresent &&
 				len(d.Trace) == 1 && d.Trace[0].Kind == runstate.SpanQueue && d.Trace[0].Live
 		}},
 	} {
@@ -585,7 +569,7 @@ func actOnFreshGate(t *testing.T, branchFile, actor string, act func(f *fixture,
 	t.Helper()
 	f := newFixture(t)
 	stopDaemon := f.startDaemon(writeFeature)
-	head := f.waitFor(firstRun, runstate.Accepted).HeadSHA
+	head := f.waitFor(firstRun, runstate.Passed).HeadSHA
 	stopDaemon()
 	if branchFile != "" {
 		f.commit(branchFile, "changed on main\n")
@@ -720,29 +704,6 @@ func TestActionParity(t *testing.T) {
 	}
 }
 
-func TestHistoricalParity(t *testing.T) {
-	f := newFixture(t)
-	head := f.status(firstRun).HeadSHA
-	lock, err := f.st.LockRun("demo", firstRun)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Release()
-	if err := os.WriteFile(f.st.WorkflowSnapshotPath("demo", firstRun), []byte("---\nschema_version: 1\n---\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range []runstate.Event{{Event: runstate.RunStarted}, {Event: runstate.GateWaiting, CommitSHA: head, HeadSHA: head}} {
-		e.Project, e.TicketID, e.RunID = "demo", "ticket-001", firstRun
-		if _, _, err := f.st.AppendEvent("demo", firstRun, e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	d := f.checkRunPage(firstRun)
-	if d.State != runstate.WaitingGate || len(d.Actions) != 0 {
-		t.Fatal(d)
-	}
-}
-
 func TestReviewParity(t *testing.T) {
 	f := workflowFixture(t, `---
 schema_version: 2
@@ -758,11 +719,11 @@ steps:
 Inspect.
 `)
 	f.startDaemon(writeFeature)
-	f.waitFor(firstRun, runstate.Rejected)
+	f.waitFor(firstRun, runstate.Failed)
 	f.checkRunPage(firstRun)
 	page := f.page(firstRunPath)
 	wantContains(t, page, "2 evaluators · 2 findings")
-	for _, bad := range []string{"/merge", "/revise", "waiting_gate", "role=\"alert\""} {
+	for _, bad := range []string{"/merge", "/revise", "role=\"alert\""} {
 		if strings.Contains(page, bad) {
 			t.Error(bad)
 		}
@@ -787,7 +748,7 @@ Write.
 		round++
 		return os.WriteFile(req.Worktree+"/feature.txt", []byte(fmt.Sprint(round)), 0644)
 	})
-	f.waitFor(firstRun, runstate.Rejected)
+	f.waitFor(firstRun, runstate.Failed)
 	d := f.checkRunPage(firstRun)
 	if len(d.Verdicts) != 2 || !d.Verdicts[0].Stale || d.Verdicts[1].Stale {
 		t.Fatal(d.Verdicts)

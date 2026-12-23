@@ -8,7 +8,6 @@ import (
 	"unicode"
 
 	"github.com/vacuumware/gitomat/internal/app"
-	"github.com/vacuumware/gitomat/internal/runstate"
 )
 
 func runStatus(inv *invocation) (output, error) {
@@ -218,9 +217,6 @@ func logText(log app.RunLogResult) string {
 		field("reason", e.Reason)
 		field("parent", e.ParentRunID)
 		field("superseded_by", e.SupersededBy)
-		if (e.Event == runstate.CheckPassed || e.Event == runstate.CheckFailed) && e.Step == "" {
-			field("check", fmt.Sprintf("%q", app.GuardsCheck))
-		}
 		field("commit", short(e.CommitSHA))
 		field("head", short(e.HeadSHA))
 		field("merged", short(e.MergedSHA))

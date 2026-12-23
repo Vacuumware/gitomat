@@ -109,8 +109,8 @@ func (f *runFixture) appendEvents(runID string, events ...runstate.Event) {
 	}
 }
 
-// waitAtGate makes a queued run wait at its gate with its start commit as
-// candidate and a worktree on disk.
+// waitAtGate takes a waiting run to passed with its start commit as candidate
+// and a worktree on disk.
 func (f *runFixture) waitAtGate(runID string) {
 	f.t.Helper()
 	head := f.load(runID).state.HeadSHA
@@ -145,7 +145,7 @@ func TestRunNewFreezesInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res != (RunNewResult{Project: "demo", TicketID: "ticket-001", RunID: testRun, State: "queued"}) {
+	if res != (RunNewResult{Project: "demo", TicketID: "ticket-001", RunID: testRun, State: "waiting"}) {
 		t.Fatalf("result = %+v", res)
 	}
 	wf, _ := os.ReadFile(f.st.WorkflowSnapshotPath("demo", testRun))
@@ -271,7 +271,7 @@ func TestRunStopStates(t *testing.T) {
 
 	res, err := f.stop(testRun)
 	if err != nil || res != (RunStopResult{RunID: testRun, State: "cancelled"}) {
-		t.Fatalf("stop queued = %+v, %v", res, err)
+		t.Fatalf("stop waiting = %+v, %v", res, err)
 	}
 	last := f.load(testRun).events[1]
 	if last.Event != runstate.RunStopped || last.Actor != "bob" || last.Reason != runstate.Stopped {
@@ -302,7 +302,7 @@ func TestRunStopLandingRejected(t *testing.T) {
 	gittest.WriteFile(t, f.repo, "README.md", "dirty\n")
 	_, err := f.stop(testRun)
 	wantCode(t, err, CodeInvalidState)
-	if s := f.load(testRun).state.Status; s != runstate.Landing {
+	if s := f.load(testRun).state.Status; s != runstate.Merging {
 		t.Fatalf("state = %s", s)
 	}
 }
@@ -322,8 +322,8 @@ func TestCorruptLogIsReported(t *testing.T) {
 	f.runNew(f.newTicket("Other"))
 }
 
-// accept takes a queued run through every step of testWorkflow with head as the
-// accepted commit.
+// accept takes a waiting run through every step of testWorkflow with head as
+// the passed commit.
 func (f *runFixture) accept(id, head string) {
 	f.t.Helper()
 	pass := func(step string, decision map[string]any) []runstate.Event {
@@ -337,5 +337,26 @@ func (f *runFixture) accept(id, head string) {
 		runstate.Event{Event: runstate.ChangeStarted, Step: "implement", Round: 1, CommitSHA: f.load(id).state.HeadSHA},
 		runstate.Event{Event: runstate.ChangeFinished, Step: "implement", Round: 1, HeadSHA: head})
 	f.appendEvents(id, pass("test", map[string]any{"rule": "all_accepted", "next_step": "review", "next_round": 1})...)
-	f.appendEvents(id, pass("review", map[string]any{"rule": "all_accepted", "outcome": "accepted"})...)
+	f.appendEvents(id, pass("review", map[string]any{"rule": "all_accepted", "outcome": "passed"})...)
+}
+
+// fail takes a waiting run through both rounds of testWorkflow with a failing
+// test check, so the run ends as failed.
+func (f *runFixture) fail(id string) {
+	f.t.Helper()
+	head := f.load(id).state.HeadSHA
+	round := func(n int, decision map[string]any) []runstate.Event {
+		return []runstate.Event{
+			{Event: runstate.ChangeStarted, Step: "implement", Round: n, CommitSHA: head},
+			{Event: runstate.ChangeFinished, Step: "implement", Round: n, HeadSHA: head},
+			{Event: runstate.EvaluatorStarted, Step: "test", Round: n, CommitSHA: head, Detail: map[string]any{"evaluator": "test"}},
+			{Event: runstate.EvaluatorFinished, Step: "test", Round: n, CommitSHA: head, Detail: map[string]any{"evaluator": "test", "outcome": "fail", "summary": "broken"}},
+			{Event: runstate.Decision, Step: "test", Round: n, CommitSHA: head, Detail: decision},
+		}
+	}
+	f.appendEvents(id, round(1, map[string]any{"rule": "loop_back", "next_step": "implement", "next_round": 2, "feedback": "broken"})...)
+	f.appendEvents(id, round(2, map[string]any{"rule": "budget_exhausted", "outcome": runstate.Failed})...)
+	if s := f.load(id).state.Status; s != runstate.Failed {
+		f.t.Fatalf("state = %s, want failed", s)
+	}
 }

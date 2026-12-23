@@ -19,7 +19,7 @@
 </div>
 </section>
 {{end}}
-{{if eq .State "rejected"}}<p>{{.EvaluatorCount}} evaluator{{if ne .EvaluatorCount 1}}s{{end}} · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</p>{{end}}
+{{if eq .State "failed"}}<p>{{.EvaluatorCount}} evaluator{{if ne .EvaluatorCount 1}}s{{end}} · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</p>{{end}}
 
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Run</h2></div>
@@ -48,7 +48,7 @@
 </section>
 {{end}}
 
-<details class="sb-card gm-review"{{if eq .State "rejected"}} open{{end}}>
+<details class="sb-card gm-review"{{if eq .State "failed"}} open{{end}}>
 <summary>Review · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</summary>
 <div class="sb-card__body">
 {{range .Verdicts}}{{if not .Stale}}{{template "verdict" .}}{{end}}{{end}}
@@ -56,20 +56,6 @@
 <summary>Earlier rounds ({{.}})</summary>
 {{range $.Verdicts}}{{if .Stale}}{{template "verdict" .}}{{end}}{{end}}
 </details>{{end}}
-{{range .Reviews}}
-<div class="gm-verdict">
-<div class="gm-result">
-<h3 class="gm-verdict__title">{{.Step}} <span class="sb-badge{{with outcomeClass .Verdict}} {{.}}{{end}}">{{.Verdict}}</span></h3>
-<p class="gm-note">Round {{.Round}}</p>
-{{if trim .Summary}}<div class="gm-md">{{markdown .Summary}}</div>{{end}}
-</div>
-</div>
-{{end}}
-{{if not .Verdicts}}{{range .Findings}}<div class="gm-finding">
-{{template "finding-head" .}}
-<div class="gm-md">{{markdown .Message}}</div>
-</div>
-{{end}}{{end}}
 </div>
 </details>
 

@@ -57,7 +57,7 @@ steps:
       - {id: lint, run: ["true"]}
 ---
 `
-	accept := runstate.Event{Event: runstate.Decision, Step: "test", Round: 1, CommitSHA: "a", Detail: map[string]any{"rule": "all_accepted", "outcome": "accepted"}}
+	accept := runstate.Event{Event: runstate.Decision, Step: "test", Round: 1, CommitSHA: "a", Detail: map[string]any{"rule": "all_accepted", "outcome": "passed"}}
 	wantUnacceptable := func(name string) {
 		t.Helper()
 		if _, _, err := st.AppendEvent("demo", runID, accept); !errors.Is(err, ErrInvalidTransition) {
@@ -67,7 +67,7 @@ steps:
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s, err := st.ReplayEvents("demo", runID, events); err != nil || s.Status != runstate.Checking {
+		if s, err := st.ReplayEvents("demo", runID, events); err != nil || s.Status != runstate.Validating {
 			t.Errorf("%s: unfinished run = %+v, %v", name, s, err)
 		}
 		if _, err := st.ReplayEvents("demo", runID, append(events, accept)); !errors.Is(err, ErrCorruptLog) {
@@ -85,25 +85,48 @@ steps:
 	detail = map[string]any{"evaluator": "lint", "outcome": "pass"}
 	appendOK(t, st, runID, runstate.Event{Event: runstate.EvaluatorStarted, Step: "test", Round: 1, CommitSHA: "a", Detail: detail})
 	appendOK(t, st, runID, runstate.Event{Event: runstate.EvaluatorFinished, Step: "test", Round: 1, CommitSHA: "a", Detail: detail})
-	if s := appendOK(t, st, runID, accept); s.Status != runstate.Accepted {
+	if s := appendOK(t, st, runID, accept); s.Status != runstate.Passed {
 		t.Fatalf("state = %+v", s)
+	}
+}
+
+// changeStarted starts the first change step of a run queued at commit "a".
+var changeStarted = runstate.Event{Event: runstate.ChangeStarted, Step: "implement", Round: 1, CommitSHA: "a"}
+
+func TestReplayReportsOldStateName(t *testing.T) {
+	st, runID := newRunStore(t)
+	appendOK(t, st, runID, runstate.Event{Event: runstate.RunQueued, BaseSHA: "a", HeadSHA: "a"})
+	f, err := os.OpenFile(st.EventsPath("demo", runID), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(`{"seq":2,"ts":"2026-12-01T10:00:00Z","event":"run_ended","project":"demo","ticket_id":"ticket-001","run_id":"ticket-001-run-001","reason":"interrupted","detail":{"outcome":"errored"}}` + "\n")
+	f.Close()
+
+	events, err := st.ReadEvents("demo", runID)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("events = %+v, %v", events, err)
+	}
+	_, err = st.ReplayEvents("demo", runID, events)
+	if !errors.Is(err, ErrCorruptLog) || !strings.Contains(err.Error(), `old run state name "errored"`) {
+		t.Fatalf("err = %v, want ErrCorruptLog naming errored", err)
 	}
 }
 
 func TestAppendEventAssignsSeqAndVerifiesTransitions(t *testing.T) {
 	st, runID := newRunStore(t)
 	s := appendOK(t, st, runID, runstate.Event{Event: runstate.RunQueued, BaseSHA: "a", HeadSHA: "a"})
-	if s.Status != runstate.Queued {
+	if s.Status != runstate.Waiting {
 		t.Fatalf("state = %+v", s)
 	}
-	appendOK(t, st, runID, runstate.Event{Event: runstate.RunStarted})
+	appendOK(t, st, runID, changeStarted)
 
 	_, _, err := st.AppendEvent("demo", runID, runstate.Event{Event: runstate.Merged})
 	if !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("err = %v, want ErrInvalidTransition", err)
 	}
 	appendOK(t, st, runID, runstate.Event{Event: runstate.RunStopped, Reason: runstate.Stopped})
-	_, _, err = st.AppendEvent("demo", runID, runstate.Event{Event: runstate.RunStarted})
+	_, _, err = st.AppendEvent("demo", runID, changeStarted)
 	if !errors.Is(err, ErrRunTerminal) {
 		t.Fatalf("err = %v, want ErrRunTerminal", err)
 	}
@@ -137,8 +160,8 @@ func TestAppendEventTruncatesPartialTail(t *testing.T) {
 	if err != nil || len(events) != 1 {
 		t.Fatalf("partial tail must be ignored on read: %+v, %v", events, err)
 	}
-	s := appendOK(t, st, runID, runstate.Event{Event: runstate.RunStarted})
-	if s.Status != runstate.Running || s.LastSeq != 2 {
+	s := appendOK(t, st, runID, changeStarted)
+	if s.Status != runstate.Working || s.LastSeq != 2 {
 		t.Fatalf("state = %+v", s)
 	}
 	data, _ := os.ReadFile(st.EventsPath("demo", runID))
@@ -154,7 +177,7 @@ func TestAppendEventTruncatesPartialOnlyLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := appendOK(t, st, runID, runstate.Event{Event: runstate.RunQueued, BaseSHA: "a", HeadSHA: "a"})
-	if s.Status != runstate.Queued || s.LastSeq != 1 {
+	if s.Status != runstate.Waiting || s.LastSeq != 1 {
 		t.Fatalf("state = %+v", s)
 	}
 }
@@ -163,7 +186,7 @@ func TestReadEventsLongLines(t *testing.T) {
 	st, runID := newRunStore(t)
 	appendOK(t, st, runID, runstate.Event{Event: runstate.RunQueued, BaseSHA: "a", HeadSHA: "a",
 		Detail: map[string]any{"comment": strings.Repeat("x", 200*1024)}})
-	appendOK(t, st, runID, runstate.Event{Event: runstate.RunStarted})
+	appendOK(t, st, runID, changeStarted)
 	events, err := st.ReadEvents("demo", runID)
 	if err != nil || len(events) != 2 || len(events[0].Detail["comment"].(string)) != 200*1024 {
 		t.Fatalf("long line not read: %d events, %v", len(events), err)
@@ -182,7 +205,7 @@ func TestReadEventsCorruptLine(t *testing.T) {
 	}
 	l, _ := st.LockRun("demo", runID)
 	defer l.Release()
-	if _, _, err := st.AppendEvent("demo", runID, runstate.Event{Event: runstate.RunStarted}); !errors.Is(err, ErrCorruptLog) {
+	if _, _, err := st.AppendEvent("demo", runID, changeStarted); !errors.Is(err, ErrCorruptLog) {
 		t.Fatalf("append err = %v, want ErrCorruptLog", err)
 	}
 }

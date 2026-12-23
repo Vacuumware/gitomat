@@ -33,7 +33,7 @@ journalctl --user -u gitomat -f
 On stop, `gm up` sends running steps `SIGTERM`, waits up to `kill_grace`
 (default 10s), then kills them; any processes left over are removed with the
 service's cgroup. Keep `TimeoutStopSec` above `kill_grace`. Runs interrupted by
-a stop or restart are marked failed (`interrupted`) on the next start, with
+a stop or restart end in state `error` (`interrupted`) on the next start, with
 their worktrees kept; resume them from the Web UI or with `gm run resume`.
 
 ### Upgrading `gm`
@@ -49,6 +49,42 @@ mv ~/.local/bin/gm.new ~/.local/bin/gm
 systemctl --user restart gitomat
 ```
 
+### Moving to the shared run state names
+
+Run states are called `waiting`, `working`, `validating`, `merging`, `passed`,
+`failed`, `unvalidated`, `error`, `merged`, and `cancelled`. `gm` reads only
+these names: a run whose log still says `accepted`, `rejected`, `unchecked`, or
+`errored` shows as unreadable, and v0.1 logs are not read at all.
+
+Saved history is not migrated by `gm` or by any run. The operator runs
+`migrate-run-states` by hand, once, after this version is merged and the new
+`gm` is installed (see above). Until then, runs with old names show as
+unreadable. Do a dry run first, read the plan, then apply it:
+
+```sh
+systemctl --user stop gitomat
+go run ./contrib/migrate-run-states            # dry run: prints the plan, changes nothing
+go run ./contrib/migrate-run-states -apply     # backs up, then migrates
+systemctl --user start gitomat
+```
+
+Before changing or deleting anything, `-apply` copies the whole state
+directory to a timestamped backup, `gitomat.backup-<UTC time>`, beside it. If
+the state directory is a symlink, the backup holds a copy of the real
+directory it points to, not another link. If the backup fails, nothing is
+changed. It then removes the known v0.1 runs of the `gitomat` project whose
+logs contain a v0.1 event, and renames the outcome of every `decision` and
+`run_ended` event. `-remove` takes `project/run` pairs that narrow that list;
+it refuses any pair not on it, so a run with the same ID in another project is
+never touched. Symlinks below the state directory are backed up as links, so
+the tool refuses to run if the `projects` directory, a project, its `runs`
+directory, a run, or an `events.jsonl` is a symlink; replace it with the real
+directory or file first. Ticket files,
+snapshots, artifacts, and `config.yaml` are left alone; if `notify.on` still
+names an old state, the tool says so and you edit it yourself. It refuses to
+run while `gm up` holds its lock. Install the new `gm` (see above) before
+starting the service again.
+
 ## Notifications: `notify-webhook.sh`
 
 `gm` can run a command of your choice when a run enters a state you care about.
@@ -56,9 +92,9 @@ It is off unless `notify.command` is set in `config.yaml`:
 
 ```yaml
 notify:
-  command: ["/home/me/bin/gm-notify"]                   # absolute path, then arguments
-  on: ["accepted", "unchecked", "rejected", "errored"]  # optional; these are the default
-  timeout: 10s                                          # optional; this is the default
+  command: ["/home/me/bin/gm-notify"]                # absolute path, then arguments
+  on: ["passed", "unvalidated", "failed", "error"]   # optional; these are the default
+  timeout: 10s                                       # optional; this is the default
 ```
 
 `on` also accepts `merged` and `cancelled`. The command is run directly, not
@@ -66,7 +102,7 @@ through a shell, so `~` and `$VARS` are not expanded. It gets one JSON object on
 stdin:
 
 ```json
-{"schema_version":1,"ts":"2026-12-21T20:00:00Z","project":"gitomat","ticket_id":"ticket-004","run_id":"ticket-004-run-001","handle":"gitomat/004-001","title":"Add a feature","workflow":"default","state":"accepted","reason":"","base_sha":"...","head_sha":"..."}
+{"schema_version":1,"ts":"2026-12-21T20:00:00Z","project":"gitomat","ticket_id":"ticket-004","run_id":"ticket-004-run-001","handle":"gitomat/004-001","title":"Add a feature","workflow":"default","state":"passed","reason":"","base_sha":"...","head_sha":"..."}
 ```
 
 `notify-webhook.sh` POSTs that JSON to `WEBHOOK_URL` and signs the body with
@@ -94,7 +130,7 @@ a small wrapper that builds the message from stdin and calls its API.
 Try it without a run:
 
 ```sh
-echo '{"state":"accepted"}' | /home/me/bin/gm-notify
+echo '{"state":"passed"}' | /home/me/bin/gm-notify
 ```
 
 ### Limits

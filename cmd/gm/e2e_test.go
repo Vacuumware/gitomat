@@ -214,7 +214,7 @@ func (f *factory) newRun(title, actor string) string {
 	}
 	var run app.RunNewResult
 	f.gm(&run, "run", "new", "demo/"+ticket.TicketID, "--actor", actor)
-	if run.State != runstate.Queued {
+	if run.State != runstate.Waiting {
 		f.t.Fatalf("run new = %+v", run)
 	}
 	return run.RunID
@@ -288,10 +288,10 @@ func (f *factory) waitGate(runID string) app.RunDetail {
 	var d app.RunDetail
 	f.eventually(runID+" to reach its gate", func() bool {
 		d = f.status(runID)
-		if d.State == runstate.Errored || d.State == runstate.Cancelled {
+		if d.State == runstate.Error || d.State == runstate.Cancelled {
 			f.t.Fatalf("%s is %s: %s %s", runID, d.State, d.Reason, d.Message)
 		}
-		return d.State == runstate.Accepted
+		return d.State == runstate.Passed
 	})
 	return d
 }
@@ -449,7 +449,7 @@ func staleBranch(f *factory) {
 	if exit != 2 || errCode != app.CodeStaleBranch {
 		t.Fatalf("approving the stale run: exit %d, %s", exit, errCode)
 	}
-	if d := f.status(second); d.State != runstate.Accepted || !d.Stale {
+	if d := f.status(second); d.State != runstate.Passed || !d.Stale {
 		t.Fatalf("stale run is %s, stale: %t", d.State, d.Stale)
 	}
 
@@ -493,7 +493,7 @@ func stopRunningRun(f *factory) {
 		pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
 		return err == nil
 	})
-	if d := f.status(firstRun); d.State != runstate.Changing || !d.WorktreePresent {
+	if d := f.status(firstRun); d.State != runstate.Working || !d.WorktreePresent {
 		t.Fatalf("run is %s, worktree present: %t", d.State, d.WorktreePresent)
 	}
 
@@ -552,7 +552,7 @@ Check readability.
 	f.gm(nil, "run", "new", "demo/ticket-001", "--actor", "alice")
 	f.up()
 	if resume {
-		f.eventually("evaluator error", func() bool { return f.status(firstRun).State == runstate.Errored })
+		f.eventually("evaluator error", func() bool { return f.status(firstRun).State == runstate.Error })
 		f.gm(nil, "run", "resume", "demo/"+firstRun, "--actor", "alice")
 	}
 	d := f.waitGate(firstRun)
@@ -568,7 +568,7 @@ Check readability.
 		f.t.Fatal(d.Decisions)
 	}
 	page, sha := f.page("/projects/demo/runs/" + firstRun)
-	if sha != "" || strings.Contains(page, "/merge") || !strings.Contains(page, "ready to merge") {
+	if sha != "" || strings.Contains(page, "/merge") || !strings.Contains(page, `<span class="sb-badge sb-badge--ok">passed</span>`) {
 		f.t.Fatal(page)
 	}
 	counts := map[string]int{}

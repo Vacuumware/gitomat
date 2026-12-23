@@ -122,26 +122,27 @@ func (o *Overall) add(r runView) {
 	}
 	busy := lampBusy(r.summary.State)
 	o.Running = o.Running || busy
-	o.NeedsAttention = o.NeedsAttention || r.summary.State == runstate.WaitingGate || (!busy && !lampSettled(r.summary))
+	o.NeedsAttention = o.NeedsAttention || (!busy && !lampSettled(r.summary))
 }
 
 // lampBusy and lampSettled are the status lamp rules. They judge a run by its
 // listed fields, so a client reading those fields comes to the same result.
 func lampBusy(state string) bool {
 	switch state {
-	case runstate.Queued, runstate.Changing, runstate.Checking, runstate.Landing, runstate.WaitingGate, runstate.Running:
+	case runstate.Waiting, runstate.Working, runstate.Validating, runstate.Merging:
 		return true
 	}
 	return false
 }
 
-// A failed run is settled because it is final and offers no actions; errored
-// and rejected runs can still be cancelled, so they are not.
+// A failed run does not need attention: a check failed with no retry left, and
+// revising it is optional. A run in state error is stuck until somebody
+// resumes, revises, or cancels it, so it needs attention.
 func lampSettled(s RunSummary) bool {
 	switch s.State {
 	case runstate.Merged, runstate.Cancelled, runstate.Superseded, runstate.Failed:
 		return true
-	case runstate.Accepted, runstate.Unchecked:
+	case runstate.Passed, runstate.Unvalidated:
 		return s.HeadSHA == s.BaseSHA && !s.Stale
 	}
 	return false
@@ -252,7 +253,7 @@ func loadProject(ctx context.Context, st *store.Store, getenv func(string) strin
 func (p projectView) failedWorktrees() int {
 	n := 0
 	for _, r := range p.runs {
-		if s := r.summary; (s.State == runstate.Failed || s.State == runstate.Errored) && s.WorktreePresent {
+		if s := r.summary; s.State == runstate.Error && s.WorktreePresent {
 			n++
 		}
 	}
@@ -270,10 +271,7 @@ func summarize(r *run, branchSHA string) (RunSummary, error) {
 		BaseSHA: r.state.BaseSHA, HeadSHA: r.state.HeadSHA, MergedSHA: r.state.MergedSHA,
 		Stale: branchSHA != "" && r.state.Stale(branchSHA),
 	}
-	if e, ok := lastEvent(r, runstate.RunFailed); ok {
-		s.Message = detailString(e, "message")
-	}
-	if r.state.Status == runstate.Errored {
+	if r.state.Status == runstate.Error {
 		s.Message = detailString(r.events[len(r.events)-1], "message")
 	}
 	present, err := r.st.WorktreePresent(r.project, r.id)
@@ -307,8 +305,8 @@ type Conflict struct {
 // ancestry. It contains a space, so it never equals a step ID.
 const GuardsCheck = "gm guards"
 
-// Check is the latest result of an exec step or of the guards. Reason,
-// Message, and Paths describe a failure.
+// Check is the latest result of the guards. Reason, Message, and Paths describe
+// a failure.
 type Check struct {
 	Name    string   `json:"name"`
 	Round   int      `json:"round,omitempty"`
@@ -316,14 +314,6 @@ type Check struct {
 	Reason  string   `json:"reason,omitempty"`
 	Message string   `json:"message,omitempty"`
 	Paths   []string `json:"paths,omitempty"`
-}
-
-// Review is the latest verdict of a review step.
-type Review struct {
-	Step    string `json:"step"`
-	Round   int    `json:"round"`
-	Verdict string `json:"verdict"`
-	Summary string `json:"summary"`
 }
 
 // EvaluatorVerdict is one recorded result of an evaluator. Runner is the agent
@@ -352,7 +342,6 @@ type RunDetail struct {
 	Body            string            `json:"body"`
 	Actions         []ActionOption    `json:"actions"`
 	Checks          []Check           `json:"checks"`
-	Reviews         []Review          `json:"reviews"`
 	Findings        []verdict.Finding `json:"findings"`
 	UpdateConflict  *Conflict         `json:"update_conflict"`
 	Artifacts       []string          `json:"artifacts"`
@@ -399,9 +388,7 @@ func RunStatus(ctx context.Context, st *store.Store, getenv func(string) string,
 	if res.Checks, err = checks(r); err != nil {
 		return RunDetail{}, err
 	}
-	if res.Reviews, res.Findings, err = reviews(r); err != nil {
-		return RunDetail{}, err
-	}
+	res.Findings = []verdict.Finding{}
 	for _, e := range r.events {
 		switch e.Event {
 		case runstate.Decision:
@@ -417,7 +404,7 @@ func RunStatus(ctx context.Context, st *store.Store, getenv func(string) string,
 			}
 		}
 	}
-	if (res.State == runstate.Failed || res.State == runstate.Errored) && res.WorktreePresent {
+	if res.State == runstate.Error && res.WorktreePresent {
 		res.WorktreeCleanup = "git -C " + shellQuote(repo) + " worktree remove --force " + shellQuote(res.WorktreePath)
 	}
 	if e, ok := lastEvent(r, runstate.UpdateConflict); ok {
@@ -444,8 +431,8 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// checks collects the latest result of each check on the run's current head.
-// A result is dropped once its step runs again.
+// checks reports the guards that failed on the run's current head. Exec and
+// review steps report as evaluator verdicts instead.
 func checks(r *run) ([]Check, error) {
 	res := []Check{}
 	head := ""
@@ -453,59 +440,16 @@ func checks(r *run) ([]Check, error) {
 		if e.HeadSHA != "" && e.HeadSHA != head {
 			head, res = e.HeadSHA, []Check{}
 		}
-		c := Check{Name: e.Step, Round: e.Round, Reason: e.Reason, Message: detailString(e, "message")}
-		switch e.Event {
-		case runstate.RunEnded:
-			if e.Reason != runstate.ProtectedPath {
-				continue
-			}
-			fallthrough
-		case runstate.CheckPassed, runstate.CheckFailed:
-			c.Name, c.Passed = GuardsCheck, e.Event == runstate.CheckPassed
-			if err := decodeDetail(r, e, "paths", &c.Paths); err != nil {
-				return nil, err
-			}
-		case runstate.StepStarted, runstate.StepFinished, runstate.StepFailed:
-			if e.StepType != "exec" {
-				continue
-			}
-			c.Passed = e.Event == runstate.StepFinished
-		default:
+		if e.Event != runstate.RunEnded || e.Reason != runstate.ProtectedPath {
 			continue
 		}
-		res = slices.DeleteFunc(res, func(old Check) bool { return old.Name == c.Name })
-		if e.Event != runstate.StepStarted {
-			res = append(res, c)
+		c := Check{Name: GuardsCheck, Round: e.Round, Reason: e.Reason, Message: detailString(e, "message")}
+		if err := decodeDetail(r, e, "paths", &c.Paths); err != nil {
+			return nil, err
 		}
+		res = append(slices.DeleteFunc(res, func(old Check) bool { return old.Name == c.Name }), c)
 	}
 	return res, nil
-}
-
-// reviews collects the latest verdict of each review step on the run's
-// current head and the findings of all of them.
-func reviews(r *run) ([]Review, []verdict.Finding, error) {
-	latest := map[string]runstate.Event{}
-	var steps []string
-	for _, e := range r.events {
-		if e.Event != runstate.ReviewVerdict || e.CommitSHA != r.state.HeadSHA {
-			continue
-		}
-		if _, seen := latest[e.Step]; !seen {
-			steps = append(steps, e.Step)
-		}
-		latest[e.Step] = e
-	}
-	res, all := []Review{}, []verdict.Finding{}
-	for _, step := range steps {
-		e := latest[step]
-		var found []verdict.Finding
-		if err := decodeDetail(r, e, "findings", &found); err != nil {
-			return nil, nil, err
-		}
-		res = append(res, Review{Step: step, Round: e.Round, Verdict: detailString(e, "verdict"), Summary: detailString(e, "summary")})
-		all = append(all, found...)
-	}
-	return res, all, nil
 }
 
 // decodeDetail converts the generic JSON value of a detail field into out.

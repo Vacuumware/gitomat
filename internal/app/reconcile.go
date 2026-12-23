@@ -69,27 +69,27 @@ func reconcile(ctx context.Context, st *store.Store, getenv func(string) string,
 		}
 	}
 	for _, r := range runs {
-		if opts.startup && r.state.Executing() && !r.legacy() {
+		if opts.startup && r.state.Executing() {
 			repair(r, func() error {
-				return r.append(runstate.Event{Event: runstate.RunEnded, Detail: map[string]any{"outcome": runstate.Errored}, Reason: runstate.Interrupted})
+				return r.append(runstate.Event{Event: runstate.RunEnded, Detail: map[string]any{"outcome": runstate.Error}, Reason: runstate.Interrupted})
 			})
 		}
 	}
 	for _, child := range runs {
 		parent := byID[child.queued().ParentRunID]
-		if parent != nil && parent.state.V2 && !parent.state.Busy() && !parent.state.Final() {
+		if parent != nil && !parent.state.Busy() && !parent.state.Final() {
 			repair(parent, func() error {
 				return parent.append(supersededBy(child))
 			})
 		}
 	}
 	for _, r := range runs {
-		if r.state.V2 && r.state.Status == runstate.Landing {
+		if r.state.Status == runstate.Merging {
 			repair(r, func() error { return recoverLanding(ctx, st, getenv, r) })
 		}
 	}
 	for _, r := range runs {
-		if r.legacy() || r.state.Busy() || r.state.Status == runstate.Errored {
+		if r.state.Busy() || r.state.Status == runstate.Error {
 			continue
 		}
 		present, err := st.WorktreePresent(project, r.id)
@@ -113,7 +113,7 @@ func withRunLock(r *run, fn func() error) error {
 }
 
 // recoverLanding resolves a landing interrupted after land_requested by
-// inspecting the target branch. A transient failure leaves the run landing
+// inspecting the target branch. A transient failure leaves the run merging
 // and returns land_pending. The caller holds project.lock and run.lock.
 func recoverLanding(ctx context.Context, st *store.Store, getenv func(string) string, r *run) error {
 	p, repo, err := projectRepo(st, getenv, r.project)

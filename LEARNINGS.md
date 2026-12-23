@@ -12,12 +12,12 @@ Harness CLIs can exit non-zero with an empty `stderr` and put the real error ins
 One hardcoded pipeline could not cover every kind of work. Three small workflows cover it:
 - **`default`**: change the code, run deterministic checks, then review.
 - **`review`**: read-only review. Any file change fails the step (zero-diff gate).
-- **`spec`**: authoring specs. A rejected review loops back to the author (`on_reject: author`) until `max_rounds` runs out.
+- **`spec`**: authoring specs. A failing review loops back to the author (`on_reject: author`) until `max_rounds` runs out.
 
 With these, `gm` can build and review both itself and other projects.
 
 ## 4. Queueing two or more runs causes stale-branch cascades
-When one run merges, the target branch moves, and every queued or accepted sibling becomes `stale_branch` and needs `gm run update` to rebase. With one serial worker this is manageable. With parallel workers it calls for a merge queue that serializes landing and rebases automatically.
+When one run merges, the target branch moves, and every waiting or passed sibling becomes `stale_branch` and needs `gm run update` to rebase. With one serial worker this is manageable. With parallel workers it calls for a merge queue that serializes landing and rebases automatically.
 
 ## 5. Async daemon notifications beat inline CLI hooks
 Inline hooks in CLI commands block the caller and miss transitions that happen elsewhere. Watching state transitions asynchronously inside `gm up`, and reloading config live, keeps notifications non-blocking and avoids restarting the daemon to change them.
@@ -30,7 +30,7 @@ During rapid redesigns, newer tickets replace older ones. A stale ticket can sti
 
 ## 8. A zero-JS phone UI needs good ergonomics
 The web UI is mostly used from a phone. What made it practical:
-- plain-English state labels instead of internal event names;
-- active runs (`working`, `reviewing`) sorted ahead of `queued` ones;
+- one shared vocabulary of state names for the web, CLI, and JSON, instead of internal event names;
+- active runs (`working`, `validating`) sorted ahead of `waiting` ones;
 - relative timestamps ("3m ago") next to absolute UTC times;
 - each run's workflow step progress shown inline on its row.

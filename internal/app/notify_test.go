@@ -167,11 +167,11 @@ Edit.
 		prepare  func(f *runFixture)
 		want     string
 	}{
-		"accepted": {workflow: workflowWithCmd(`["true"]`), want: runstate.Accepted, runners: feature},
-		"rejected": {workflow: workflowWithCmd(`["false"]`), want: runstate.Rejected, runners: feature},
-		"unchecked": {workflow: changeOnly, want: runstate.Unchecked,
+		"passed": {workflow: workflowWithCmd(`["true"]`), want: runstate.Passed, runners: feature},
+		"failed": {workflow: workflowWithCmd(`["false"]`), want: runstate.Failed, runners: feature},
+		"unvalidated": {workflow: changeOnly, want: runstate.Unvalidated,
 			runners: func(t *testing.T) map[string]runner.Runner { return fakes(writes(t, "ok", "yes"), nil) }},
-		"errored": {workflow: workflowWithCmd(`["true"]`), want: runstate.Errored, runners: feature,
+		"error": {workflow: workflowWithCmd(`["true"]`), want: runstate.Error, runners: feature,
 			prepare: func(f *runFixture) {
 				if err := os.WriteFile(f.st.WorkflowSnapshotPath("demo", testRun), []byte("broken"), 0o644); err != nil {
 					f.t.Fatal(err)
@@ -242,22 +242,22 @@ func TestNotifyStartupSnapshotIsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.newTicket("Add feature")
-	accepted := f.runNew("ticket-003")
-	head = f.candidate(accepted, map[string]string{"other.txt": "other\n"})
+	passed := f.runNew("ticket-003")
+	head = f.candidate(passed, map[string]string{"other.txt": "other\n"})
 	f.newTicket("Add feature")
 	interrupted := f.runNew("ticket-004")
 	f.appendEvents(interrupted, runstate.Event{Event: runstate.ChangeStarted, Step: "implement", Round: 1, CommitSHA: f.load(interrupted).state.HeadSHA})
 	out := f.notifyOn(store.NotifyStates...)
 
 	_, poll := f.watcher(nil)
-	if s := f.load(interrupted).state.Status; s != runstate.Errored {
+	if s := f.load(interrupted).state.Status; s != runstate.Error {
 		t.Fatalf("interrupted run is %s", s)
 	}
 	poll()
 	if got := notified(t, out); len(got) != 0 {
 		t.Fatalf("notified history %v", got)
 	}
-	if _, err := f.approve(accepted, head); err != nil {
+	if _, err := f.approve(passed, head); err != nil {
 		t.Fatal(err)
 	}
 	poll()
@@ -307,7 +307,7 @@ func TestNotifyStartupSnapshotSurvivesReadErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f, _ := waitingFixture(t)
-			out := f.notifyOn(runstate.Accepted, runstate.Cancelled)
+			out := f.notifyOn(runstate.Passed, runstate.Cancelled)
 			restore := hide(f)
 			log, poll := f.watcher(nil)
 			poll()
@@ -334,7 +334,7 @@ func TestNotifyStartupSnapshotSurvivesReadErrors(t *testing.T) {
 func TestNotifyEveryChangeOnce(t *testing.T) {
 	t.Parallel()
 	f, head := waitingFixture(t)
-	out := f.notifyOn(runstate.Accepted, runstate.Cancelled)
+	out := f.notifyOn(runstate.Passed, runstate.Cancelled)
 	_, poll := f.watcher(nil)
 	f.appendEvents(testRun,
 		runstate.Event{Event: runstate.LandRequested, CommitSHA: head},
@@ -347,7 +347,7 @@ func TestNotifyEveryChangeOnce(t *testing.T) {
 	poll()
 	// Both changes are sent by the same poll, each from its own goroutine, so
 	// the hook may receive them in either order.
-	want := []string{"demo/001-001 accepted ", "demo/001-001 cancelled stopped"}
+	want := []string{"demo/001-001 cancelled stopped", "demo/001-001 passed "}
 	got := notifiedStates(t, out)
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
@@ -358,18 +358,18 @@ func TestNotifyEveryChangeOnce(t *testing.T) {
 func TestNotifyOnlyOnChangeIntoState(t *testing.T) {
 	t.Parallel()
 	f, head := waitingFixture(t)
-	out := f.notifyOn(runstate.Accepted)
+	out := f.notifyOn(runstate.Passed)
 	_, poll := f.watcher(nil)
 	blocked := runstate.Event{Event: runstate.LandBlocked, Reason: runstate.StaleBranch}
 
 	f.appendEvents(testRun, blocked)
 	poll()
 	if got := notified(t, out); len(got) != 0 {
-		t.Fatalf("notified %v although the run stayed accepted", got)
+		t.Fatalf("notified %v although the run stayed passed", got)
 	}
 	f.appendEvents(testRun, runstate.Event{Event: runstate.LandRequested, CommitSHA: head}, blocked)
 	poll()
-	if got := notifiedStates(t, out); !slices.Equal(got, []string{"demo/001-001 accepted "}) {
+	if got := notifiedStates(t, out); !slices.Equal(got, []string{"demo/001-001 passed "}) {
 		t.Fatalf("notified %q after a blocked landing", got)
 	}
 	if _, err := f.stop(testRun); err != nil {
@@ -483,7 +483,7 @@ func TestNotifySkippedOnBrokenConfig(t *testing.T) {
 	f.accept(testRun, f.load(testRun).state.HeadSHA)
 	poll()
 	poll()
-	if s := f.load(testRun).state.Status; s != runstate.Accepted {
+	if s := f.load(testRun).state.Status; s != runstate.Passed {
 		t.Fatalf("status = %s", s)
 	}
 	if got := notified(t, out); len(got) != 0 {

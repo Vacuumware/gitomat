@@ -11,44 +11,19 @@ import (
 	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
-// v2 states.
-const (
-	Changing  = "changing"
-	Checking  = "checking"
-	Accepted  = workflow.Accepted
-	Rejected  = workflow.Rejected
-	Unchecked = workflow.Unchecked
-	Errored   = workflow.Errored
-)
-
-// v2 events.
-const (
-	ChangeStarted     = "change_started"
-	ChangeFinished    = "change_finished"
-	EvaluatorStarted  = "evaluator_started"
-	EvaluatorFinished = "evaluator_finished"
-	Decision          = "decision"
-	RunEnded          = "run_ended"
-	RunResumed        = "run_resumed"
-)
-
 // Executing reports whether the run is working through its steps.
 func (s State) Executing() bool {
 	switch s.Status {
-	case Changing, Checking, Running:
+	case Working, Validating:
 		return true
 	}
 	return false
 }
 
-// Busy reports whether the run occupies its ticket. A legacy run never does,
-// because nothing can finish or stop it.
+// Busy reports whether the run occupies its ticket.
 func (s State) Busy() bool {
-	if s.Legacy {
-		return false
-	}
 	switch s.Status {
-	case Queued, Landing, WaitingGate:
+	case Waiting, Merging:
 		return true
 	}
 	return s.Executing()
@@ -57,42 +32,38 @@ func (s State) Busy() bool {
 // Final reports whether the run accepts no further events.
 func (s State) Final() bool {
 	switch s.Status {
-	case Merged, Cancelled, Failed:
+	case Merged, Cancelled:
 		return true
 	}
 	return false
 }
 
-func v2Only(event string) bool {
-	switch event {
-	case ChangeStarted, ChangeFinished, EvaluatorStarted, EvaluatorFinished, Decision, RunEnded, RunResumed:
-		return true
-	}
-	return false
+// from lists the states each event may occur in. A resumed run waits with its
+// cursor kept, so it can decide or end without launching anything.
+var from = map[string][]string{
+	RunQueued:         {""},
+	ChangeStarted:     {Waiting, Working, Validating},
+	ChangeFinished:    {Working},
+	EvaluatorStarted:  {Waiting, Working, Validating},
+	EvaluatorFinished: {Validating},
+	Decision:          {Waiting, Validating},
+	RunEnded:          {Waiting, Working, Validating},
+	RunResumed:        {Error},
+	LandRequested:     {Passed, Unvalidated},
+	LandBlocked:       {Merging, Passed, Unvalidated},
+	UpdateConflict:    {Passed, Unvalidated},
+	Merged:            {Merging},
+	RunStopped:        {Waiting, Working, Validating, Passed, Failed, Unvalidated, Error},
+	RunSuperseded:     {Passed, Failed, Unvalidated, Error},
 }
 
-// v2From lists the states each event may occur in. A resumed run is queued
-// with its cursor kept, so it can decide or end without launching anything.
-var v2From = map[string][]string{
-	ChangeStarted:     {Queued, Changing, Checking},
-	ChangeFinished:    {Changing},
-	EvaluatorStarted:  {Queued, Changing, Checking},
-	EvaluatorFinished: {Checking},
-	Decision:          {Queued, Checking},
-	RunEnded:          {Queued, Changing, Checking},
-	RunResumed:        {Errored},
-	LandRequested:     {Accepted, Unchecked},
-	LandBlocked:       {Landing, Accepted, Unchecked},
-	UpdateConflict:    {Accepted, Unchecked},
-	Merged:            {Landing},
-	RunStopped:        {Queued, Changing, Checking, Accepted, Rejected, Unchecked, Errored},
-	RunSuperseded:     {Accepted, Rejected, Unchecked, Errored},
-}
+// retiredStates are run state names that gm no longer reads. A log that holds
+// one is unreadable, and the error names the word; it is never translated.
+var retiredStates = []string{"accepted", "rejected", "unchecked", "errored"}
 
 // eventDetail holds the detail fields that replay depends on.
 type eventDetail struct {
 	InitialContext string            `json:"initial_context"`
-	StartStep      string            `json:"start_step"`
 	Evaluator      string            `json:"evaluator"`
 	Outcome        string            `json:"outcome"`
 	Summary        string            `json:"summary"`
@@ -114,28 +85,34 @@ func decodeDetail(e Event) (eventDetail, error) {
 	if err != nil {
 		return d, fmt.Errorf("%s detail: %w", e.Event, err)
 	}
+	if slices.Contains(retiredStates, d.Outcome) {
+		return d, fmt.Errorf("%s uses the old run state name %q", e.Event, d.Outcome)
+	}
 	return d, nil
 }
 
-func (s *State) applyV2(e Event) error {
-	if !slices.Contains(v2From[e.Event], s.Status) {
+func (s *State) apply(e Event) error {
+	if !slices.Contains(from[e.Event], s.Status) {
 		return fmt.Errorf("invalid %s in %q (reason %q)", e.Event, s.Status, e.Reason)
 	}
 	d, err := decodeDetail(e)
 	if err != nil {
 		return err
 	}
-	s.V2, s.Legacy = true, false
 	switch e.Event {
+	case RunQueued:
+		s.Status, s.Round = Waiting, 1
+		s.BaseSHA, s.HeadSHA = e.BaseSHA, e.HeadSHA
+		s.PendingFeedback = d.InitialContext
 	case ChangeStarted:
-		return s.startStep(e, Changing)
+		return s.startStep(e, Working)
 	case ChangeFinished:
 		return s.finishChange(e)
 	case EvaluatorStarted:
 		if d.Evaluator == "" {
 			return errors.New("evaluator required")
 		}
-		if err := s.startStep(e, Checking); err != nil {
+		if err := s.startStep(e, Validating); err != nil {
 			return err
 		}
 		s.activeEvaluator = d.Evaluator
@@ -149,16 +126,16 @@ func (s *State) applyV2(e Event) error {
 		if s.Reason == WorkflowInvalid {
 			return errors.New("cannot resume a run with an invalid workflow")
 		}
-		s.Status, s.Reason = Queued, ""
+		s.Status, s.Reason = Waiting, ""
 		s.erroredEvaluators, s.activeEvaluator = nil, ""
 	case LandRequested:
 		if err := s.checkHead(e.CommitSHA); err != nil {
 			return err
 		}
-		s.Status, s.PreLandingStatus = Landing, s.Status
+		s.Status, s.PreMergingStatus = Merging, s.Status
 	case LandBlocked:
-		if s.Status == Landing {
-			s.Status, s.PreLandingStatus = s.PreLandingStatus, ""
+		if s.Status == Merging {
+			s.Status, s.PreMergingStatus = s.PreMergingStatus, ""
 		}
 	case Merged:
 		if err := s.checkHead(e.CommitSHA); err != nil {
@@ -272,7 +249,7 @@ func (s *State) decide(e Event, d eventDetail) error {
 		s.Status, s.Reason = d.Outcome, e.Reason
 		return nil
 	}
-	s.Status = Checking
+	s.Status = Validating
 	return s.enterStep(d.NextStep)
 }
 
@@ -296,7 +273,7 @@ func (s *State) checkWorkflow(e Event, wf workflow.Workflow) error {
 		}
 		return s.checkDecision(d, wf)
 	case RunEnded:
-		if d.Outcome != Errored && s.StepIndex != len(wf.Steps) {
+		if d.Outcome != Error && s.StepIndex != len(wf.Steps) {
 			return fmt.Errorf("run ended as %q after %d of %d steps of workflow %s", d.Outcome, s.StepIndex, len(wf.Steps), wf.Name)
 		}
 	}
@@ -334,25 +311,25 @@ func (s *State) checkRule(d eventDetail) error {
 	if len(s.erroredEvaluators) > 0 && d.Rule != workflow.RuleAnyError {
 		return errors.New("unresolved evaluator errors require any_error")
 	}
-	rejected := false
+	failed := false
 	for _, v := range s.CompletedVerdicts {
-		rejected = rejected || v.Outcome == workflow.Fail
+		failed = failed || v.Outcome == workflow.Fail
 	}
 	var supported bool
 	var outcome string
 	var nextRound int
 	switch d.Rule {
 	case workflow.RuleAnyError:
-		supported, outcome = s.Status == Checking, Errored
+		supported, outcome = s.Status == Validating, Error
 	case workflow.RuleAllAccepted:
-		supported, outcome = len(s.CompletedVerdicts) > 0 && !rejected, Accepted
+		supported, outcome = len(s.CompletedVerdicts) > 0 && !failed, Passed
 		if d.NextStep != "" {
 			outcome, nextRound = "", s.Round
 		}
 	case workflow.RuleNoOnReject, workflow.RuleBudgetExhausted:
-		supported, outcome = rejected, Rejected
+		supported, outcome = failed, Failed
 	case workflow.RuleLoopBack:
-		supported, nextRound = rejected, s.Round+1
+		supported, nextRound = failed, s.Round+1
 	default:
 		return fmt.Errorf("unknown decision rule %q", d.Rule)
 	}
@@ -366,7 +343,7 @@ func (s *State) checkRule(d eventDetail) error {
 }
 
 func (s *State) end(e Event, d eventDetail) error {
-	if d.Outcome != Errored {
+	if d.Outcome != Error {
 		if s.StepIndex == 0 || s.atStep(s.Step) {
 			return errors.New("run ended before its current step finished")
 		}

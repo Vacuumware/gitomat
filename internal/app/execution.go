@@ -53,7 +53,7 @@ type execution struct {
 func (e *execution) execute(ctx context.Context) {
 	defer func() { <-e.d.slots }()
 	err := e.prepareWorktree(ctx)
-	for err == nil && ctx.Err() == nil && (e.state.Executing() || e.state.Status == runstate.Queued) {
+	for err == nil && ctx.Err() == nil && (e.state.Executing() || e.state.Status == runstate.Waiting) {
 		if e.state.StepIndex == len(e.wf.Steps) {
 			err = e.record(runstate.Event{Event: runstate.RunEnded, Detail: map[string]any{"outcome": workflow.EndOutcome(e.state.HeadSHA, e.state.AcceptedSHA)}})
 			break
@@ -78,7 +78,7 @@ func (e *execution) execute(ctx context.Context) {
 	if errors.Is(err, errRunEnded) {
 		err = nil
 	}
-	if err == nil && e.state.Status != runstate.Errored {
+	if err == nil && e.state.Status != runstate.Error {
 		err = RemoveRunWorktree(ctx, e.d.st, e.d.getenv, e.project, e.runID)
 	}
 	e.d.report("execute "+runHandle(e.project, e.runID), err)
@@ -124,7 +124,7 @@ func (e *execution) locked() (*run, func(), error) {
 		pl.Release()
 	})
 	r, err := loadRun(e.d.st, e.project, e.runID)
-	if err == nil && (r == nil || (!r.state.Executing() && r.state.Status != runstate.Queued)) {
+	if err == nil && (r == nil || (!r.state.Executing() && r.state.Status != runstate.Waiting)) {
 		err = errRunEnded
 	}
 	if err != nil {
@@ -156,7 +156,7 @@ func appendAll(r *run, events []runstate.Event) error {
 }
 
 func (e *execution) fail(f *stepFailure) error {
-	detail := map[string]any{"message": f.msg, "outcome": runstate.Errored}
+	detail := map[string]any{"message": f.msg, "outcome": runstate.Error}
 	for k, v := range f.detail {
 		detail[k] = v
 	}

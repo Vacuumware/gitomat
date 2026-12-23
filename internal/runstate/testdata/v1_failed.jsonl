@@ -1,5 +1,0 @@
-{"seq":1,"ts":"2026-12-03T10:00:00Z","event":"run_queued","project":"demo","ticket_id":"ticket-003","run_id":"ticket-003-run-001","actor":"alice","base_sha":"aaa","head_sha":"aaa","detail":{"workflow":"default"}}
-{"seq":2,"ts":"2026-12-03T10:00:01Z","event":"run_started","project":"demo","ticket_id":"ticket-003","run_id":"ticket-003-run-001"}
-{"seq":3,"ts":"2026-12-03T10:05:00Z","event":"step_finished","project":"demo","ticket_id":"ticket-003","run_id":"ticket-003-run-001","commit_sha":"bbb","head_sha":"bbb","step":"implement","step_type":"agent","round":1,"runner":"claude","detail":{"duration_ms":1,"exit_code":0}}
-{"seq":4,"ts":"2026-12-03T10:05:01Z","event":"check_failed","project":"demo","ticket_id":"ticket-003","run_id":"ticket-003-run-001","reason":"protected_path","detail":{"message":"protected paths changed","paths":["LICENSE"]}}
-{"seq":5,"ts":"2026-12-03T10:05:01Z","event":"run_failed","project":"demo","ticket_id":"ticket-003","run_id":"ticket-003-run-001","reason":"protected_path","detail":{"message":"protected paths changed","paths":["LICENSE"]}}

@@ -103,9 +103,9 @@ func (s *Store) replay(project, runID string, events []runstate.Event, wf *workf
 }
 
 // FrozenWorkflow returns the workflow a run was queued with, or nil if there is
-// no valid v2 snapshot. That is not an error here, because v0.1 runs are
-// history and the daemon has to load a queued run with a broken snapshot to end
-// it. Replay rejects accepted and unchecked runs that have no workflow.
+// no valid snapshot. That is not an error here, because the daemon has to load
+// a waiting run with a broken snapshot to end it. Replay rejects passed and
+// unvalidated runs that have no workflow.
 func (s *Store) FrozenWorkflow(project, runID string, events []runstate.Event) (*workflow.Workflow, error) {
 	if len(events) == 0 {
 		return nil, nil

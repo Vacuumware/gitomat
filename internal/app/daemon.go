@@ -116,7 +116,7 @@ func acquireDaemonLock(st *store.Store) (*store.Lock, error) {
 // Close releases daemon.lock. Run must have returned.
 func (d *Daemon) Close() error { return d.lock.Release() }
 
-// Run polls the state directory and executes queued runs until ctx is
+// Run polls the state directory and executes waiting runs until ctx is
 // cancelled. It then kills running steps and waits for them and for the
 // notifications in flight to exit; their runs are marked interrupted by the
 // next StartDaemon.
@@ -144,7 +144,7 @@ func (d *Daemon) Wake() {
 	}
 }
 
-// schedule reconciles every project and claims queued runs in FIFO order
+// schedule reconciles every project and claims waiting runs in FIFO order
 // while step slots are free. A claimed run starts out holding its slot.
 func (d *Daemon) schedule(ctx context.Context, wg *sync.WaitGroup) {
 	cfg, _, err := LoadSettings(d.st, d.getenv)
@@ -204,7 +204,7 @@ func (d *Daemon) reconcileAll(ctx context.Context, cfg *store.Config, startup bo
 
 // reconcileProject reconciles one project, reports its problems, and returns
 // its readable runs, of those its schedulable runs, and its problems by run ID
-// ("" for the whole project). A queued run whose parent could not be read or
+// ("" for the whole project). A waiting run whose parent could not be read or
 // repaired is not schedulable, because the parent may not be superseded yet.
 // The caller holds project.lock.
 func (d *Daemon) reconcileProject(ctx context.Context, project string, startup bool) (runs, queued []*run, failed map[string]error) {
@@ -230,18 +230,18 @@ func (d *Daemon) reconcileProject(ctx context.Context, project string, startup b
 			d.report("run "+r.handle(), nil)
 		}
 		parentID := r.queued().ParentRunID
-		if r.state.Status == runstate.Queued && !d.isActive(project, r.id) && !r.legacy() && (parentID == "" || failed[parentID] == nil) {
+		if r.state.Status == runstate.Waiting && !d.isActive(project, r.id) && (parentID == "" || failed[parentID] == nil) {
 			queued = append(queued, r)
 		}
 	}
 	return runs, queued, failed
 }
 
-// claim reserves a queued run under project.lock → run.lock. The
+// claim reserves a waiting run under project.lock → run.lock. The
 // project is reconciled again because it may have changed since the run was
 // listed. claim returns nil if the run is no longer schedulable (e.g. it was
-// stopped) or its frozen workflow is invalid, which fails the run. Any other
-// error leaves the run queued, so the next poll tries again.
+// stopped) or its frozen workflow is invalid, which ends the run in state
+// error. Any other error leaves the run waiting, so the next poll tries again.
 func (d *Daemon) claim(ctx context.Context, project, runID string) (*execution, error) {
 	l, err := d.st.LockProject(project)
 	if err != nil {
@@ -261,7 +261,7 @@ func (d *Daemon) claim(ctx context.Context, project, runID string) (*execution, 
 		if errors.As(err, &invalid) {
 			return r.append(runstate.Event{
 				Event: runstate.RunEnded, Reason: runstate.WorkflowInvalid,
-				Detail: map[string]any{"message": invalid.Error(), "outcome": runstate.Errored},
+				Detail: map[string]any{"message": invalid.Error(), "outcome": runstate.Error},
 			})
 		}
 		if err != nil {

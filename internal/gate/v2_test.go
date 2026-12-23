@@ -28,20 +28,17 @@ func TestEligibilityV2(t *testing.T) {
 		codes         [6]string
 	}{
 		{"", "", [6]string{"not_found", "not_found", "not_found", "not_found", "not_found", "not_found"}},
-		{"queued", "", [6]string{"invalid_state", "invalid_state", "ticket_busy", "ticket_busy", "ticket_busy", ""}},
-		{"changing", "", [6]string{"invalid_state", "invalid_state", "ticket_busy", "ticket_busy", "ticket_busy", ""}},
-		{"checking", "", [6]string{"invalid_state", "invalid_state", "ticket_busy", "ticket_busy", "ticket_busy", ""}},
-		{"accepted", "", [6]string{"", "", "", "", "invalid_state", ""}},
-		{"unchecked", "", [6]string{"", "", "", "", "invalid_state", ""}},
-		{"rejected", "", [6]string{"invalid_state", "invalid_state", "", "invalid_state", "invalid_state", ""}},
-		{"errored", "", [6]string{"invalid_state", "invalid_state", "", "invalid_state", "", ""}},
-		{"landing", "", [6]string{"invalid_state", "invalid_state", "invalid_state", "invalid_state", "invalid_state", "invalid_state"}},
+		{"waiting", "", [6]string{"invalid_state", "invalid_state", "ticket_busy", "ticket_busy", "ticket_busy", ""}},
+		{"working", "", [6]string{"invalid_state", "invalid_state", "ticket_busy", "ticket_busy", "ticket_busy", ""}},
+		{"validating", "", [6]string{"invalid_state", "invalid_state", "ticket_busy", "ticket_busy", "ticket_busy", ""}},
+		{"passed", "", [6]string{"", "", "", "", "invalid_state", ""}},
+		{"unvalidated", "", [6]string{"", "", "", "", "invalid_state", ""}},
+		{"failed", "", [6]string{"invalid_state", "invalid_state", "", "invalid_state", "invalid_state", ""}},
+		{"error", "", [6]string{"invalid_state", "invalid_state", "", "invalid_state", "", ""}},
+		{"merging", "", [6]string{"invalid_state", "invalid_state", "invalid_state", "invalid_state", "invalid_state", "invalid_state"}},
 		{"merged", "", [6]string{"repeat", "repeat", "gate_decided", "gate_decided", "gate_decided", "invalid_state"}},
 		{"cancelled", "", [6]string{"stopped", "stopped", "stopped", "stopped", "stopped", "repeat"}},
 		{"cancelled", "child", [6]string{"superseded", "superseded", "superseded", "superseded", "superseded", "repeat"}},
-		{"running", "", [6]string{"invalid_state", "invalid_state", "ticket_busy", "ticket_busy", "ticket_busy", "invalid_state"}},
-		{"waiting_gate", "", [6]string{"invalid_state", "invalid_state", "invalid_state", "invalid_state", "invalid_state", "invalid_state"}},
-		{"failed", "", [6]string{"invalid_state", "invalid_state", "invalid_state", "invalid_state", "invalid_state", "invalid_state"}},
 	} {
 		s := runstate.State{Status: c.status, SupersededBy: c.child, BaseSHA: "base", HeadSHA: head}
 		for i, a := range actions {
@@ -62,28 +59,28 @@ func TestPreconditionsV2(t *testing.T) {
 		edit                 func(*runstate.State, *Request)
 		want                 string
 	}{
-		{"merge without commits", "accepted", Merge, func(s *runstate.State, r *Request) { s.BaseSHA, r.BranchSHA = head, head }, "no_changes"},
-		{"merge other sha", "accepted", Merge, func(_ *runstate.State, r *Request) { r.SHA = "1234567" }, "stale_sha"},
-		{"merge onto moved branch", "unchecked", Merge, func(_ *runstate.State, r *Request) { r.BranchSHA = "latest" }, "stale_branch"},
-		{"merge moved ref", "accepted", Merge, func(_ *runstate.State, r *Request) { r.ArchivedSHA = "other" }, "ref_mismatch"},
-		{"dirty merge", "accepted", Merge, func(_ *runstate.State, r *Request) { r.RepoDirty = true }, "dirty_repo"},
-		{"dirty approve", "unchecked", Approve, func(_ *runstate.State, r *Request) { r.RepoDirty = true }, "dirty_repo"},
-		{"merge with busy sibling", "accepted", Merge, func(_ *runstate.State, r *Request) { r.TicketBusy = true }, ""},
+		{"merge without commits", "passed", Merge, func(s *runstate.State, r *Request) { s.BaseSHA, r.BranchSHA = head, head }, "no_changes"},
+		{"merge other sha", "passed", Merge, func(_ *runstate.State, r *Request) { r.SHA = "1234567" }, "stale_sha"},
+		{"merge onto moved branch", "unvalidated", Merge, func(_ *runstate.State, r *Request) { r.BranchSHA = "latest" }, "stale_branch"},
+		{"merge moved ref", "passed", Merge, func(_ *runstate.State, r *Request) { r.ArchivedSHA = "other" }, "ref_mismatch"},
+		{"dirty merge", "passed", Merge, func(_ *runstate.State, r *Request) { r.RepoDirty = true }, "dirty_repo"},
+		{"dirty approve", "unvalidated", Approve, func(_ *runstate.State, r *Request) { r.RepoDirty = true }, "dirty_repo"},
+		{"merge with busy sibling", "passed", Merge, func(_ *runstate.State, r *Request) { r.TicketBusy = true }, ""},
 		{"merge other sha again", "merged", Merge, func(_ *runstate.State, r *Request) { r.SHA = "1234567" }, "gate_decided"},
-		{"revise with busy sibling", "rejected", Revise, func(_ *runstate.State, r *Request) { r.TicketBusy = true }, "ticket_busy"},
-		{"revise other sha", "rejected", Revise, func(_ *runstate.State, r *Request) { r.SHA = "1234567" }, "stale_sha"},
-		{"revise review-only", "rejected", Revise, func(_ *runstate.State, r *Request) { r.HasChange = false }, "no_change_step"},
-		{"revise without comment", "rejected", Revise, func(_ *runstate.State, r *Request) { r.Comment = " \t" }, "comment_required"},
-		{"revise without commits", "errored", Revise, func(s *runstate.State, _ *Request) { s.BaseSHA = head }, ""},
-		{"update with busy sibling", "accepted", Update, func(_ *runstate.State, r *Request) { r.TicketBusy = true }, "ticket_busy"},
-		{"update other sha", "accepted", Update, func(_ *runstate.State, r *Request) { r.SHA = "1234567" }, "stale_sha"},
-		{"update without commits", "accepted", Update, func(s *runstate.State, _ *Request) { s.BaseSHA = head }, "no_changes"},
-		{"update current branch", "accepted", Update, func(_ *runstate.State, r *Request) { r.BranchSHA = "base" }, "not_stale"},
-		{"update changed workflow", "unchecked", Update, func(_ *runstate.State, r *Request) { r.WorkflowChanged = true }, "workflow_changed"},
-		{"resume with busy sibling", "errored", Resume, func(_ *runstate.State, r *Request) { r.TicketBusy = true }, "ticket_busy"},
-		{"resume invalid workflow", "errored", Resume, func(s *runstate.State, _ *Request) { s.Reason = runstate.WorkflowInvalid }, "invalid_state"},
-		{"resume interrupted", "errored", Resume, func(s *runstate.State, _ *Request) { s.Reason = runstate.Interrupted }, ""},
-		{"unknown action", "accepted", "land", func(*runstate.State, *Request) {}, "usage_error"},
+		{"revise with busy sibling", "failed", Revise, func(_ *runstate.State, r *Request) { r.TicketBusy = true }, "ticket_busy"},
+		{"revise other sha", "failed", Revise, func(_ *runstate.State, r *Request) { r.SHA = "1234567" }, "stale_sha"},
+		{"revise review-only", "failed", Revise, func(_ *runstate.State, r *Request) { r.HasChange = false }, "no_change_step"},
+		{"revise without comment", "failed", Revise, func(_ *runstate.State, r *Request) { r.Comment = " \t" }, "comment_required"},
+		{"revise without commits", "error", Revise, func(s *runstate.State, _ *Request) { s.BaseSHA = head }, ""},
+		{"update with busy sibling", "passed", Update, func(_ *runstate.State, r *Request) { r.TicketBusy = true }, "ticket_busy"},
+		{"update other sha", "passed", Update, func(_ *runstate.State, r *Request) { r.SHA = "1234567" }, "stale_sha"},
+		{"update without commits", "passed", Update, func(s *runstate.State, _ *Request) { s.BaseSHA = head }, "no_changes"},
+		{"update current branch", "passed", Update, func(_ *runstate.State, r *Request) { r.BranchSHA = "base" }, "not_stale"},
+		{"update changed workflow", "unvalidated", Update, func(_ *runstate.State, r *Request) { r.WorkflowChanged = true }, "workflow_changed"},
+		{"resume with busy sibling", "error", Resume, func(_ *runstate.State, r *Request) { r.TicketBusy = true }, "ticket_busy"},
+		{"resume invalid workflow", "error", Resume, func(s *runstate.State, _ *Request) { s.Reason = runstate.WorkflowInvalid }, "invalid_state"},
+		{"resume interrupted", "error", Resume, func(s *runstate.State, _ *Request) { s.Reason = runstate.Interrupted }, ""},
+		{"unknown action", "passed", "land", func(*runstate.State, *Request) {}, "usage_error"},
 	} {
 		s := runstate.State{Status: c.status, BaseSHA: "base", HeadSHA: head}
 		r := eligibleV2(c.action)
@@ -92,7 +89,7 @@ func TestPreconditionsV2(t *testing.T) {
 			t.Errorf("%s: %+v, want %q", c.name, got, c.want)
 		}
 	}
-	s := runstate.State{Status: runstate.Accepted, BaseSHA: "base", HeadSHA: head}
+	s := runstate.State{Status: runstate.Passed, BaseSHA: "base", HeadSHA: head}
 	for _, a := range []string{Merge, Approve, Revise, Update} {
 		for _, sha := range []string{"", head[:6], head + "a", strings.ToUpper(head), "abcdefg"} {
 			r := eligibleV2(a)
