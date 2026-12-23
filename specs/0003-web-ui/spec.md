@@ -111,6 +111,7 @@ Both are display-only. Events, replay, and gate rules do not change.
 | `GET …/diff.patch`, `GET …/artifacts/<file>` | Unchanged |
 | `GET /static/style-<hash>.css` | Stylesheet, cached forever (§7) |
 | `GET /static/style.css` | Redirect to the current stylesheet |
+| `GET /status.json` | The `gm --json status` envelope, byte for byte, with `Cache-Control: no-store` |
 | `POST /projects/<p>/runs/<r>/{merge,approve,revise,update,resume,stop}` | Unchanged; `approve` stays an alias of `merge` |
 
 `<p>`, `<t>`, and `<r>` are stored IDs, so old links keep working. No route creates a ticket or starts a new run of one.

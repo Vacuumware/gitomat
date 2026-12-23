@@ -4,8 +4,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -33,13 +31,6 @@ type output struct {
 	hint string
 
 	written bool
-}
-
-// envelope is the single JSON object written to stdout with --json (spec §6.1).
-type envelope struct {
-	OK    bool       `json:"ok"`
-	Data  any        `json:"data,omitempty"`
-	Error *app.Error `json:"error,omitempty"`
 }
 
 // conflictCodes exit with status 2; every other error code exits with 1 (spec §6.2).
@@ -71,7 +62,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer, lookupEnv fu
 
 func writeOutput(stdout io.Writer, jsonOut bool, out output) {
 	if jsonOut {
-		writeJSON(stdout, envelope{OK: true, Data: out.data})
+		app.WriteJSON(stdout, app.Envelope{OK: true, Data: out.data})
 	} else {
 		io.WriteString(stdout, out.text)
 	}
@@ -191,12 +182,9 @@ func usageErrorf(format string, args ...any) error {
 }
 
 func writeError(stdout, stderr io.Writer, jsonOut bool, err error) int {
-	var appErr *app.Error
-	if !errors.As(err, &appErr) {
-		appErr = app.Errorf(app.CodeIO, "%v", err)
-	}
+	appErr := app.AsError(err)
 	if jsonOut {
-		writeJSON(stdout, envelope{Error: appErr})
+		app.WriteJSON(stdout, app.Envelope{Error: appErr})
 	} else {
 		fmt.Fprintf(stderr, "gm: %s: %s\n", appErr.Code, strings.TrimRight(appErr.Message, "\n"))
 	}
@@ -204,10 +192,4 @@ func writeError(stdout, stderr io.Writer, jsonOut bool, err error) int {
 		return 2
 	}
 	return 1
-}
-
-func writeJSON(w io.Writer, v any) {
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	enc.Encode(v)
 }

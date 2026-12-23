@@ -109,6 +109,7 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.allTickets)
+	mux.HandleFunc("GET /status.json", s.statusJSON)
 	mux.HandleFunc("GET "+stylesheetPath, serveStylesheet)
 	mux.Handle("GET /static/style.css", http.RedirectHandler(stylesheetPath, http.StatusFound))
 	mux.HandleFunc("GET /projects/{project}", s.projectTickets)
@@ -390,11 +391,27 @@ func (s *server) errorStatus(err error) int {
 }
 
 func errorCode(err error) string {
-	var appErr *app.Error
-	if errors.As(err, &appErr) {
-		return appErr.Code
+	return app.AsError(err).Code
+}
+
+// statusJSON serves the envelope that gm --json status prints, for clients
+// that poll it.
+func (s *server) statusJSON(w http.ResponseWriter, r *http.Request) {
+	status, env := http.StatusOK, app.Envelope{OK: true}
+	res, err := app.Status(r.Context(), s.st, s.getenv, "", false)
+	if err != nil {
+		status, env = s.errorStatus(err), app.Envelope{Error: app.AsError(err)}
+	} else {
+		env.Data = res
 	}
-	return app.CodeIO
+	var body bytes.Buffer
+	if err := app.WriteJSON(&body, env); err != nil {
+		s.log.Print(err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeText(w, r, status, "application/json", body.Bytes())
 }
 
 func (s *server) resume(ctx context.Context, req app.ActionRequest, runID string) (string, error) {

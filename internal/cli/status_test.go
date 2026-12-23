@@ -73,6 +73,19 @@ func TestStatusPlainList(t *testing.T) {
 	}
 }
 
+// TestStatusJSONBytes pins the exact --json encoding: one line, no HTML
+// escaping, and a trailing newline.
+func TestStatusJSONBytes(t *testing.T) {
+	h := newHarness(t)
+	if r := h.run("--json", "status"); r.code != 0 || r.stdout != `{"ok":true,"data":{"projects":[]}}`+"\n" {
+		t.Errorf("exit %d %q", r.code, r.stdout)
+	}
+	want := `{"ok":false,"error":{"code":"usage_error","message":"invalid project name \"Bad<&>\""}}` + "\n"
+	if r := h.run("--json", "status", "Bad<&>"); r.code != 1 || r.stdout != want {
+		t.Errorf("exit %d %q", r.code, r.stdout)
+	}
+}
+
 func TestPlainRunRendering(t *testing.T) {
 	text := runText(app.RunDetail{
 		RunSummary: app.RunSummary{
