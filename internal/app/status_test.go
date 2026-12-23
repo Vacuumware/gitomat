@@ -69,7 +69,7 @@ func TestStatusWithoutProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if data, _ := json.Marshal(res); string(data) != `{"projects":[]}` {
+	if data, _ := json.Marshal(res); string(data) != `{"projects":[],"overall":{"running":false,"needs_attention":false}}` {
 		t.Fatalf("status = %s", data)
 	}
 	if _, err := os.Stat(st.Root); !os.IsNotExist(err) {
@@ -126,6 +126,80 @@ func TestStatusListsRuns(t *testing.T) {
 	if p := f.status("demo", false).Projects[0]; !p.Runs[1].Stale || p.Runs[0].Stale {
 		t.Fatalf("stale = %+v", p.Runs)
 	}
+}
+
+func TestOverallLampRules(t *testing.T) {
+	t.Parallel()
+	const a, b = "aaaaaaa", "bbbbbbb"
+	for _, c := range []struct {
+		state, base, head string
+		stale, unread     bool
+		want              Overall
+	}{
+		{state: runstate.Queued, want: Overall{Running: true}},
+		{state: runstate.Changing, want: Overall{Running: true}},
+		{state: runstate.Checking, want: Overall{Running: true}},
+		{state: runstate.Landing, want: Overall{Running: true}},
+		{state: runstate.Running, want: Overall{Running: true}},
+		{state: runstate.WaitingGate, want: Overall{Running: true, NeedsAttention: true}},
+		{state: runstate.Merged},
+		{state: runstate.Cancelled},
+		{state: runstate.Superseded},
+		{state: runstate.Accepted, base: a, head: a},
+		{state: runstate.Unchecked, base: a, head: a},
+		{state: runstate.Accepted, base: a, head: b, want: Overall{NeedsAttention: true}},
+		{state: runstate.Unchecked, base: a, head: b, want: Overall{NeedsAttention: true}},
+		{state: runstate.Accepted, base: a, head: a, stale: true, want: Overall{NeedsAttention: true}},
+		{state: runstate.Rejected, want: Overall{NeedsAttention: true}},
+		{state: runstate.Errored, want: Overall{NeedsAttention: true}},
+		{state: runstate.Failed, want: Overall{NeedsAttention: true}},
+		{state: "mystery", want: Overall{NeedsAttention: true}},
+		{unread: true, want: Overall{NeedsAttention: true}},
+	} {
+		r := runView{summary: RunSummary{State: c.state, BaseSHA: c.base, HeadSHA: c.head, Stale: c.stale}}
+		if c.unread {
+			r = runView{err: errors.New("corrupt log")}
+		}
+		var got Overall
+		got.add(r)
+		if got != c.want {
+			t.Errorf("%+v: overall = %+v, want %+v", c, got, c.want)
+		}
+	}
+}
+
+func TestStatusOverall(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	check := func(running, attention bool) {
+		t.Helper()
+		want := Overall{Running: running, NeedsAttention: attention}
+		for _, project := range []string{"", "demo"} {
+			if got := f.status(project, false).Overall; got != want {
+				t.Fatalf("status %q: overall = %+v, want %+v", project, got, want)
+			}
+		}
+	}
+	check(false, false)
+
+	queued := f.runNew("ticket-001")
+	check(true, false)
+	if _, err := f.stop(queued); err != nil {
+		t.Fatal(err)
+	}
+	check(false, false)
+
+	settled := f.runNew(f.newTicket("Nothing to merge"))
+	f.accept(settled, f.load(settled).state.HeadSHA)
+	check(false, false)
+
+	failed := f.runNew(f.newTicket("Failed"))
+	f.appendEvents(failed, runstate.Event{Event: runstate.RunStarted},
+		runstate.Event{Event: runstate.RunFailed, Reason: runstate.RunnerError})
+	if ids := runIDsOf(f.status("demo", false).Projects[0].Runs); slices.Contains(ids, failed) {
+		t.Fatalf("default listing includes the failed run: %v", ids)
+	}
+	check(false, true)
 }
 
 func TestStatusReportsProblemsWithoutHidingRuns(t *testing.T) {

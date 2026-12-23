@@ -84,6 +84,11 @@ type TicketDetail struct {
 - **`EvaluatorVerdict`** gains `runner` from the existing event (omitted for command evaluators). §6 needs it to tell agent text from command output.
 - **Phase rule**: a pure function over replayed states in `internal/runstate`, tested without files or Git.
 - **State label and lineage text** (§4): methods on `RunSummary`, used by both adapters. The CLI prints the label as it is; the web UI maps it to a plain-English badge (§7).
+- **`StatusResult`** gains `overall`: `{"running": bool, "needs_attention": bool}`, computed once in `internal/app` over every run of the projects in scope, including finished runs that the listing leaves out. It follows the status lamp rules on each run's listed fields:
+  - busy: `queued`, `changing`, `checking`, `landing`, `waiting_gate`, `running`.
+  - settled: `merged`, `cancelled`, or `superseded`; or `accepted` or `unchecked` with `head_sha` equal to `base_sha` and `stale` false.
+  - needs attention: `waiting_gate`, or neither busy nor settled, including any unknown state and a run whose log cannot be read.
+  - `running` is true if any run is busy; `needs_attention` if any run needs attention.
 
 All `--json` changes add fields; none is renamed, removed, or given a new meaning. One behaviour changes: `gm ticket list` and `gm ticket show` currently fail on an invalid ticket file. They now report it as a problem and exit 0, like `gm status` does for a corrupt run.
 
@@ -111,7 +116,7 @@ Both are display-only. Events, replay, and gate rules do not change.
 | `GET …/diff.patch`, `GET …/artifacts/<file>` | Unchanged |
 | `GET /static/style-<hash>.css` | Stylesheet, cached forever (§7) |
 | `GET /static/style.css` | Redirect to the current stylesheet |
-| `GET /status.json` | The `gm --json status` envelope, byte for byte, with `Cache-Control: no-store` |
+| `GET /status.json` | The `gm --json status` envelope, byte for byte, with `Cache-Control: no-store`, including its `overall` (below) |
 | `POST /projects/<p>/runs/<r>/{merge,approve,revise,update,resume,stop}` | Unchanged; `approve` stays an alias of `merge` |
 
 `<p>`, `<t>`, and `<r>` are stored IDs, so old links keep working. No route creates a ticket or starts a new run of one.

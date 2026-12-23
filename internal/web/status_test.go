@@ -2,9 +2,11 @@ package web_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -24,6 +26,21 @@ func (f *fixture) gmJSONStatus() string {
 	return stdout.String()
 }
 
+// overallOf returns the overall object of a status envelope, or nil if there
+// is none.
+func overallOf(t *testing.T, envelope string) map[string]any {
+	t.Helper()
+	var env struct {
+		Data struct {
+			Overall map[string]any `json:"overall"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(envelope), &env); err != nil {
+		t.Fatal(err)
+	}
+	return env.Data.Overall
+}
+
 func TestStatusJSON(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -37,6 +54,9 @@ func TestStatusJSON(t *testing.T) {
 	}
 	if got := rec.Body.String(); got != want {
 		t.Errorf("body differs from gm --json status\n got %s\nwant %s", got, want)
+	}
+	if got, want := overallOf(t, rec.Body.String()), overallOf(t, want); got == nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("overall = %v, want %v", got, want)
 	}
 	for header, value := range map[string]string{
 		"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": csp,

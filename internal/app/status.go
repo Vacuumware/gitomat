@@ -103,11 +103,51 @@ type ProjectStatus struct {
 // StatusResult is the payload of `gm status [<project>]`.
 type StatusResult struct {
 	Projects []ProjectStatus `json:"projects"`
+	Overall  Overall         `json:"overall"`
+}
+
+// Overall sums up every run of the projects in scope, including finished runs
+// that the listing leaves out, so a status lamp needs no rules of its own.
+type Overall struct {
+	Running        bool `json:"running"`
+	NeedsAttention bool `json:"needs_attention"`
+}
+
+// add folds one run into o. A run that could not be read is in an unknown
+// state, so it needs attention.
+func (o *Overall) add(r runView) {
+	if r.err != nil {
+		o.NeedsAttention = true
+		return
+	}
+	busy := lampBusy(r.summary.State)
+	o.Running = o.Running || busy
+	o.NeedsAttention = o.NeedsAttention || r.summary.State == runstate.WaitingGate || (!busy && !lampSettled(r.summary))
+}
+
+// lampBusy and lampSettled are the status lamp rules. They judge a run by its
+// listed fields, so a client reading those fields comes to the same result.
+func lampBusy(state string) bool {
+	switch state {
+	case runstate.Queued, runstate.Changing, runstate.Checking, runstate.Landing, runstate.WaitingGate, runstate.Running:
+		return true
+	}
+	return false
+}
+
+func lampSettled(s RunSummary) bool {
+	switch s.State {
+	case runstate.Merged, runstate.Cancelled, runstate.Superseded:
+		return true
+	case runstate.Accepted, runstate.Unchecked:
+		return s.HeadSHA == s.BaseSHA && !s.Stale
+	}
+	return false
 }
 
 // Status reports one project, or every registered project in name order when
 // project is empty, with its active runs, newest first. all includes finished
-// runs.
+// runs; Overall covers every run either way.
 func Status(ctx context.Context, st *store.Store, getenv func(string) string, project string, all bool) (StatusResult, error) {
 	names, err := projectNames(st, project)
 	if err != nil {
@@ -115,7 +155,7 @@ func Status(ctx context.Context, st *store.Store, getenv func(string) string, pr
 	}
 	res := StatusResult{Projects: []ProjectStatus{}}
 	for _, name := range names {
-		p, err := projectStatus(ctx, st, getenv, name, all)
+		p, err := projectStatus(ctx, st, getenv, name, all, &res.Overall)
 		if err != nil {
 			return StatusResult{}, err
 		}
@@ -124,7 +164,7 @@ func Status(ctx context.Context, st *store.Store, getenv func(string) string, pr
 	return res, nil
 }
 
-func projectStatus(ctx context.Context, st *store.Store, getenv func(string) string, name string, all bool) (ProjectStatus, error) {
+func projectStatus(ctx context.Context, st *store.Store, getenv func(string) string, name string, all bool, overall *Overall) (ProjectStatus, error) {
 	p, err := loadProject(ctx, st, getenv, name, "")
 	if err != nil {
 		return ProjectStatus{}, err
@@ -143,6 +183,7 @@ func projectStatus(ctx context.Context, st *store.Store, getenv func(string) str
 		res.Workflows = refs
 	}
 	for _, r := range p.runs {
+		overall.add(r)
 		if r.err != nil {
 			problem(r.err)
 		} else if all || !r.state.Final() {
