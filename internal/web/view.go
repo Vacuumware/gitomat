@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/gate"
@@ -38,6 +39,13 @@ var templateFuncs = template.FuncMap{
 	"markdown":     markdown.Render,
 	"agentText":    agentText,
 	"trim":         strings.TrimSpace,
+	"text":         newText,
+	"stepName":     stepName,
+}
+
+// stepName names the evaluator of v as the trace names its stage.
+func stepName(v app.EvaluatorVerdict) string {
+	return runstate.Span{Kind: runstate.SpanEvaluator, Step: v.Step, Evaluator: v.Evaluator}.Name()
 }
 
 func shortSHA(sha string) string { return sha[:min(7, len(sha))] }
@@ -200,14 +208,17 @@ func (r ticketRow) PassedSteps() int {
 	return n
 }
 
-// stepLeds maps step statuses to the status LEDs of the stylesheet. The LED
-// carries the status as text too, so it is never told by colour alone.
+// stepLeds maps step and trace statuses to the status LEDs of the stylesheet.
+// The LED carries the status as text too, so it is never told by colour alone.
+// The final stage of a trace has the run state as its status.
 var stepLeds = map[string]string{
 	runstate.StepRunning: "sb-led--running",
 	runstate.StepPassed:  "sb-led--ok",
 	runstate.StepFail:    "sb-led--error",
+	runstate.StepError:   "sb-led--error",
 	runstate.StepWaiting: "sb-led--inactive",
 	runstate.StepSkipped: "sb-led--inactive",
+	runstate.Unvalidated: "sb-led--pending",
 }
 
 type ticketGroup struct {
@@ -422,15 +433,165 @@ func (p *runPage) TicketHandle() string {
 	return ids.Ref{Project: p.Project, ID: p.TicketID}.Handle()
 }
 
-// EarlierRounds counts the distinct rounds with verdicts on earlier commits.
-func (p *runPage) EarlierRounds() int {
-	rounds := map[int]bool{}
-	for _, v := range p.Verdicts {
-		if v.Stale {
-			rounds[v.Round] = true
+// stage is a line of the Timeline or Validation card: a span of the run's
+// trace with the square of its status.
+type stage struct {
+	Name, Status, Duration string
+}
+
+func newStage(sp runstate.Span) stage {
+	return stage{Name: sp.Name(), Status: sp.Status, Duration: sp.DurationText()}
+}
+
+// round groups the stages of one round, and on the Validation card also the
+// verdicts given in it. Open says whether the round starts unfolded.
+type round struct {
+	Number   int
+	Stages   []stage
+	Verdicts []app.EvaluatorVerdict
+	Open     bool
+	ms       int64
+	live     bool
+}
+
+// Duration is the sum of the round's stages, or "" if it has none.
+func (r round) Duration() string {
+	if len(r.Stages) == 0 {
+		return ""
+	}
+	return runstate.DurationText(r.ms, r.live)
+}
+
+// roundList keeps rounds in the order they were first named.
+type roundList []round
+
+func (rs *roundList) get(number int) *round {
+	for i := range *rs {
+		if (*rs)[i].Number == number {
+			return &(*rs)[i]
 		}
 	}
-	return len(rounds)
+	*rs = append(*rs, round{Number: number})
+	return &(*rs)[len(*rs)-1]
+}
+
+func (r *round) add(sp runstate.Span) {
+	r.Stages = append(r.Stages, newStage(sp))
+	r.ms += sp.DurationMS
+	r.live = r.live || sp.Live
+}
+
+// sorted returns the rounds with round 1 first.
+func (rs roundList) sorted() []round {
+	slices.SortStableFunc(rs, func(a, b round) int { return a.Number - b.Number })
+	return rs
+}
+
+// timeline is the trace of a run as the Timeline card shows it: the waiting
+// before the first step, the steps by round, and the stages after the last
+// step, such as the final waiting on people.
+type timeline struct {
+	Total         string
+	Before, After []stage
+	Rounds        []round
+}
+
+func isStepSpan(sp runstate.Span) bool {
+	return sp.Kind == runstate.SpanChange || sp.Kind == runstate.SpanEvaluator
+}
+
+// newTimeline arranges trace for the Timeline card, or returns nil for an empty
+// trace. A stage between two steps, such as an error the run was resumed from,
+// stays in the round of the step before it.
+func newTimeline(trace []runstate.Span) *timeline {
+	if len(trace) == 0 {
+		return nil
+	}
+	var ms int64
+	live := false
+	for _, sp := range trace {
+		ms += sp.DurationMS
+		live = live || sp.Live
+	}
+	t := &timeline{Total: runstate.DurationText(ms, live)}
+	first := slices.IndexFunc(trace, isStepSpan)
+	if first < 0 {
+		t.Before = stages(trace)
+		return t
+	}
+	last := len(trace) - 1
+	for !isStepSpan(trace[last]) {
+		last--
+	}
+	t.Before, t.After = stages(trace[:first]), stages(trace[last+1:])
+	var rounds roundList
+	current := trace[first].Round
+	for _, sp := range trace[first : last+1] {
+		if isStepSpan(sp) {
+			current = sp.Round
+		}
+		rounds.get(current).add(sp)
+	}
+	t.Rounds = rounds.sorted()
+	return t
+}
+
+func stages(spans []runstate.Span) []stage {
+	res := make([]stage, 0, len(spans))
+	for _, sp := range spans {
+		res = append(res, newStage(sp))
+	}
+	return res
+}
+
+// newValidation arranges the evaluator stages of trace and the verdicts by
+// round for the Validation card. The latest round starts unfolded.
+func newValidation(trace []runstate.Span, verdicts []app.EvaluatorVerdict) []round {
+	var rounds roundList
+	for _, sp := range trace {
+		if sp.Kind == runstate.SpanEvaluator {
+			rounds.get(sp.Round).add(sp)
+		}
+	}
+	for _, v := range verdicts {
+		r := rounds.get(v.Round)
+		r.Verdicts = append(r.Verdicts, v)
+	}
+	res := rounds.sorted()
+	if len(res) > 0 {
+		res[len(res)-1].Open = true
+	}
+	return res
+}
+
+// Timeline is the Timeline card of the run, or nil without a trace.
+func (p *runPage) Timeline() *timeline { return newTimeline(p.Trace) }
+
+// Validation is the Validation card of the run, Round 1 first.
+func (p *runPage) Validation() []round { return newValidation(p.Trace, p.Verdicts) }
+
+// A summary or finding with more than longTextRunes characters, or with at
+// least longTextLines line breaks, is cut at three lines until the reader
+// unfolds it. Whether a text fills three lines depends on the screen, which
+// only the browser knows, so shorter texts are never cut.
+const (
+	longTextRunes = 160
+	longTextLines = 3
+)
+
+// text is a summary or finding as the Validation card shows it. Markdown says
+// whether an agent wrote it; Long whether it is cut at first.
+type text struct {
+	Text           string
+	Markdown, Long bool
+}
+
+func newText(s string, agent bool) text {
+	// Leading indentation is Markdown syntax (an indented code block), so only
+	// the measurement uses the trimmed text.
+	trimmed := strings.TrimSpace(s)
+	long := utf8.RuneCountInString(trimmed) > longTextRunes || strings.Count(trimmed, "\n") >= longTextLines
+	return text{Text: s, Markdown: agent, Long: long}
 }
 
 func (p *runPage) setDiff(diff app.RunDiffResult) {

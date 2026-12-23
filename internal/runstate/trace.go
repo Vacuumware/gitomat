@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
 // Kinds of trace spans. A queue span is the time a run is waiting; an outcome
@@ -19,12 +21,18 @@ const (
 // outcome span started in; the span lasts through any merge attempts until the
 // run is merged, stopped, superseded, or resumed. A live span has not ended:
 // its duration runs up to the time the trace was taken, and EndedAt is zero.
+//
+// Status says how the stage went. A step span is running while live, then
+// passed, failed, or error by the outcome of its step; it is error if the run
+// errored during it and skipped if the run was cancelled during it. A queue
+// span is waiting, and an outcome span has its State.
 type Span struct {
 	Kind       string    `json:"kind"`
 	Step       string    `json:"step,omitempty"`
 	Evaluator  string    `json:"evaluator,omitempty"`
 	Round      int       `json:"round,omitempty"`
 	State      string    `json:"state,omitempty"`
+	Status     string    `json:"status"`
 	StartedAt  time.Time `json:"started_at"`
 	EndedAt    time.Time `json:"ended_at,omitzero"`
 	DurationMS int64     `json:"duration_ms"`
@@ -66,13 +74,16 @@ func Trace(events []Event, now time.Time) []Span {
 		}
 		// A step span ends with the next event of any kind: its own finish, or
 		// whatever ended or interrupted it.
+		if step >= 0 {
+			spans[step].Status = endStatus(e, s.Status)
+		}
 		end(&step, e.TS)
 		if s.Status != before && (phase < 0 || !continues(spans[phase].Kind, s.Status)) {
 			end(&phase, e.TS)
 			if kind := phaseKind(s.Status); kind != "" && !e.TS.IsZero() {
-				sp := Span{Kind: kind, StartedAt: e.TS}
+				sp := Span{Kind: kind, Status: Waiting, StartedAt: e.TS}
 				if kind == SpanOutcome {
-					sp.State = s.Status
+					sp.State, sp.Status = s.Status, s.Status
 				}
 				phase = open(sp)
 			}
@@ -82,7 +93,7 @@ func Trace(events []Event, now time.Time) []Span {
 			end(&phase, e.TS)
 		}
 		if kind != "" && !e.TS.IsZero() {
-			sp := Span{Kind: kind, Step: e.Step, Round: e.Round, StartedAt: e.TS}
+			sp := Span{Kind: kind, Step: e.Step, Round: e.Round, Status: StepRunning, StartedAt: e.TS}
 			if kind == SpanEvaluator {
 				d, _ := decodeDetail(e)
 				sp.Evaluator = d.Evaluator
@@ -96,6 +107,29 @@ func Trace(events []Event, now time.Time) []Span {
 		}
 	}
 	return spans
+}
+
+// endStatus is the status of a step span that event e ended, which left the
+// run in status.
+func endStatus(e Event, status string) string {
+	switch {
+	case e.Event == ChangeFinished:
+		return StepPassed
+	case e.Event == EvaluatorFinished:
+		d, _ := decodeDetail(e)
+		switch d.Outcome {
+		case workflow.Pass:
+			return StepPassed
+		case workflow.Error:
+			return StepError
+		}
+		return StepFail
+	case status == Error:
+		return StepError
+	case status == Cancelled:
+		return StepSkipped
+	}
+	return StepFail
 }
 
 func elapsed(from, to time.Time) time.Duration {
@@ -137,20 +171,28 @@ func stepKind(event string) string {
 // Label names the stage for people, such as "review / review-codex · round 2",
 // "waiting", or the state of an outcome span, such as "passed".
 func (sp Span) Label() string {
+	name := sp.Name()
+	if (sp.Kind == SpanChange || sp.Kind == SpanEvaluator) && sp.Round > 0 {
+		name += fmt.Sprintf(" · round %d", sp.Round)
+	}
+	return name
+}
+
+// Name is the Label without the round, for lists that group stages by round.
+func (sp Span) Name() string {
 	switch sp.Kind {
 	case SpanQueue:
 		return Waiting
 	case SpanOutcome:
 		return sp.State
 	case SpanChange, SpanEvaluator:
-		name := sp.Step
-		if sp.Evaluator != "" && sp.Evaluator != sp.Step {
-			name += " / " + sp.Evaluator
+		switch {
+		case sp.Step == "":
+			return sp.Evaluator
+		case sp.Evaluator != "" && sp.Evaluator != sp.Step:
+			return sp.Step + " / " + sp.Evaluator
 		}
-		if sp.Round > 0 {
-			name += fmt.Sprintf(" · round %d", sp.Round)
-		}
-		return name
+		return sp.Step
 	}
 	return sp.Kind
 }
@@ -158,8 +200,14 @@ func (sp Span) Label() string {
 // DurationText is the duration in at most two units, such as "3m 12s", with
 // "so far" after it while the span is live.
 func (sp Span) DurationText() string {
-	text := formatDuration(time.Duration(sp.DurationMS) * time.Millisecond)
-	if sp.Live {
+	return DurationText(sp.DurationMS, sp.Live)
+}
+
+// DurationText formats ms milliseconds like Span.DurationText, for a span or
+// for a sum of spans that is still growing if live is set.
+func DurationText(ms int64, live bool) string {
+	text := formatDuration(time.Duration(ms) * time.Millisecond)
+	if live {
 		text += " so far"
 	}
 	return text

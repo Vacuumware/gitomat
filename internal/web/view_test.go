@@ -283,110 +283,244 @@ func TestOnlyAgentTextIsRendered(t *testing.T) {
 	}
 }
 
-// reviewBlock renders the run page of d and returns its Review block.
-func reviewBlock(t *testing.T, d app.RunDetail) string {
+// renderRun renders the run page of d.
+func renderRun(t *testing.T, d app.RunDetail) string {
 	t.Helper()
 	var page strings.Builder
 	if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(page.String(), "<script") {
-		t.Error("page has a script")
-	}
-	_, block, found := strings.Cut(page.String(), `<details class="sb-card gm-review"`)
-	block, _, closed := strings.Cut(block, `<section`)
-	if !found || !closed {
-		t.Fatalf("no review block in\n%s", page.String())
-	}
-	return block
-}
-
-func TestTimingCard(t *testing.T) {
-	render := func(d app.RunDetail) string {
-		t.Helper()
-		var page strings.Builder
-		if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
-			t.Fatal(err)
-		}
-		return page.String()
-	}
-	page := render(app.RunDetail{Trace: []runstate.Span{
-		{Kind: runstate.SpanQueue, DurationMS: 5000},
-		{Kind: runstate.SpanChange, Step: "implement", Round: 1, DurationMS: 61_000},
-		{Kind: runstate.SpanOutcome, State: runstate.Passed, DurationMS: 7_200_000, Live: true},
-	}})
-	_, timing, found := strings.Cut(page, `<h2 class="sb-card__title">Timing</h2>`)
-	timing, _, closed := strings.Cut(timing, `</section>`)
-	if !found || !closed {
-		t.Fatalf("no timing card in\n%s", page)
-	}
-	for _, want := range []string{
-		`<dl class="gm-facts gm-trace">`,
-		"<dt>waiting</dt><dd>5s</dd>",
-		"<dt>implement · round 1</dt><dd>1m 01s</dd>",
-		"<dt>passed</dt><dd>2h 00m so far</dd>",
-	} {
-		if !strings.Contains(timing, want) {
-			t.Errorf("missing %q in\n%s", want, timing)
-		}
-	}
-	if i, j := strings.Index(page, ">Timing</h2>"), strings.Index(page, `gm-review"`); i > j {
-		t.Error("the timing card follows the review block")
-	}
 	for _, banned := range []string{"<script", " style=", " onclick=", "http-equiv"} {
-		if strings.Contains(page, banned) {
+		if strings.Contains(page.String(), banned) {
 			t.Errorf("page contains %q", banned)
 		}
 	}
-	if strings.Contains(render(app.RunDetail{}), ">Timing</h2>") {
-		t.Error("a run without a trace has a timing card")
-	}
+	return page.String()
 }
 
-func TestReviewShowsCurrentResultsFirst(t *testing.T) {
-	old := []verdict.Finding{{Severity: "major", Message: "old finding"}}
-	block := reviewBlock(t, app.RunDetail{Verdicts: []app.EvaluatorVerdict{
-		{Evaluator: "old-a", Round: 1, Outcome: workflow.Fail, Stale: true, Findings: old},
-		{Evaluator: "old-b", Round: 1, Outcome: workflow.Pass, Stale: true},
-		{Evaluator: "old-c", Round: 2, Outcome: workflow.Error, Stale: true},
-		{Evaluator: "new-a", Round: 3, Outcome: workflow.Pass},
-		{Evaluator: "new-b", Round: 3, Outcome: workflow.Fail, Findings: []verdict.Finding{{Severity: "major", Message: "new finding"}}},
-		{Evaluator: "new-c", Round: 3, Outcome: workflow.Error},
-		{Evaluator: "new-d", Round: 3, Outcome: "other"},
-	}})
-	rest := block
-	for _, part := range []string{
-		`new-a <span class="sb-badge sb-badge--ok">pass</span>`,
-		`new-b <span class="sb-badge sb-badge--attention">fail</span>`, "new finding",
-		`new-c <span class="sb-badge sb-badge--error">error</span>`,
-		`new-d <span class="sb-badge">other</span>`,
-		`<details class="gm-earlier">`, "<summary>Earlier rounds (2)</summary>",
-		`old-a <span class="sb-badge">fail</span>`, "old finding",
-		`old-b <span class="sb-badge">pass</span>`,
-		`old-c <span class="sb-badge">error</span>`,
-		"</details>", "</details>",
-	} {
+// cardOf returns the card of page with the title, or "" if it has none.
+func cardOf(page, title string) string {
+	_, card, found := strings.Cut(page, `<h2 class="sb-card__title">`+title+`</h2>`)
+	card, _, closed := strings.Cut(card, `</section>`)
+	if !found || !closed {
+		return ""
+	}
+	return card
+}
+
+// validationCard renders the run page of d and returns its Validation card.
+func validationCard(t *testing.T, d app.RunDetail) string {
+	t.Helper()
+	page := renderRun(t, d)
+	card := cardOf(page, "Validation")
+	if card == "" {
+		t.Fatalf("no validation card in\n%s", page)
+	}
+	return card
+}
+
+// inOrder fails unless every part is in s, in order.
+func inOrder(t *testing.T, s string, parts ...string) {
+	t.Helper()
+	rest := s
+	for _, part := range parts {
 		_, after, ok := strings.Cut(rest, part)
 		if !ok {
-			t.Fatalf("%q is missing or out of order in\n%s", part, block)
+			t.Fatalf("%q is missing or out of order in\n%s", part, s)
 		}
 		rest = after
 	}
-	if strings.Contains(block, "stale") {
-		t.Errorf("review block has a stale marker:\n%s", block)
+}
+
+func square(name, status, class string) string {
+	return `<span class="sb-led ` + class + `" title="` + name + `: ` + status + `"><span class="sb-led__dot" role="img" aria-label="` + name + `: ` + status + `"></span></span>`
+}
+
+func stageLine(name, status, class, duration string) string {
+	return `<li class="gm-stage">` + square(name, status, class) + ` <span class="gm-stage__name">` + name + `</span> <span class="gm-duration">` + duration + `</span></li>`
+}
+
+func TestTimelineCard(t *testing.T) {
+	page := renderRun(t, app.RunDetail{Trace: []runstate.Span{
+		{Kind: runstate.SpanQueue, Status: runstate.Waiting, DurationMS: 5000},
+		{Kind: runstate.SpanChange, Step: "implement", Round: 1, Status: runstate.StepPassed, DurationMS: 61_000},
+		{Kind: runstate.SpanEvaluator, Step: "review", Evaluator: "codex", Round: 1, Status: runstate.StepFail, DurationMS: 30_000},
+		{Kind: runstate.SpanChange, Step: "implement", Round: 2, Status: runstate.StepPassed, DurationMS: 20_000},
+		{Kind: runstate.SpanEvaluator, Step: "review", Evaluator: "codex", Round: 2, Status: runstate.StepError, DurationMS: 10_000},
+		{Kind: runstate.SpanOutcome, State: runstate.Unvalidated, Status: runstate.Unvalidated, DurationMS: 7_200_000, Live: true},
+	}})
+	timeline := cardOf(page, "Timeline")
+	if timeline == "" {
+		t.Fatalf("no timeline card in\n%s", page)
+	}
+	inOrder(t, page, ">Run</h2>", ">Timeline</h2>", ">Validation</h2>")
+	inOrder(t, timeline,
+		`<span class="sb-card__meta">2h 02m so far</span>`,
+		stageLine("waiting", "waiting", "sb-led--inactive", "5s"),
+		`<details class="gm-round">`, `<summary class="gm-round__line"><span class="gm-round__name">Round 1</span>`,
+		`<span class="gm-squares">`+square("implement", "passed", "sb-led--ok")+square("review / codex", "failed", "sb-led--error")+`</span>`,
+		`<span class="gm-duration">1m 31s</span></summary>`,
+		stageLine("implement", "passed", "sb-led--ok", "1m 01s"),
+		stageLine("review / codex", "failed", "sb-led--error", "30s"),
+		"</details>",
+		`<details class="gm-round">`, `<span class="gm-round__name">Round 2</span>`,
+		square("review / codex", "error", "sb-led--error"), `<span class="gm-duration">30s</span></summary>`,
+		stageLine("implement", "passed", "sb-led--ok", "20s"),
+		"</details>",
+		stageLine("unvalidated", "unvalidated", "sb-led--pending", "2h 00m so far"),
+	)
+	if strings.Contains(timeline, " open>") {
+		t.Errorf("a round of the timeline starts open:\n%s", timeline)
+	}
+	if cardOf(renderRun(t, app.RunDetail{}), "Timeline") != "" {
+		t.Error("a run without a trace has a timeline card")
 	}
 }
 
-func TestReviewWithoutEarlierRounds(t *testing.T) {
-	block := reviewBlock(t, app.RunDetail{Verdicts: []app.EvaluatorVerdict{{Evaluator: "test", Outcome: workflow.Pass}}})
-	if strings.Contains(block, "gm-earlier") {
-		t.Errorf("review block has earlier rounds:\n%s", block)
+func TestNewTimeline(t *testing.T) {
+	span := func(kind, step string, round int, status string, seconds int64) runstate.Span {
+		sp := runstate.Span{Kind: kind, Step: step, Round: round, Status: status, DurationMS: seconds * 1000}
+		if kind == runstate.SpanOutcome {
+			sp.State = status
+		}
+		return sp
+	}
+	names := func(stages []stage) []string {
+		res := []string{}
+		for _, s := range stages {
+			res = append(res, s.Name+" "+s.Status+" "+s.Duration)
+		}
+		return res
+	}
+	if newTimeline(nil) != nil {
+		t.Error("an empty trace has a timeline")
+	}
+
+	waiting := newTimeline([]runstate.Span{{Kind: runstate.SpanQueue, Status: runstate.Waiting, DurationMS: 3000, Live: true}})
+	if waiting.Total != "3s so far" || len(waiting.Rounds) != 0 || !slices.Equal(names(waiting.Before), []string{"waiting waiting 3s so far"}) {
+		t.Errorf("waiting run: %+v", waiting)
+	}
+
+	// The run errored in round 1, was resumed, and stopped in round 2.
+	resumed := newTimeline([]runstate.Span{
+		span(runstate.SpanQueue, "", 0, runstate.Waiting, 1),
+		span(runstate.SpanChange, "implement", 1, runstate.StepError, 2),
+		span(runstate.SpanOutcome, "", 0, runstate.Error, 3),
+		span(runstate.SpanQueue, "", 0, runstate.Waiting, 4),
+		span(runstate.SpanChange, "implement", 1, runstate.StepPassed, 5),
+		span(runstate.SpanChange, "implement", 2, runstate.StepSkipped, 6),
+	})
+	if resumed.Total != "21s" || len(resumed.After) != 0 || len(resumed.Rounds) != 2 {
+		t.Fatalf("resumed run: %+v", resumed)
+	}
+	if got, want := names(resumed.Rounds[0].Stages), []string{
+		"implement error 2s", "error error 3s", "waiting waiting 4s", "implement passed 5s",
+	}; !slices.Equal(got, want) {
+		t.Errorf("round 1 = %q, want %q", got, want)
+	}
+	if r := resumed.Rounds[1]; r.Number != 2 || r.Duration() != "6s" || len(r.Stages) != 1 {
+		t.Errorf("round 2 = %+v", r)
+	}
+}
+
+func TestValidationCard(t *testing.T) {
+	long := strings.Repeat("A long summary. ", 20)
+	card := validationCard(t, app.RunDetail{
+		Trace: []runstate.Span{
+			{Kind: runstate.SpanChange, Step: "implement", Round: 1, Status: runstate.StepPassed, DurationMS: 60_000},
+			{Kind: runstate.SpanEvaluator, Step: "test", Evaluator: "test", Round: 1, Status: runstate.StepPassed, DurationMS: 4000},
+			{Kind: runstate.SpanEvaluator, Step: "review", Evaluator: "codex", Round: 1, Status: runstate.StepFail, DurationMS: 50_000},
+			{Kind: runstate.SpanChange, Step: "implement", Round: 2, Status: runstate.StepPassed, DurationMS: 60_000},
+			{Kind: runstate.SpanEvaluator, Step: "test", Evaluator: "test", Round: 2, Status: runstate.StepPassed, DurationMS: 5000},
+			{Kind: runstate.SpanEvaluator, Step: "review", Evaluator: "codex", Round: 2, Status: runstate.StepRunning, DurationMS: 2000, Live: true},
+		},
+		Findings: []verdict.Finding{{Severity: "major"}},
+		Verdicts: []app.EvaluatorVerdict{
+			{Step: "test", Evaluator: "test", Round: 1, Outcome: workflow.Pass, Stale: true},
+			{Step: "review", Evaluator: "codex", Runner: "codex", Round: 1, Outcome: workflow.Fail, Stale: true, Summary: long,
+				Findings: []verdict.Finding{{Severity: "major", File: "a.go", Line: 3, Message: "old finding"}}},
+			{Step: "test", Evaluator: "test", Round: 2, Outcome: workflow.Pass, Summary: "ok"},
+		},
+	})
+	inOrder(t, card,
+		`<details class="gm-round">`, `<span class="gm-round__name">Round 1</span>`,
+		square("test", "passed", "sb-led--ok")+square("review / codex", "failed", "sb-led--error"),
+		`<span class="gm-duration">54s</span></summary>`,
+		stageLine("test", "passed", "sb-led--ok", "4s"),
+		stageLine("review / codex", "failed", "sb-led--error", "50s"),
+		`<h3 class="gm-verdict__title">test <span class="sb-badge">pass</span></h3>`,
+		`<h3 class="gm-verdict__title">review / codex <span class="sb-badge">fail</span></h3>`,
+		`<div class="gm-long">`, "A long summary.", `<details class="gm-more"><summary><span class="gm-more__label">show more</span></summary></details>`,
+		`<div class="gm-finding">`, `<p class="gm-finding__severity"><span class="sb-tag">major</span></p>`,
+		`<p class="gm-finding__where sb-mono">a.go:3</p>`, `<div class="gm-md"><p>old finding</p>`,
+		"</details>",
+		`<details class="gm-round" open>`, `<span class="gm-round__name">Round 2</span>`,
+		square("review / codex", "running", "sb-led--running"), `<span class="gm-duration">7s so far</span></summary>`,
+		`<h3 class="gm-verdict__title">test <span class="sb-badge sb-badge--ok">pass</span></h3>`,
+		`<p class="gm-text">ok</p>`,
+		"</details>",
+	)
+	if strings.Count(card, " open>") != 1 {
+		t.Errorf("only the latest round starts open:\n%s", card)
+	}
+	if strings.Contains(card, "implement") {
+		t.Errorf("the validation card lists a change step:\n%s", card)
+	}
+	if strings.Contains(card, `<p class="gm-text">ok</p>`+"\n<details") {
+		t.Errorf("a short summary is cut:\n%s", card)
+	}
+}
+
+func TestValidationCardHeading(t *testing.T) {
+	for _, state := range []string{runstate.Failed, runstate.Passed, runstate.Waiting} {
+		page := renderRun(t, app.RunDetail{RunSummary: app.RunSummary{State: state}, Findings: make([]verdict.Finding, 2)})
+		if !strings.Contains(page, `<h2 class="sb-card__title">Validation</h2></div>`) {
+			t.Errorf("%s run: the validation heading is not plain in\n%s", state, page)
+		}
+		if card := cardOf(page, "Validation"); !strings.Contains(card, `<p class="gm-empty">No checks or reviews yet.</p>`) {
+			t.Errorf("%s run without verdicts: %s", state, card)
+		}
+	}
+}
+
+func TestNewText(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		long bool
+	}{
+		{"short", false},
+		{strings.Repeat("x", longTextRunes), false},
+		{strings.Repeat("x", longTextRunes+1), true},
+		{strings.Repeat("ü", longTextRunes), false},
+		{"a\nb\nc", false},
+		{"a\nb\nc\nd", true},
+		{"  padded \n\n\n\n", false},
+	} {
+		if got := newText(c.text, false); got.Long != c.long {
+			t.Errorf("newText(%q).Long = %t, want %t", c.text, got.Long, c.long)
+		}
+	}
+}
+
+// TestIndentedCodeIsKept checks that an indented code block in an agent's text
+// stays code instead of becoming raw HTML that the renderer omits.
+func TestIndentedCodeIsKept(t *testing.T) {
+	const code = "    <div>"
+	if got := newText(code, true).Text; got != code {
+		t.Errorf("newText(%q).Text = %q", code, got)
+	}
+	card := validationCard(t, app.RunDetail{Verdicts: []app.EvaluatorVerdict{{
+		Evaluator: "review", Runner: "claude", Outcome: workflow.Fail, Summary: code,
+		Findings: []verdict.Finding{{Severity: "major", Message: code}},
+	}}})
+	if n := strings.Count(card, "&lt;div&gt;"); n != 2 {
+		t.Errorf("the indented code shows %d times, want 2, in\n%s", n, card)
 	}
 }
 
 func TestBlankSummaryIsOmitted(t *testing.T) {
 	for _, summary := range []string{"", " \n\t"} {
-		block := reviewBlock(t, app.RunDetail{
+		block := validationCard(t, app.RunDetail{
 			Verdicts: []app.EvaluatorVerdict{
 				{Evaluator: "command", Outcome: workflow.Pass, Summary: summary},
 				{Evaluator: "agent", Runner: "claude", Outcome: workflow.Pass, Summary: summary},
@@ -431,29 +565,6 @@ func TestStateBadges(t *testing.T) {
 		}
 		if got.String() != c.want {
 			t.Errorf("badge of %s = %s, want %s", label, &got, c.want)
-		}
-	}
-}
-
-func TestReviewBlock(t *testing.T) {
-	for _, c := range []struct {
-		state    string
-		findings int
-		want     string
-	}{
-		{runstate.Failed, 0, "<details class=\"sb-card gm-review\" open>\n<summary>Review · 0 findings</summary>"},
-		{runstate.Failed, 2, "<details class=\"sb-card gm-review\" open>\n<summary>Review · 2 findings</summary>"},
-		{runstate.Passed, 1, "<details class=\"sb-card gm-review\">\n<summary>Review · 1 finding</summary>"},
-		{runstate.Error, 2, "<details class=\"sb-card gm-review\">\n<summary>Review · 2 findings</summary>"},
-		{runstate.Waiting, 0, "<details class=\"sb-card gm-review\">\n<summary>Review · 0 findings</summary>"},
-	} {
-		detail := app.RunDetail{RunSummary: app.RunSummary{State: c.state}, Findings: make([]verdict.Finding, c.findings)}
-		var page strings.Builder
-		if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(detail, "")); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(page.String(), c.want) {
-			t.Errorf("%s run with %d findings: missing %q in\n%s", c.state, c.findings, c.want, &page)
 		}
 	}
 }
@@ -548,7 +659,7 @@ func TestFindingFilesHideWorktree(t *testing.T) {
 		t.Error("page shows the worktree path")
 	}
 	for _, file := range []string{"docs/a.go:3", "(worktree)", "b.go"} {
-		if want := `<span class="sb-mono">` + file + `</span>`; !strings.Contains(page.String(), want) {
+		if want := `<p class="gm-finding__where sb-mono">` + file + `</p>`; !strings.Contains(page.String(), want) {
 			t.Errorf("page lacks %s", want)
 		}
 	}

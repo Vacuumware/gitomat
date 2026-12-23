@@ -324,53 +324,61 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	}
 	check("update conflict", all(`<(?:span class="sb-card__meta"|li class="sb-mono"|code)>(.*?)</(?:span|li|code)>`, card(body, "Update conflict")), conflict)
 
-	const resultPattern = `<div class="gm-result">(.*?)</div>`
-	var reviews, actions, findings []string
-	var current, earlier []app.EvaluatorVerdict
-	for _, v := range d.Verdicts {
-		if v.Stale {
-			earlier = append(earlier, v)
-		} else {
-			current = append(current, v)
-		}
-	}
-	for _, v := range slices.Concat(current, earlier) {
-		reviews = append(reviews, collapse(fmt.Sprintf("%s %s Step %s · round %d %s", v.Evaluator, v.Outcome, v.Step, v.Round, v.Summary)))
+	var actions, verdicts, shownVerdicts []string
+	byRound := slices.Clone(d.Verdicts)
+	slices.SortStableFunc(byRound, func(a, b app.EvaluatorVerdict) int { return a.Round - b.Round })
+	for _, v := range byRound {
+		name := runstate.Span{Kind: runstate.SpanEvaluator, Step: v.Step, Evaluator: v.Evaluator}.Name()
+		text := fmt.Sprintf("%s %s %s", name, v.Outcome, v.Summary)
 		for _, finding := range v.Findings {
-			row := finding.Severity + " " + finding.File
+			text += " " + finding.Severity + " " + finding.File
 			if finding.Line > 0 {
-				row += fmt.Sprintf(":%d", finding.Line)
+				text += fmt.Sprintf(":%d", finding.Line)
 			}
-			findings = append(findings, collapse(row+" "+finding.Message))
+			text += " " + finding.Message
 		}
+		verdicts = append(verdicts, collapse(text))
 	}
-	review := regexp.MustCompile(`(?s)<details class="sb-card gm-review"( open)?>\s*<summary>(.*?)</summary>(.*?)</details>\s*<section`).FindStringSubmatch(body)
-	if review == nil {
-		f.t.Fatalf("%s: no review block in\n%s", runID, body)
+	validation := card(body, "Validation")
+	if validation == "" {
+		f.t.Fatalf("%s: no validation card in\n%s", runID, body)
 	}
-	if open := review[1] != ""; open != (d.State == runstate.Failed) {
-		f.t.Errorf("%s is %s: review block open = %t", runID, d.State, open)
+	for _, block := range strings.Split(validation, `<div class="gm-verdict">`)[1:] {
+		block, _, _ = strings.Cut(block, "\n</details>")
+		shownVerdicts = append(shownVerdicts, strings.ReplaceAll(visible(block), " show more", ""))
 	}
-	plural := "s"
-	if len(d.Findings) == 1 {
-		plural = ""
+	check("verdicts", shownVerdicts, verdicts)
+	wantOpen := 0
+	if len(d.Verdicts) > 0 || slices.ContainsFunc(d.Trace, func(sp runstate.Span) bool { return sp.Kind == runstate.SpanEvaluator }) {
+		wantOpen = 1
 	}
-	check("review summary", []string{review[2]}, []string{fmt.Sprintf("Review · %d finding%s", len(d.Findings), plural)})
-	check("findings", all(`<div class="gm-finding">(.*?)</div>`, review[3]), findings)
-	check("reviews", all(resultPattern, review[3]), reviews)
+	if open := strings.Count(validation, `<details class="gm-round" open>`); open != wantOpen {
+		f.t.Errorf("%s: %d validation rounds open, want %d", runID, open, wantOpen)
+	}
+	wantContains(f.t, validation, `<h2 class="sb-card__title">Validation</h2></div>`)
 	check("artifacts", all(`<span>(.*?)</span>`, card(body, "Artifacts")), d.Artifacts)
 
 	if len(d.Trace) == 0 {
 		f.t.Errorf("%s has no trace", runID)
 	}
-	var stages, shown []string
+	var stages []string
+	var ms int64
+	live := false
 	for _, sp := range d.Trace {
-		stages = append(stages, steadyStage(sp.Label()+" "+sp.DurationText()))
+		stages = append(stages, steadyStage(sp.Name()+" "+sp.DurationText()))
+		ms, live = ms+sp.DurationMS, live || sp.Live
 	}
-	for _, m := range regexp.MustCompile(`(?s)<dt>(.*?)</dt><dd>(.*?)</dd>`).FindAllStringSubmatch(card(body, "Timing"), -1) {
-		shown = append(shown, steadyStage(visible(m[1])+" "+visible(m[2])))
+	timeline := card(body, "Timeline")
+	var shown []string
+	for _, stage := range all(`<li class="gm-stage">(.*?)</li>`, timeline) {
+		shown = append(shown, steadyStage(stage))
 	}
 	check("trace", shown, stages)
+	var total []string
+	for _, text := range all(`<span class="sb-card__meta">(.*?)</span>`, timeline) {
+		total = append(total, steadyStage(text))
+	}
+	check("total", total, []string{steadyStage(runstate.DurationText(ms, live))})
 
 	for _, a := range d.Actions {
 		s := pathOf(runID) + "/" + a.Action

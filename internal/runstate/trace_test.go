@@ -102,9 +102,9 @@ func TestTraceSpanFields(t *testing.T) {
 	events := timed([]Event{queued(), changeStarted(1, "a"), changeFinished(1, "b"), evalStarted("test", "unit", 1, "b")}, 0, 2, 5, 6)
 	got := Trace(events, t0.Add(9*time.Second))
 	want := []Span{
-		{Kind: SpanQueue, StartedAt: t0, EndedAt: t0.Add(2 * time.Second), DurationMS: 2000},
-		{Kind: SpanChange, Step: "implement", Round: 1, StartedAt: t0.Add(2 * time.Second), EndedAt: t0.Add(5 * time.Second), DurationMS: 3000},
-		{Kind: SpanEvaluator, Step: "test", Evaluator: "unit", Round: 1, StartedAt: t0.Add(6 * time.Second), DurationMS: 3000, Live: true},
+		{Kind: SpanQueue, Status: Waiting, StartedAt: t0, EndedAt: t0.Add(2 * time.Second), DurationMS: 2000},
+		{Kind: SpanChange, Step: "implement", Round: 1, Status: StepPassed, StartedAt: t0.Add(2 * time.Second), EndedAt: t0.Add(5 * time.Second), DurationMS: 3000},
+		{Kind: SpanEvaluator, Step: "test", Evaluator: "unit", Round: 1, Status: StepRunning, StartedAt: t0.Add(6 * time.Second), DurationMS: 3000, Live: true},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
@@ -115,6 +115,52 @@ func TestTraceSpanFields(t *testing.T) {
 	}
 	if bytes.Contains(data, []byte("ended_at")) {
 		t.Errorf("a live span has ended_at: %s", data)
+	}
+}
+
+func TestTraceStatus(t *testing.T) {
+	changed := []Event{queued(), changeStarted(1, "a"), changeFinished(1, "b")}
+	status := func(spans []Span) []string {
+		res := []string{}
+		for _, sp := range spans {
+			res = append(res, sp.Name()+" "+sp.Status)
+		}
+		return res
+	}
+	for _, c := range []struct {
+		name   string
+		events []Event
+		want   []string
+	}{
+		{"waiting", []Event{queued()}, []string{"waiting waiting"}},
+		{"running", changed[:2], []string{"waiting waiting", "implement running"}},
+		{"evaluator outcomes", seq(changed,
+			evalStarted("review", "a", 1, "b"), evalFinished("review", "a", 1, "b", "pass"),
+			evalStarted("review", "b", 1, "b"), evalFinished("review", "b", 1, "b", "fail"),
+			evalStarted("review", "c", 1, "b"), evalFinished("review", "c", 1, "b", "error"),
+			ended(Error, RunnerError)), []string{
+			"waiting waiting", "implement passed", "review / a passed", "review / b failed", "review / c error", "error error"}},
+		{"failed", seq(changed,
+			evalStarted("review", "review", 1, "b"), evalFinished("review", "review", 1, "b", "fail"),
+			decision("review", 1, "b", endBy("no_on_reject", Failed))), []string{
+			"waiting waiting", "implement passed", "review failed", "failed failed"}},
+		{"interrupted", seq(changed[:2], ended(Error, Interrupted)), []string{
+			"waiting waiting", "implement error", "error error"}},
+		{"cancelled", seq(changed[:2], Event{Event: RunStopped}), []string{
+			"waiting waiting", "implement skipped"}},
+		{"unvalidated", seq(changed, ended(Unvalidated, "")), []string{
+			"waiting waiting", "implement passed", "unvalidated unvalidated"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			seconds := make([]int, len(c.events))
+			for i := range seconds {
+				seconds[i] = i
+			}
+			got := status(Trace(timed(c.events, seconds...), t0.Add(time.Hour)))
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got  %q\nwant %q", got, c.want)
+			}
+		})
 	}
 }
 

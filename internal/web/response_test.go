@@ -51,7 +51,7 @@ func TestStylesheet(t *testing.T) {
 		t.Error("the stylesheet does not start with the unchanged s-bahn.css")
 	}
 	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add", ".gm-switcher", ".gm-tab",
-		".gm-nested", ".gm-lineage", ".gm-md", ".gm-badge--waiting{background:var(--blue-tint)", ".gm-review summary")
+		".gm-nested", ".gm-lineage", ".gm-md", ".gm-badge--waiting{background:var(--blue-tint)", ".gm-round__line", ".gm-long:has(")
 	wantMissing(t, css, "http://", "https://", "gm-crumbs")
 
 	brand := strings.Index(css, ".gm-brand{min-height:48px;padding-left:var(--space-2);")

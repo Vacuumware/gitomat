@@ -7,12 +7,14 @@ import (
 	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
-// Statuses of a step in a run's progress.
+// Statuses of a step in a run's progress. StepError is only a trace status:
+// progress shows a step the run errored in as failed.
 const (
 	StepWaiting = "waiting"
 	StepRunning = "running"
 	StepPassed  = "passed"
 	StepFail    = "failed"
+	StepError   = "error"
 	StepSkipped = "skipped"
 )
 

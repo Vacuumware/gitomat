@@ -37,27 +37,31 @@
 </div>
 </section>
 
-{{with .Trace}}
+{{with .Timeline}}
 <section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">Timing</h2></div>
-<div class="sb-card__body">
-<dl class="gm-facts gm-trace">
-{{range .}}<dt>{{.Label}}</dt><dd>{{.DurationText}}</dd>
-{{end}}</dl>
+<div class="sb-card__header"><h2 class="sb-card__title">Timeline</h2><span class="sb-card__meta">{{.Total}}</span></div>
+<div class="sb-card__body sb-card__body--flush">
+{{with .Before}}{{template "stages" .}}{{end}}
+{{range .Rounds}}<details class="gm-round">
+{{template "round" .}}
+{{template "stages" .Stages}}
+</details>
+{{end}}{{with .After}}{{template "stages" .}}{{end}}
 </div>
 </section>
 {{end}}
 
-<details class="sb-card gm-review"{{if eq .State "failed"}} open{{end}}>
-<summary>Review · {{len .Findings}} finding{{if ne (len .Findings) 1}}s{{end}}</summary>
-<div class="sb-card__body">
-{{range .Verdicts}}{{if not .Stale}}{{template "verdict" .}}{{end}}{{end}}
-{{with .EarlierRounds}}<details class="gm-earlier">
-<summary>Earlier rounds ({{.}})</summary>
-{{range $.Verdicts}}{{if .Stale}}{{template "verdict" .}}{{end}}{{end}}
-</details>{{end}}
-</div>
+<section class="sb-card">
+<div class="sb-card__header"><h2 class="sb-card__title">Validation</h2></div>
+<div class="sb-card__body sb-card__body--flush">
+{{range .Validation}}<details class="gm-round"{{if .Open}} open{{end}}>
+{{template "round" .}}
+{{with .Stages}}{{template "stages" .}}{{end}}
+{{range .Verdicts}}{{template "verdict" .}}{{end}}
 </details>
+{{else}}<p class="gm-empty">No checks or reviews yet.</p>
+{{end}}</div>
+</section>
 
 <section class="sb-card">
 <div class="sb-card__header"><h2 class="sb-card__title">Diff</h2>{{if .DiffAvailable}}<span class="sb-card__meta">{{len .Diff.Files}} file{{if ne (len .Diff.Files) 1}}s{{end}} <span class="gm-added">+{{.Added}}</span> <span class="gm-deleted">−{{.Deleted}}</span></span>{{end}}</div>
@@ -97,17 +101,25 @@
 </section>
 {{end}}
 {{template "foot"}}
+{{define "round"}}<summary class="gm-round__line"><span class="gm-round__name">Round {{.Number}}</span>
+<span class="gm-squares">{{range .Stages}}{{template "square" .}}{{end}}</span>
+<span class="gm-duration">{{.Duration}}</span></summary>{{end}}
+{{define "stages"}}<ul class="gm-list gm-stages">
+{{range .}}<li class="gm-stage">{{template "square" .}} <span class="gm-stage__name">{{.Name}}</span> <span class="gm-duration">{{.Duration}}</span></li>
+{{end}}</ul>{{end}}
+{{define "square"}}<span class="sb-led {{stepLed .Status}}" title="{{.Name}}: {{.Status}}"><span class="sb-led__dot" role="img" aria-label="{{.Name}}: {{.Status}}"></span></span>{{end}}
 {{define "verdict"}}{{$agent := agentText .}}
 <div class="gm-verdict">
-<div class="gm-result">
-<h3 class="gm-verdict__title">{{.Evaluator}} <span class="sb-badge{{if not .Stale}}{{with outcomeClass .Outcome}} {{.}}{{end}}{{end}}">{{.Outcome}}</span></h3>
-<p class="gm-note">Step {{.Step}} · round {{.Round}}</p>
-{{if trim .Summary}}{{if $agent}}<div class="gm-md">{{markdown .Summary}}</div>{{else}}<p class="gm-text">{{.Summary}}</p>{{end}}{{end}}
-</div>
+<h3 class="gm-verdict__title">{{stepName .}} <span class="sb-badge{{if not .Stale}}{{with outcomeClass .Outcome}} {{.}}{{end}}{{end}}">{{.Outcome}}</span></h3>
+{{if trim .Summary}}{{template "long-text" (text .Summary $agent)}}{{end}}
 {{range .Findings}}<div class="gm-finding">
-{{template "finding-head" .}}
-{{if $agent}}<div class="gm-md">{{markdown .Message}}</div>{{else}}<p class="gm-text">{{.Message}}</p>{{end}}
+<p class="gm-finding__severity"><span class="sb-tag">{{.Severity}}</span></p>
+{{if .File}}<p class="gm-finding__where sb-mono">{{.File}}{{if .Line}}:{{.Line}}{{end}}</p>
+{{end}}{{template "long-text" (text .Message $agent)}}
 </div>
 {{end}}</div>
 {{end}}
-{{define "finding-head"}}<p class="gm-finding__head"><span class="sb-tag">{{.Severity}}</span>{{if .File}} <span class="sb-mono">{{.File}}{{if .Line}}:{{.Line}}{{end}}</span>{{end}}</p>{{end}}
+{{define "long-text"}}{{if .Long}}<div class="gm-long">
+{{end}}{{if .Markdown}}<div class="gm-md">{{markdown .Text}}</div>{{else}}<p class="gm-text">{{.Text}}</p>{{end}}{{if .Long}}
+<details class="gm-more"><summary><span class="gm-more__label">show more</span></summary></details>
+</div>{{end}}{{end}}

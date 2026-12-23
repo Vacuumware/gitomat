@@ -258,10 +258,10 @@ Implement it.
 	for _, part := range []string{
 		`<h1 class="sb-headline-md">Add &lt;feature&gt;</h1>`, `href="` + firstTicketPath + `">demo/001</a>`,
 		"demo/001-001", `<span class="sb-badge sb-badge--attention">failed</span>`, "1 evaluator · 1 finding",
-		">Run</h2>", `<details class="sb-card gm-review" open>`, "<summary>Review · 1 finding</summary>",
+		">Run</h2>", ">Timeline</h2>", ">Validation</h2>", `<details class="gm-round" open>`, "Round 1",
 		`<h3 class="gm-verdict__title">test <span class="sb-badge sb-badge--attention">fail</span></h3>`,
-		`<p class="gm-note">Step test · round 1</p>`, `<p class="gm-text">`,
-		`<span class="sb-tag">blocker</span>`, `<p class="gm-text">`,
+		`<p class="gm-text">`,
+		`<p class="gm-finding__severity"><span class="sb-tag">blocker</span></p>`, `<p class="gm-text">`,
 		">Diff</h2>", ">Artifacts</h2>",
 		">Actions</h2>", `action="` + firstRunPath + `/revise"`, `action="` + firstRunPath + `/stop"`, ">Cancel</button>",
 		"</section>\n\n</main>",

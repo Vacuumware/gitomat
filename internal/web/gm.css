@@ -37,11 +37,27 @@
 .gm-facts{display:grid;grid-template-columns:auto 1fr;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-3)}
 .gm-facts dt{color:var(--text-muted)}
 .gm-facts dd{margin:0;min-width:0}
-/* Stage names wrap on a phone; durations stay whole and line up on the right. */
-.gm-trace{grid-template-columns:1fr auto}
-.gm-trace dt{min-width:0;overflow-wrap:anywhere}
-.gm-trace dd{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .gm-result + .gm-result{margin-top:var(--space-3);padding-top:var(--space-3);border-top:var(--border-hair)}
+
+/* Timeline and Validation. Each round is one line of squares that unfolds
+   into its stages; an open round hides its squares, because its stages show
+   them. Stage names wrap on a phone; durations stay whole on the right. */
+.gm-main .gm-stages{list-style:none;margin:0;padding:0}
+.gm-stage,.gm-round__line{
+  display:flex;align-items:center;gap:var(--space-3);
+  min-height:48px;padding:var(--space-2) var(--space-3);border-bottom:var(--border-hair);
+}
+.gm-stage__name{flex:1;min-width:0;overflow-wrap:anywhere}
+.gm-round__name{flex:none}
+.gm-duration{flex:none;margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--text-muted)}
+.gm-round > .gm-stages .gm-stage{padding-left:var(--space-6)}
+.gm-round__line{cursor:pointer;list-style:none;font-weight:700}
+.gm-round__line::-webkit-details-marker{display:none}
+.gm-round__line::before{content:"▸";flex:none;color:var(--text-muted)}
+.gm-round[open] > .gm-round__line::before{content:"▾"}
+.gm-round__line:focus-visible{outline-offset:-2px}
+.gm-squares{display:flex;flex:1;flex-wrap:wrap;gap:var(--space-1);min-width:0}
+.gm-round[open] > .gm-round__line .gm-squares{display:none}
 
 /* Project switcher. Each text stays on one line, whatever its length. */
 .gm-switcher{border:var(--border-solid);background:var(--surface-card)}
@@ -144,28 +160,39 @@ a.gm-lineage{color:var(--text-link);font-size:var(--type-body-md-size)}
 .gm-artifacts img{width:100%;height:130px;object-fit:contain;background:var(--surface-inset);border:var(--border-hair)}
 
 /* Collapsible blocks */
-.gm-file summary,.gm-review summary,.gm-source summary{min-height:48px;padding:var(--space-3);cursor:pointer}
-.gm-review summary,.gm-source summary{font-weight:700}
-.gm-review[open] summary,.gm-source[open] summary{border-bottom:var(--border-hair)}
-.gm-earlier{margin-top:var(--space-6);border-top:var(--border-heavy)}
-.gm-review .gm-earlier summary{padding:var(--space-3) 0;border-bottom:none}
+.gm-file summary,.gm-source summary{min-height:48px;padding:var(--space-3);cursor:pointer}
+.gm-source summary{font-weight:700}
+.gm-source[open] summary{border-bottom:var(--border-hair)}
 
 /* Workflow steps. Each agent's prompt is collapsed below its settings. */
 .gm-invocation + .gm-invocation{margin-top:var(--space-3);padding-top:var(--space-3);border-top:var(--border-hair)}
 .gm-prompt summary{min-height:48px;padding:var(--space-3) 0;cursor:pointer;color:var(--text-link)}
 .gm-prompt .gm-md{margin-bottom:var(--space-3)}
 
-/* Verdicts and findings. Rules separate them instead of indentation, which
-   leaves the text the full width of a phone. */
-.gm-verdict + .gm-verdict{margin-top:var(--space-6);padding-top:var(--space-6);border-top:var(--border-heavy)}
+/* Verdicts and findings of an open round. Rules separate them instead of
+   indentation, which leaves the text the full width of a phone. */
 .gm-verdict__title{
   display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0 0 var(--space-1);color:var(--text-strong);
   font:700 var(--type-body-lg-size)/var(--type-body-lg-line) var(--font-core);
 }
-.gm-main .gm-verdict .gm-note{margin-bottom:var(--space-3)}
-.gm-finding{margin-top:var(--space-4);padding-top:var(--space-4);border-top:var(--border-hair)}
-.gm-finding__head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.gm-verdict{padding:var(--space-4) var(--space-3);border-bottom:var(--border-hair)}
+.gm-verdict .gm-verdict__title{margin-bottom:var(--space-3)}
+.gm-finding{margin-top:var(--space-5);padding-top:var(--space-5);border-top:var(--border-hair)}
+.gm-main .gm-finding__severity{margin:0 0 var(--space-2)}
 .gm-finding .sb-tag{font-size:var(--type-body-md-size);font-weight:700}
+.gm-main .gm-finding__where{margin:0 0 var(--space-3);color:var(--text-muted);font-size:var(--type-mono-data-size)}
+
+/* A long text is cut at three lines until its "show more" is opened. */
+.gm-long > .gm-md,.gm-long > .gm-text{
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;margin:0;
+}
+.gm-long:has(> .gm-more[open]) > .gm-md,.gm-long:has(> .gm-more[open]) > .gm-text{
+  display:block;-webkit-line-clamp:none;line-clamp:none;overflow:visible;
+}
+.gm-more summary{display:inline-flex;align-items:center;min-height:44px;cursor:pointer;list-style:none;color:var(--text-link)}
+.gm-more summary::-webkit-details-marker{display:none}
+.gm-more[open] .gm-more__label{display:none}
+.gm-more[open] summary::after{content:"show less"}
 
 /* Diffs */
 .gm-added{color:var(--status-ok)}
