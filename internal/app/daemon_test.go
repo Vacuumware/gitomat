@@ -195,10 +195,13 @@ func TestCrossModelWorkflowReachesGate(t *testing.T) {
 		}
 	}
 	prompt = f.stepFile(testRun, "review-r2-a1.prompt.md")
-	for _, s := range []string{"Review it.", "The ticket body.", "+++ b/fix.go", "+++ b/feature.go", `"verdict"`} {
+	for _, s := range []string{"Review it.", "The ticket body.", "fix.go", "feature.go", "git diff " + r.state.BaseSHA + ".." + head, `"verdict"`} {
 		if !strings.Contains(prompt, s) {
 			t.Errorf("review prompt lacks %q", s)
 		}
+	}
+	if strings.Contains(prompt, "+++ b/fix.go") {
+		t.Error("review prompt embeds the diff")
 	}
 	if strings.Contains(prompt, "missing docs") || strings.Contains(prompt, "Change Context") {
 		t.Error("review prompt contains the failure context")
@@ -948,7 +951,7 @@ Check correctness.
 		return runner.Result{FinalMessage: `{"verdict":"pass","summary":"private report","findings":[]}`}, nil
 	}
 	second := func(_ context.Context, req runner.Request) (runner.Result, error) {
-		if strings.Contains(req.Prompt, "private report") || strings.Contains(req.Prompt, "Full Diff") || strings.Contains(req.Prompt, "Inspect the ticket") {
+		if strings.Contains(req.Prompt, "private report") || strings.Contains(req.Prompt, "git diff") || strings.Contains(req.Prompt, "Inspect the ticket") {
 			t.Error(req.Prompt)
 		}
 		if status := gittest.Git(t, req.Worktree, "status", "--porcelain"); status != "" {

@@ -50,22 +50,22 @@ func (e *execution) prompt(ctx context.Context, s workflow.Evaluator, readonly b
 	return promptText(b.String()), nil
 }
 
+// reviewSections lists the changed files and points the reviewer at the diff
+// instead of embedding it: Codex takes its prompt as one process argument,
+// which Linux caps at 128 KiB, and large diffs would exceed that.
 func (e *execution) reviewSections(ctx context.Context, section func(title, body string)) error {
-	base := e.queued.BaseSHA
-	if base == e.state.HeadSHA {
+	base, head := e.queued.BaseSHA, e.state.HeadSHA
+	if base == head {
 		return nil
 	}
-	files, err := gitx.DiffNameStatus(ctx, e.repo, base, e.state.HeadSHA)
+	files, err := gitx.DiffNameStatus(ctx, e.repo, base, head)
 	if err != nil {
 		return err
 	}
 	section("Changed Files", files)
-	diff, err := gitx.Diff(ctx, e.repo, base, e.state.HeadSHA)
-	if err != nil {
-		return err
-	}
-	section("Full Diff (base_sha..head_sha)", fenced(diff))
-
+	section("Reading the Change", fmt.Sprintf(
+		"Your working directory is a checkout of head_sha. Read the full change with:\n\n%s\n\nRead individual files as needed.",
+		fenced("git diff "+base+".."+head)))
 	return nil
 }
 

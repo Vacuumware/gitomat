@@ -133,7 +133,7 @@ Pure function invoked when all evaluators in a `check` group settle on pinned re
 - **`check` group evaluator isolation**:
   - Evaluators run sequentially (`limits.max_concurrent_steps: 1`) at pinned `head_sha`.
   - Before each evaluator (and after it settles): `git checkout --force --detach <head_sha>` followed by `git clean -fd` (preserving ignored caches like `node_modules` while guaranteeing an evaluator can never move a user branch or leak tracked/untracked files to sibling evaluators).
-  - Evaluator context: frozen ticket brief (including accumulated human revision comments), run context, changed files + `base_sha..head_sha` diff (omitted when `head_sha == base_sha`), its own `## <id>` prompt, and verdict JSON schema. Evaluators NEVER receive sibling verdicts, prior round verdicts, or prior conversations.
+  - Evaluator context: frozen ticket brief (including accumulated human revision comments), run context, changed files (name-status) + the exact `git diff <base_sha>..<head_sha>` command to read the change in its worktree, never the embedded diff, so prompts stay under Codex's 128 KiB argument limit (both omitted when `head_sha == base_sha`), its own `## <id>` prompt, and verdict JSON schema. Evaluators NEVER receive sibling verdicts, prior round verdicts, or prior conversations.
   - Verdict mapping:
     - Agent evaluator: valid verdict JSON `pass` → `pass`, `fail` (or blocker finding) → `fail`; invalid JSON, runner error, or timeout → `error`.
     - Command evaluator (`run:`): exit 0 → `pass`; non-zero exit or timeout → `fail` (with output tail as finding); exec start error → `error`.
