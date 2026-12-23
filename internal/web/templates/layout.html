@@ -7,9 +7,17 @@
 <link rel="stylesheet" href="{{stylesheet}}">
 </head>
 <body>
-<header class="sb-navbar"><a class="sb-navbar__brand gm-brand" href="/">Gitomat</a></header>
+<header class="sb-navbar"><a class="sb-navbar__brand gm-brand" href="/">{{template "lamp" overall}}Gitomat</a></header>
 <main class="gm-main">
 {{end}}
+
+{{/* The status lamp draws the Gitomat G like the gmlamp widget: green while a
+run is busy, red otherwise, ringed in orange when a run needs attention. Fill
+attributes carry the colours because the CSP refuses inline styles. */}}
+{{define "lamp"}}<svg class="gm-lamp" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+{{- if .NeedsAttention}}<circle class="gm-lamp__ring" cx="32" cy="32" r="29" fill="none" stroke="#f08a24" stroke-width="6"/>{{end -}}
+<circle class="gm-lamp__bulb" cx="32" cy="32" r="24" fill="{{if .Running}}#2fbf5a{{else}}#d94040{{end}}"/>
+<path class="gm-lamp__g" d="M41.2 24.3A12 12 0 1 0 44 32H33" fill="none" stroke="#F6F3F2" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>{{end}}
 
 {{define "foot"}}</main>
 {{with gmarkScriptURL}}<script src="{{.}}"></script>

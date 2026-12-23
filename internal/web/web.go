@@ -47,11 +47,25 @@ var (
 	templates = parseTemplates("")
 )
 
+// pageTemplates holds one parse of the page templates for each look of the
+// header's status lamp, so a page picks its lamp without per-request clones.
+type pageTemplates map[app.Overall]*template.Template
+
 // parseTemplates parses the page templates. A non-empty gmarkScriptURL makes
 // every page load that script.
-func parseTemplates(gmarkScriptURL string) *template.Template {
-	gmark := template.FuncMap{"gmarkScriptURL": func() string { return gmarkScriptURL }}
-	return template.Must(template.New("").Funcs(templateFuncs).Funcs(gmark).ParseFS(templateFS, "templates/*.html"))
+func parseTemplates(gmarkScriptURL string) pageTemplates {
+	sets := pageTemplates{}
+	for _, running := range []bool{false, true} {
+		for _, attention := range []bool{false, true} {
+			overall := app.Overall{Running: running, NeedsAttention: attention}
+			page := template.FuncMap{
+				"gmarkScriptURL": func() string { return gmarkScriptURL },
+				"overall":        func() app.Overall { return overall },
+			}
+			sets[overall] = template.Must(template.New("").Funcs(templateFuncs).Funcs(page).ParseFS(templateFS, "templates/*.html"))
+		}
+	}
+	return sets
 }
 
 // policy returns the Content-Security-Policy of the pages. With a gmark script
@@ -82,7 +96,7 @@ type server struct {
 	st        *store.Store
 	getenv    func(string) string
 	origins   map[string]bool
-	templates *template.Template
+	templates pageTemplates
 	wake      func()
 	log       *log.Logger
 }
@@ -367,12 +381,24 @@ func redirectToRun(w http.ResponseWriter, r *http.Request, ref ids.Ref, code str
 // leaves half a page behind.
 func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
 	var buf bytes.Buffer
-	if err := s.templates.ExecuteTemplate(&buf, name, data); err != nil {
+	if err := s.templates[s.overall(r.Context())].ExecuteTemplate(&buf, name, data); err != nil {
 		s.log.Printf("render %s: %v", name, err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	writeText(w, r, status, "text/html; charset=utf-8", buf.Bytes())
+}
+
+// overall returns the status lamp of all projects as gm status reports it. A
+// status that cannot be read asks for attention, like a run that cannot be
+// read does.
+func (s *server) overall(ctx context.Context) app.Overall {
+	res, err := app.Status(ctx, s.st, s.getenv, "", false)
+	if err != nil {
+		s.log.Printf("status lamp: %v", err)
+		return app.Overall{NeedsAttention: true}
+	}
+	return res.Overall
 }
 
 // fail renders the error page of a read that failed.

@@ -75,6 +75,57 @@ func TestStatusJSON(t *testing.T) {
 	}
 }
 
+// brandOf returns the brand link of a page's header.
+func brandOf(t *testing.T, body string) string {
+	t.Helper()
+	start := strings.Index(body, `<a class="sb-navbar__brand gm-brand" href="/">`)
+	end := strings.Index(body, "</header>")
+	if start < 0 || end < start {
+		t.Fatalf("no brand link in\n%s", body)
+	}
+	return body[start:end]
+}
+
+// TestHeaderLamp checks that the header lamp follows the overall status of
+// gm --json status as the page loads.
+func TestHeaderLamp(t *testing.T) {
+	t.Parallel()
+	const (
+		green = `fill="#2fbf5a"`
+		red   = `fill="#d94040"`
+		ring  = `class="gm-lamp__ring"`
+	)
+	check := func(f *fixture, target string, status int, wantOverall map[string]any, want, banned []string) {
+		t.Helper()
+		if got := overallOf(t, f.gmJSONStatus()); wantOverall != nil && !reflect.DeepEqual(got, wantOverall) {
+			t.Fatalf("overall = %v, want %v", got, wantOverall)
+		}
+		brand := brandOf(t, f.pageWithStatus(target, status))
+		if !strings.HasSuffix(brand, "</svg>Gitomat</a>") {
+			t.Errorf("GET %s: the lamp does not stand right before the name: %s", target, brand)
+		}
+		wantContains(t, brand, want...)
+		for _, b := range banned {
+			if strings.Contains(brand, b) {
+				t.Errorf("GET %s: brand has %s: %s", target, b, brand)
+			}
+		}
+	}
+
+	f := newFixture(t)
+	check(f, "/", http.StatusOK, map[string]any{"running": true, "needs_attention": false},
+		[]string{green}, []string{red, ring})
+
+	f.post(firstRunPath+"/stop", nil)
+	check(f, firstRunPath, http.StatusOK, map[string]any{"running": false, "needs_attention": false},
+		[]string{red}, []string{green, ring})
+
+	if err := os.WriteFile(f.st.ConfigPath(), []byte("projects: [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check(f, "/", http.StatusInternalServerError, nil, []string{red, ring}, []string{green})
+}
+
 func TestStatusJSONError(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

@@ -3,6 +3,7 @@
 
 .gm-brand{min-height:48px;color:#fff;text-decoration:none}
 .gm-brand:hover{background:var(--blue-action-pressed);color:#fff}
+.gm-lamp{flex:none;width:28px;height:28px;margin-right:var(--space-2)}
 .gm-main{
   display:flex;flex-direction:column;gap:var(--space-4);
   max-width:760px;margin:0 auto;padding:var(--space-4) var(--space-3) var(--space-12);

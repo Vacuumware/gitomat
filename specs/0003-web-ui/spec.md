@@ -244,6 +244,12 @@ The web UI maps the shared state label to plain English. CLI text and `--json` k
 | `waiting_gate` | unchanged | amber |
 | `failed`, `unreadable` | unchanged | red |
 
+### Status lamp
+The `Gitomat` link in the header starts with the Gitomat G, drawn like the gmlamp widget: a cream `#F6F3F2` G on a round lamp, green `#2fbf5a` when `overall.running` is true and red `#d94040` when it is false, with an orange ring around it when `overall.needs_attention` is true. It sits on the blue brand block without a tile or a caption, as inline SVG whose colours are SVG attributes, because the CSP refuses inline styles. Its colours are fixed and do not follow the theme.
+
+- Every page reads `overall` from `app.Status` for all projects, the function behind `gm --json status`, when it renders. It does not update while the page is open.
+- If the status cannot be read, the lamp is red and ringed, as for a run that cannot be read.
+
 ### Page loads
 - **Stylesheet caching**: pages link the stylesheet at `/static/style-<hash>.css`, where the hash is taken from its content. It is served with `Cache-Control: public, max-age=31536000, immutable`. `/static/style.css` redirects to it, and any other hash is a 404; neither is marked cacheable.
 - **Compression**: HTML pages and the stylesheet are sent with gzip when `Accept-Encoding` allows it, and always carry `Vary: Accept-Encoding`. Images and `diff.patch` are sent as they are.
@@ -261,6 +267,7 @@ All tests use temporary state directories, local repositories, and fake runners,
 - **Run page**: section order with actions last and no jump link, ticket link in the header, and no frozen ticket, decision trace, or worktree path, even if the recorded message contains one.
 - **Notices**: failure text by reason and offered actions, and stale text with and without Update.
 - **State badges**: web label and colour of every state, and unchanged shared labels.
+- **Status lamp**: green, red, and the ring for each combination of `overall`, with the lamp directly before the name in the brand link; served pages follow `gm --json status` for a queued run, a cancelled run, and an unreadable config.
 - **Review block**: open for `rejected` and closed otherwise, with the finding count in its summary; current results first with coloured outcome badges, earlier rounds collapsed with plain badges and no `stale` marker, and blank summaries omitted.
 - **Page loads**: immutable stylesheet at its hashed address, redirect from `/static/style.css`, 404 for an old hash; gzip only when accepted, with the same content and security headers as the plain response, and never for images or `diff.patch`.
 - **Markdown safety**: raw HTML and `<script>`; `javascript:`, `data:`, relative, mixed-case, and entity-encoded link targets; autolinks; images; aligned tables without inline styles; text over the size limit; command output left unrendered.

@@ -13,6 +13,51 @@ import (
 	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
+func TestLampLooks(t *testing.T) {
+	const (
+		bulb  = `<circle class="gm-lamp__bulb" cx="32" cy="32" r="24" fill="`
+		green = bulb + `#2fbf5a"/>`
+		red   = bulb + `#d94040"/>`
+		ring  = `<circle class="gm-lamp__ring" cx="32" cy="32" r="29" fill="none" stroke="#f08a24" stroke-width="6"/>`
+		g     = `<path class="gm-lamp__g" d="M41.2 24.3A12 12 0 1 0 44 32H33" fill="none" stroke="#F6F3F2"`
+	)
+	for _, c := range []struct {
+		overall app.Overall
+		want    []string
+		banned  []string
+	}{
+		{app.Overall{Running: true}, []string{green}, []string{red, ring}},
+		{app.Overall{}, []string{red}, []string{green, ring}},
+		{app.Overall{Running: true, NeedsAttention: true}, []string{ring + green}, []string{red}},
+		{app.Overall{NeedsAttention: true}, []string{ring + red}, []string{green}},
+	} {
+		var page strings.Builder
+		if err := templates[c.overall].ExecuteTemplate(&page, "head", "Title"); err != nil {
+			t.Fatal(err)
+		}
+		body := page.String()
+		for _, want := range append(c.want, g, `<a class="sb-navbar__brand gm-brand" href="/"><svg class="gm-lamp"`, "</svg>Gitomat</a>") {
+			if !strings.Contains(body, want) {
+				t.Errorf("%+v: missing %q in\n%s", c.overall, want, body)
+			}
+		}
+		for _, b := range c.banned {
+			if strings.Contains(body, b) {
+				t.Errorf("%+v: unexpected %q in\n%s", c.overall, b, body)
+			}
+		}
+		// The lamp is the svg, the optional ring, the bulb, and the G: no tile, no text.
+		lamp := body[strings.Index(body, "<svg"):strings.Index(body, "</svg>")]
+		elements := 3
+		if c.overall.NeedsAttention {
+			elements = 4
+		}
+		if n := strings.Count(lamp, "<"); n != elements {
+			t.Errorf("%+v: lamp has %d elements:\n%s", c.overall, n, lamp)
+		}
+	}
+}
+
 func TestTicketListGroupsAndOrder(t *testing.T) {
 	early := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	late := early.Add(time.Hour)
@@ -147,7 +192,7 @@ func TestStepProgressInTicketRows(t *testing.T) {
 	later := app.TicketDetail{Ticket: app.Ticket{Project: "demo", TicketID: "ticket-002", Title: "Later"}, Phase: runstate.NotStarted}
 	res := app.TicketListResult{Tickets: []app.TicketDetail{busy, later}}
 	var page strings.Builder
-	if err := templates.ExecuteTemplate(&page, "dashboard.html", newTicketListPage([]app.ProjectHead{{Project: "demo"}}, "demo", openTab, res)); err != nil {
+	if err := templates[app.Overall{}].ExecuteTemplate(&page, "dashboard.html", newTicketListPage([]app.ProjectHead{{Project: "demo"}}, "demo", openTab, res)); err != nil {
 		t.Fatal(err)
 	}
 	body := page.String()
@@ -230,7 +275,7 @@ func TestOnlyAgentTextIsRendered(t *testing.T) {
 		}, []string{renderedSummary, renderedMessage}},
 	} {
 		var page strings.Builder
-		if err := templates.ExecuteTemplate(&page, "run.html", newRunPage(c.detail, "")); err != nil {
+		if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(c.detail, "")); err != nil {
 			t.Fatal(err)
 		}
 		for _, s := range []string{renderedSummary, renderedMessage, plainSummary, plainMessage} {
@@ -245,7 +290,7 @@ func TestOnlyAgentTextIsRendered(t *testing.T) {
 func reviewBlock(t *testing.T, d app.RunDetail) string {
 	t.Helper()
 	var page strings.Builder
-	if err := templates.ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
+	if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(page.String(), "<script") {
@@ -263,7 +308,7 @@ func TestTimingCard(t *testing.T) {
 	render := func(d app.RunDetail) string {
 		t.Helper()
 		var page strings.Builder
-		if err := templates.ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
+		if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
 			t.Fatal(err)
 		}
 		return page.String()
@@ -399,7 +444,7 @@ func TestStateBadges(t *testing.T) {
 			t.Errorf("shared label of %s = %q, want %q", c.state, label, c.label)
 		}
 		var got strings.Builder
-		if err := templates.ExecuteTemplate(&got, "state", label); err != nil {
+		if err := templates[app.Overall{}].ExecuteTemplate(&got, "state", label); err != nil {
 			t.Fatal(err)
 		}
 		if got.String() != c.want {
@@ -422,7 +467,7 @@ func TestReviewBlock(t *testing.T) {
 	} {
 		detail := app.RunDetail{RunSummary: app.RunSummary{State: c.state}, Findings: make([]verdict.Finding, c.findings)}
 		var page strings.Builder
-		if err := templates.ExecuteTemplate(&page, "run.html", newRunPage(detail, "")); err != nil {
+		if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(detail, "")); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(page.String(), c.want) {
@@ -522,7 +567,7 @@ func TestFindingFilesHideWorktree(t *testing.T) {
 	} {
 		hideWorktree(&d, path)
 		var page strings.Builder
-		if err := templates.ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
+		if err := templates[app.Overall{}].ExecuteTemplate(&page, "run.html", newRunPage(d, "")); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(page.String(), path) {
