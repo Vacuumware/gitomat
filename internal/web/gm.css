@@ -1,7 +1,9 @@
 /* Gitomat phone layout. Colours come from the s-bahn-stuttgart tokens only, so
    the light and dark themes both apply. */
 
-.gm-brand{min-height:48px;color:#fff;text-decoration:none}
+/* padding-left overrides both s-bahn brand paddings, including the narrow
+   container query, because gm.css follows s-bahn.css at equal specificity. */
+.gm-brand{min-height:48px;padding-left:var(--space-2);color:#fff;text-decoration:none}
 .gm-brand:hover{background:var(--blue-action-pressed);color:#fff}
 .gm-lamp{flex:none;width:28px;height:28px;margin-right:var(--space-2)}
 .gm-main{

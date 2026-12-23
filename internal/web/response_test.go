@@ -53,6 +53,12 @@ func TestStylesheet(t *testing.T) {
 	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add", ".gm-switcher", ".gm-tab",
 		".gm-nested", ".gm-lineage", ".gm-md", ".gm-badge--queued{background:var(--blue-tint)", ".gm-review summary")
 	wantMissing(t, css, "http://", "https://", "gm-crumbs")
+
+	brand := strings.Index(css, ".gm-brand{min-height:48px;padding-left:var(--space-2);")
+	narrow := strings.Index(css, ".sb-navbar__brand{padding:var(--space-2) var(--space-4)}")
+	if brand < 0 || narrow < 0 || brand < narrow {
+		t.Errorf("the brand's 8px left padding must follow the s-bahn narrow brand padding (brand at %d, narrow at %d)", brand, narrow)
+	}
 }
 
 func TestOtherStylesheetAddressesAreNotImmutable(t *testing.T) {
