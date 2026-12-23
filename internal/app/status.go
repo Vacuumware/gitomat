@@ -135,9 +135,11 @@ func lampBusy(state string) bool {
 	return false
 }
 
+// A failed run is settled because it is final and offers no actions; errored
+// and rejected runs can still be cancelled, so they are not.
 func lampSettled(s RunSummary) bool {
 	switch s.State {
-	case runstate.Merged, runstate.Cancelled, runstate.Superseded:
+	case runstate.Merged, runstate.Cancelled, runstate.Superseded, runstate.Failed:
 		return true
 	case runstate.Accepted, runstate.Unchecked:
 		return s.HeadSHA == s.BaseSHA && !s.Stale

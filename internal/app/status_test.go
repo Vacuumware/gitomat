@@ -152,7 +152,7 @@ func TestOverallLampRules(t *testing.T) {
 		{state: runstate.Accepted, base: a, head: a, stale: true, want: Overall{NeedsAttention: true}},
 		{state: runstate.Rejected, want: Overall{NeedsAttention: true}},
 		{state: runstate.Errored, want: Overall{NeedsAttention: true}},
-		{state: runstate.Failed, want: Overall{NeedsAttention: true}},
+		{state: runstate.Failed},
 		{state: "mystery", want: Overall{NeedsAttention: true}},
 		{unread: true, want: Overall{NeedsAttention: true}},
 	} {
@@ -196,8 +196,17 @@ func TestStatusOverall(t *testing.T) {
 	failed := f.runNew(f.newTicket("Failed"))
 	f.appendEvents(failed, runstate.Event{Event: runstate.RunStarted},
 		runstate.Event{Event: runstate.RunFailed, Reason: runstate.RunnerError})
+	if s := f.load(failed).state.Status; s != runstate.Failed {
+		t.Fatalf("state = %q, want %q", s, runstate.Failed)
+	}
 	if ids := runIDsOf(f.status("demo", false).Projects[0].Runs); slices.Contains(ids, failed) {
 		t.Fatalf("default listing includes the failed run: %v", ids)
+	}
+	check(false, false)
+
+	broken := f.runNew(f.newTicket("Broken"))
+	if err := os.WriteFile(f.st.EventsPath("demo", broken), []byte("not json\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	check(false, true)
 }

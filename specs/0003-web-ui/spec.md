@@ -86,7 +86,7 @@ type TicketDetail struct {
 - **State label and lineage text** (§4): methods on `RunSummary`, used by both adapters. The CLI prints the label as it is; the web UI maps it to a plain-English badge (§7).
 - **`StatusResult`** gains `overall`: `{"running": bool, "needs_attention": bool}`, computed once in `internal/app` over every run of the projects in scope, including finished runs that the listing leaves out. It follows the status lamp rules on each run's listed fields:
   - busy: `queued`, `changing`, `checking`, `landing`, `waiting_gate`, `running`.
-  - settled: `merged`, `cancelled`, or `superseded`; or `accepted` or `unchecked` with `head_sha` equal to `base_sha` and `stale` false.
+  - settled: `merged`, `cancelled`, `superseded`, or `failed`; or `accepted` or `unchecked` with `head_sha` equal to `base_sha` and `stale` false. `failed` is final and offers no actions, so nobody can act on it; `errored` and `rejected` can still be cancelled and are not settled.
   - needs attention: `waiting_gate`, or neither busy nor settled, including any unknown state and a run whose log cannot be read.
   - `running` is true if any run is busy; `needs_attention` if any run needs attention.
 
