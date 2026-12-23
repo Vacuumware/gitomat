@@ -19,7 +19,7 @@ func TestLampLooks(t *testing.T) {
 		green = bulb + `#2fbf5a"/>`
 		red   = bulb + `#d94040"/>`
 		ring  = `<circle class="gm-lamp__ring" cx="32" cy="32" r="29" fill="none" stroke="#f08a24" stroke-width="6"/>`
-		g     = `<path class="gm-lamp__g" d="M41.2 24.3A12 12 0 1 0 44 32H33" fill="none" stroke="#F6F3F2"`
+		g     = `<path class="gm-lamp__g" transform="translate(32 32) scale(0.15) translate(-128 -128)" d="M228 92L228 72L182 26L74 26L28 72L28 184L74 230L182 230L228 184L228 134L150 134L150 166L196 166L196 198L60 198L60 58L196 58L196 92Z" fill="#F6F3F2"/></svg>`
 	)
 	for _, c := range []struct {
 		overall app.Overall

@@ -245,7 +245,7 @@ The web UI maps the shared state label to plain English. CLI text and `--json` k
 | `failed`, `unreadable` | unchanged | red |
 
 ### Status lamp
-The `Gitomat` link in the header starts with the Gitomat G, drawn like the gmlamp widget: a cream `#F6F3F2` G on a round lamp, green `#2fbf5a` when `overall.running` is true and red `#d94040` when it is false, with an orange ring around it when `overall.needs_attention` is true. It sits on the blue brand block without a tile or a caption, as inline SVG whose colours are SVG attributes, because the CSP refuses inline styles. Its colours are fixed and do not follow the theme.
+The `Gitomat` link in the header starts with the Gitomat G, drawn like the gmlamp widget: the favicon's G without its green circle, filled cream `#F6F3F2` and scaled onto a round lamp in the same proportion as on the favicon, green `#2fbf5a` when `overall.running` is true and red `#d94040` when it is false, with an orange ring around it when `overall.needs_attention` is true. It sits on the blue brand block without a tile or a caption, as inline SVG whose colours are SVG attributes, because the CSP refuses inline styles. Its colours are fixed and do not follow the theme.
 
 - Every page reads `overall` from `app.Status` for all projects, the function behind `gm --json status`, when it renders. It does not update while the page is open.
 - If the status cannot be read, the lamp is red and ringed, as for a run that cannot be read.

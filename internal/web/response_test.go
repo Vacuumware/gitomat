@@ -80,6 +80,15 @@ func (f *fixture) getEncoded(target, acceptEncoding string) *httptest.ResponseRe
 	return f.do(req)
 }
 
+var clockText = regexp.MustCompile(`<dd>[^<]* so far</dd>|(<time class="gm-ago"[^>]*>)[^<]*</time>`)
+
+// unclocked blanks the text a page derives from the wall clock, the live span
+// durations and the "ago" times, which may differ between two requests that
+// straddle a second or a minute.
+func unclocked(page string) string {
+	return clockText.ReplaceAllString(page, "${1}")
+}
+
 func TestGzip(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -124,7 +133,7 @@ func TestGzip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(body) != plain.Body.String() {
+		if unclocked(string(body)) != unclocked(plain.Body.String()) {
 			t.Errorf("GET %s: the decompressed body differs from the plain one", target)
 		}
 	}
