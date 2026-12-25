@@ -728,9 +728,11 @@ Review it.
 Review it.
 `)
 	dirs := map[string]string{}
+	runDirs := map[string]string{}
 	review := func(id string) stepFunc {
 		return func(_ context.Context, req runner.Request) (runner.Result, error) {
 			dirs[id] = req.ArtifactsDir
+			runDirs[id] = req.RunArtifactsDir
 			if !slices.Contains(req.Env, "GM_ARTIFACTS_DIR="+req.ArtifactsDir) || !strings.Contains(req.Prompt, "GM_ARTIFACTS_DIR: "+req.ArtifactsDir+"\n") {
 				t.Errorf("%s: env = %q, prompt = %s", id, req.Env, req.Prompt)
 			}
@@ -751,6 +753,9 @@ Review it.
 	root := f.st.ArtifactsDir("demo", testRun)
 	if dirs["first"] != filepath.Join(root, "first-r1-a1") || dirs["second"] != filepath.Join(root, "second-r1-a1") {
 		t.Fatalf("artifact directories = %v", dirs)
+	}
+	if runDirs["first"] != root || runDirs["second"] != root {
+		t.Fatalf("run artifact directories = %v, want %s", runDirs, root)
 	}
 	if got := f.runStatus(testRun).Artifacts; !slices.Equal(got, []string{"first-r1-a1/shot.png", "second-r1-a1/shot.png"}) {
 		t.Fatalf("listed artifacts = %q", got)

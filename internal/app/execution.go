@@ -192,7 +192,8 @@ func (e *execution) invoke(ctx context.Context, step string, v workflow.Evaluato
 		started.Detail["evaluator"] = v.ID
 	}
 	id := fmt.Sprintf("%s-r%d-a%d", v.ID, e.state.Round, attempt)
-	artifacts := e.d.st.ArtifactsDir(e.project, e.runID)
+	runArtifacts := e.d.st.ArtifactsDir(e.project, e.runID)
+	artifacts := runArtifacts
 	if readonly {
 		// Evaluators judge independently, so none is pointed at another's files.
 		artifacts = filepath.Join(artifacts, id)
@@ -200,7 +201,8 @@ func (e *execution) invoke(ctx context.Context, step string, v workflow.Evaluato
 	prefix := filepath.Join(e.d.st.StepsDir(e.project, e.runID), id)
 	s := &stepRun{Evaluator: v, prefix: prefix}
 	s.req = runner.Request{
-		Worktree: e.wt, ArtifactsDir: artifacts, ReadOnly: readonly, Model: v.Model,
+		Worktree: e.wt, ArtifactsDir: artifacts, RunArtifactsDir: runArtifacts,
+		ReadOnly: readonly, Model: v.Model,
 		Timeout: v.Timeout, KillGrace: e.grace,
 		StdoutPath: prefix + ".stdout", StderrPath: prefix + ".stderr",
 		Env: []string{"GM_WORKER_RUN=1", "GM_RUN_ID=" + e.runID, "GM_ARTIFACTS_DIR=" + artifacts},

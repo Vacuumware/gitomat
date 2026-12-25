@@ -195,6 +195,14 @@ func TestClaudeArgs(t *testing.T) {
 	if rw != "-p --output-format stream-json --verbose --permission-mode acceptEdits" {
 		t.Fatalf("write args = %q", rw)
 	}
+	ro = strings.Join(Claude{}.Args(Request{ReadOnly: true, RunArtifactsDir: "/runs/r1/artifacts", ArtifactsDir: "/runs/r1/artifacts/e-r1-a1"}), " ")
+	if ro != "-p --tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --setting-sources user --no-session-persistence --output-format json --add-dir /runs/r1/artifacts" {
+		t.Fatalf("read-only args with run artifacts = %q", ro)
+	}
+	rw = strings.Join(Claude{}.Args(Request{RunArtifactsDir: "/runs/r1/artifacts", ArtifactsDir: "/runs/r1/artifacts"}), " ")
+	if rw != "-p --output-format stream-json --verbose --permission-mode acceptEdits" {
+		t.Fatalf("write args with run artifacts = %q", rw)
+	}
 }
 
 // fakeClaude prints a captured fixture after recording its args, stdin, and

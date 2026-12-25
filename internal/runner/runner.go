@@ -26,8 +26,12 @@ type Request struct {
 	Worktree, Prompt, Model, ArtifactsDir string
 	StdoutPath, StderrPath, LastMsgPath   string
 	OutputSchemaPath                      string
-	ReadOnly                              bool
-	Timeout                               time.Duration
+	// RunArtifactsDir is the run's artifacts root, which holds the files of
+	// every step in the run, unlike ArtifactsDir, which may be the step's own
+	// folder.
+	RunArtifactsDir string
+	ReadOnly        bool
+	Timeout         time.Duration
 	// KillGrace is how long a process group gets between SIGTERM and SIGKILL.
 	KillGrace time.Duration
 	Env       []string

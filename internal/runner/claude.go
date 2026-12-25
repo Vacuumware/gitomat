@@ -23,6 +23,9 @@ import (
 // user skips the project and local settings, hooks, and CLAUDE.md, which the
 // candidate under review controls; the operator's own user settings still
 // apply. Auto memory is disabled so no earlier session influences a verdict.
+// dontAsk confines the read tools to the worktree, so --add-dir names the
+// run's artifacts root, where earlier steps such as screenshot checks saved
+// their files; it widens only where the read tools may look.
 // The worktree is reset after each evaluator, whatever it did.
 type Claude struct {
 	// Bin is the executable to run; empty means "claude" on PATH.
@@ -47,6 +50,9 @@ func (c Claude) Args(req Request) []string {
 		args = []string{"-p", "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk",
 			"--strict-mcp-config", "--setting-sources", "user",
 			"--no-session-persistence", "--output-format", "json"}
+		if req.RunArtifactsDir != "" {
+			args = append(args, "--add-dir", req.RunArtifactsDir)
+		}
 	} else {
 		args = []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits"}
 	}
