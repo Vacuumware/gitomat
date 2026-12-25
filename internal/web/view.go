@@ -41,6 +41,39 @@ var templateFuncs = template.FuncMap{
 	"trim":         strings.TrimSpace,
 	"text":         newText,
 	"stepName":     stepName,
+	"lampText":     lampText,
+}
+
+// lampText says what a status lamp shows, for readers who cannot see it.
+func lampText(o app.Overall) string {
+	text := "idle"
+	if o.Running {
+		text = "running"
+	}
+	if o.NeedsAttention {
+		text += ", needs attention"
+	}
+	return text
+}
+
+// crumb is an item of the breadcrumbs. The last one is the current page and
+// has no Path.
+type crumb struct {
+	Label, Path string
+}
+
+func projectCrumbs(project string) []crumb {
+	return []crumb{{Label: project}}
+}
+
+func ticketCrumbs(project, ticketID string) []crumb {
+	return []crumb{{Label: project, Path: projectPath(project)}, {Label: ids.TicketNumber(ticketID)}}
+}
+
+func runCrumbs(project, ticketID, runID string) []crumb {
+	crumbs := ticketCrumbs(project, ticketID)
+	crumbs[1].Path = ticketPath(project, ticketID)
+	return append(crumbs, crumb{Label: ids.RunNumber(runID)})
 }
 
 // stepName names the evaluator of v as the trace names its stage.
@@ -180,10 +213,18 @@ type navLink struct {
 }
 
 // projectChoice is a row of the project switcher. Head is the branch and
-// commit of the project, or "" for all projects.
+// commit of the project, or "" for all projects. Lamp is the status lamp of the
+// project, or nil for all projects, whose lamp is the header's. Counts holds
+// the open and closed tickets, or is "" if they cannot be read.
 type projectChoice struct {
 	navLink
-	Head string
+	Head   string
+	Lamp   *app.Overall
+	Counts string
+}
+
+func ticketCounts(open, closed int) string {
+	return fmt.Sprintf("%d open · %d closed", open, closed)
 }
 
 // ticketRow is a ticket as listed, with the runs that are nested below it.
@@ -240,6 +281,8 @@ type ticketListPage struct {
 	// WorkflowsPath lists the workflows of the selected project, or is "" for
 	// all projects.
 	WorkflowsPath string
+	// Breadcrumbs names the selected project, or is nil for all projects.
+	Breadcrumbs []crumb
 }
 
 // newTicketListPage arranges the tickets of project, or of all projects if it
@@ -248,7 +291,7 @@ type ticketListPage struct {
 func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.TicketListResult) ticketListPage {
 	p := ticketListPage{Title: "Tickets", Tab: tab}
 	if project != "" {
-		p.Title, p.WorkflowsPath = project, workflowsPath(project)
+		p.Title, p.WorkflowsPath, p.Breadcrumbs = project, workflowsPath(project), projectCrumbs(project)
 	}
 	p.Selected, p.Projects = projectChoices(projects, project, tab)
 	for _, listed := range res.Projects {
@@ -297,13 +340,15 @@ func executingRank(t app.TicketDetail) int {
 }
 
 // projectChoices returns the rows of the project switcher and the text of the
-// selected one. Each row keeps the tab.
+// selected one. Each row keeps the tab. The All projects row shows totals only
+// when every project could be counted, as a partial sum would understate them.
 func projectChoices(projects []app.ProjectHead, project, tab string) (selected string, choices []projectChoice) {
 	if len(projects) == 0 {
 		return "", nil
 	}
 	selected = "All projects"
 	choices = []projectChoice{{navLink: navLink{Label: selected, Path: listPath("", tab), Current: project == ""}}}
+	open, closed, complete := 0, 0, true
 	for _, p := range projects {
 		head := p.Branch
 		if p.BranchSHA != "" {
@@ -313,7 +358,17 @@ func projectChoices(projects []app.ProjectHead, project, tab string) (selected s
 		if current {
 			selected = p.Project + " · " + head
 		}
-		choices = append(choices, projectChoice{navLink{Label: p.Project, Path: listPath(p.Project, tab), Current: current}, head})
+		choice := projectChoice{navLink: navLink{Label: p.Project, Path: listPath(p.Project, tab), Current: current}, Head: head, Lamp: &p.Overall}
+		if p.Counted {
+			choice.Counts = ticketCounts(p.Open, p.Closed)
+			open, closed = open+p.Open, closed+p.Closed
+		} else {
+			complete = false
+		}
+		choices = append(choices, choice)
+	}
+	if complete {
+		choices[0].Counts = ticketCounts(open, closed)
 	}
 	return selected, choices
 }
@@ -371,6 +426,8 @@ type ticketPage struct {
 	app.TicketDetail
 	AllRuns []app.RunSummary
 }
+
+func (p ticketPage) Breadcrumbs() []crumb { return ticketCrumbs(p.Project, p.TicketID) }
 
 // workflowPage is a workflow definition with the way back to where it was
 // opened from. Notice says why the workflow cannot be shown, or is "".
@@ -432,6 +489,8 @@ func newRunPage(d app.RunDetail, errCode string) *runPage {
 func (p *runPage) TicketHandle() string {
 	return ids.Ref{Project: p.Project, ID: p.TicketID}.Handle()
 }
+
+func (p *runPage) Breadcrumbs() []crumb { return runCrumbs(p.Project, p.TicketID, p.RunID) }
 
 // stage is a line of the Timeline or Validation card: a span of the run's
 // trace with the square of its status.

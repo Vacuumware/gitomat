@@ -601,10 +601,16 @@ func openRun(st *store.Store, ref string) (*run, error) {
 	return r, nil
 }
 
-// ProjectHead is a registered project with the tip of its target branch.
-// BranchSHA is "" if the branch cannot be read.
+// ProjectHead is a registered project with the tip of its target branch, the
+// status lamp of its own runs as `gm status <project>` reports it, and the
+// number of its non-deleted tickets that are open and closed. BranchSHA is ""
+// if the branch cannot be read. Counted is false if the tickets cannot be
+// read; if the runs cannot be listed, Overall needs attention as well.
 type ProjectHead struct {
 	Project, Branch, BranchSHA string
+	Overall                    Overall
+	Open, Closed               int
+	Counted                    bool
 }
 
 // ProjectHeads returns every registered project in name order.
@@ -615,13 +621,33 @@ func ProjectHeads(ctx context.Context, st *store.Store, getenv func(string) stri
 	}
 	var heads []ProjectHead
 	for _, name := range names {
-		p, repo, err := projectRepo(st, getenv, name)
+		p, _, err := projectRepo(st, getenv, name)
 		if err != nil {
 			return nil, err
 		}
-		// One broken repo must not hide the other projects.
-		sha, _ := branchTip(ctx, repo, name, p)
-		heads = append(heads, ProjectHead{Project: name, Branch: p.Branch, BranchSHA: sha})
+		head := ProjectHead{Project: name, Branch: p.Branch}
+		// One broken repo, run, or ticket must not hide the other projects.
+		v, err := loadProject(ctx, st, getenv, name, "")
+		if err != nil {
+			head.Overall.NeedsAttention = true
+			heads = append(heads, head)
+			continue
+		}
+		head.BranchSHA = v.branchSHA
+		for _, r := range v.runs {
+			head.Overall.add(r)
+		}
+		if tickets, err := loadTickets(st, name, v.runs); err == nil {
+			head.Counted = true
+			for _, t := range tickets {
+				if t.Phase == runstate.Closed {
+					head.Closed++
+				} else {
+					head.Open++
+				}
+			}
+		}
+		heads = append(heads, head)
 	}
 	return heads, nil
 }

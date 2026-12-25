@@ -1,10 +1,11 @@
 {{template "head" .Title}}
+{{with .Breadcrumbs}}{{template "breadcrumbs" .}}{{end}}
 {{if .Projects}}
 <details class="gm-switcher">
 <summary><span class="gm-switcher__text">{{.Selected}}</span> <span class="gm-switcher__marker" aria-hidden="true">▾</span></summary>
 <nav aria-label="Projects">
 <ul class="gm-list">
-{{range .Projects}}<li><a class="gm-switcher__row" href="{{.Path}}"{{if .Current}} aria-current="page"{{end}}><span class="gm-switcher__text">{{.Label}}</span>{{with .Head}} <span class="gm-switcher__text gm-switcher__head">{{.}}</span>{{end}}</a></li>
+{{range .Projects}}<li><a class="gm-switcher__row" href="{{.Path}}"{{if .Current}} aria-current="page"{{end}}><span class="gm-switcher__name">{{with .Lamp}}{{template "rowLamp" .}}{{else}}{{template "rowLamp" overall}}{{end}} <span class="gm-switcher__label"><span class="gm-switcher__text">{{.Label}}</span>{{with .Counts}} <span class="gm-switcher__text gm-switcher__counts">{{.}}</span>{{end}}</span></span>{{with .Head}} <span class="gm-switcher__text gm-switcher__head">{{.}}</span>{{end}}</a></li>
 {{end}}</ul>
 </nav>
 </details>

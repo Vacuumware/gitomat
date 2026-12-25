@@ -30,37 +30,50 @@ func wantMissing(t *testing.T, body string, unwanted ...string) {
 func TestTicketListNavigation(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cliData[app.InitResult](f, "init", gittest.NewRepo(t, "other", "main"))
+	other := gittest.NewRepo(t, "other", "main")
+	cliData[app.InitResult](f, "init", other)
+	otherHead := "main @ " + short(gittest.Git(t, other, "rev-parse", "main"))
 	const (
 		current = ` aria-current="page"`
 		text    = `<span class="gm-switcher__text">`
+		row     = `<span class="gm-switcher__name">`
 	)
 	head := "main @ " + short(gittest.Git(t, f.repo, "rev-parse", "main"))
 	for target, want := range map[string][]string{
 		"/": {
 			`<summary>` + text + `All projects</span>`,
-			`href="/"` + current + `>` + text + `All projects<`, `href="/projects/demo">` + text + `demo<`, `href="/projects/other">` + text + `other<`,
+			`href="/"` + current + `>` + row, `href="/projects/demo">` + row, `href="/projects/other">` + row,
 			`href="/"` + current + `>Open (1)<`, `href="/?state=closed">Closed (0)<`,
 		},
 		"/?state=closed": {
-			`href="/?state=closed"` + current + `>` + text + `All projects<`, `href="/projects/demo?state=closed">` + text + `demo<`,
+			`href="/?state=closed"` + current + `>` + row, `href="/projects/demo?state=closed">` + row,
 			`href="/">Open (1)<`, `href="/?state=closed"` + current + `>Closed (0)<`, "No closed tickets.",
 		},
 		"/projects/other": {
 			`<summary>` + text + `other · main @ `,
-			`href="/">` + text + `All projects<`, `href="/projects/demo">` + text + `demo<`, `href="/projects/other"` + current + `>` + text + `other<`,
+			`href="/">` + row, `href="/projects/demo">` + row, `href="/projects/other"` + current + `>` + row,
 			`href="/projects/other"` + current + `>Open (0)<`, `href="/projects/other?state=closed">Closed (0)<`, "No open tickets.",
 		},
 		"/projects/demo?state=closed": {
 			`<summary>` + text + `demo · ` + head + `</span>`,
-			`href="/projects/demo?state=closed"` + current + `>` + text + `demo<`, `href="/projects/demo">Open (1)<`,
+			`href="/projects/demo?state=closed"` + current + `>` + row, `href="/projects/demo">Open (1)<`,
 		},
 	} {
 		body := f.page(target)
 		wantContains(t, body, want...)
-		if n := strings.Count(body, current); n != 2 {
-			t.Errorf("GET %s marks %d links as current, want a project and a tab", target, n)
+		// A project page also marks its breadcrumb as the current page.
+		wantCurrent := 2
+		if strings.HasPrefix(target, "/projects/") {
+			wantCurrent = 3
 		}
+		if n := strings.Count(body, current); n != wantCurrent {
+			t.Errorf("GET %s marks %d items as current, want %d", target, n, wantCurrent)
+		}
+		wantEqual(t, target+" rows", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, body), []string{
+			"running All projects 1 open · 0 closed",
+			"running demo 1 open · 0 closed " + head,
+			"idle other 0 open · 0 closed " + otherHead,
+		})
 		if switcher, tabs := strings.Index(body, `<details class="gm-switcher">`), strings.Index(body, `<nav class="gm-tabs"`); switcher < 0 || switcher > tabs {
 			t.Errorf("GET %s has no closed project switcher above the tabs", target)
 		}
@@ -78,7 +91,43 @@ func TestSwitcherWithUnreadableRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEqual(t, "switcher", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, f.page("/projects/demo")),
-		[]string{"All projects", "demo main @ " + short(gittest.Git(t, f.repo, "rev-parse", "main")), "other main"})
+		[]string{
+			"running All projects 1 open · 0 closed",
+			"running demo 1 open · 0 closed main @ " + short(gittest.Git(t, f.repo, "rev-parse", "main")),
+			"idle other 0 open · 0 closed main",
+		})
+}
+
+// TestBreadcrumbs checks the one line of breadcrumbs that starts the project,
+// ticket, and run pages, and that other pages have none.
+func TestBreadcrumbs(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	const (
+		item    = `<li class="gm-crumbs__item">`
+		current = `<span aria-current="page">`
+		project = item + `<a href="/projects/demo">demo</a></li>`
+		main    = `<main class="gm-main">`
+	)
+	for _, c := range []struct{ target, want string }{
+		{"/projects/demo", item + current + `demo</span></li>`},
+		{"/projects/demo?state=closed", item + current + `demo</span></li>`},
+		{firstTicketPath, project + item + current + `001</span></li>`},
+		{firstRunPath, project + item + `<a href="` + firstTicketPath + `">001</a></li>` + item + current + `001</span></li>`},
+		{"/projects/demo/workflows", ""},
+		{"/", ""},
+		{"/?state=closed", ""},
+	} {
+		body := f.page(c.target)
+		if c.want == "" {
+			wantMissing(t, body, "gm-crumbs", "Breadcrumb")
+			continue
+		}
+		wantContains(t, body, main+"\n\n"+`<nav class="gm-crumbs" aria-label="Breadcrumb"><ol class="gm-crumbs__list">`+c.want+`</ol></nav>`)
+		if n := strings.Count(body, `<nav class="gm-crumbs"`); n != 1 {
+			t.Errorf("GET %s has %d breadcrumb lines, want 1", c.target, n)
+		}
+	}
 }
 
 func TestTicketListWithoutProjects(t *testing.T) {
@@ -170,9 +219,18 @@ func TestTicketsWithoutRunsAndDeletedTickets(t *testing.T) {
 	wantContains(t, f.page("/"), "Not started", `href="`+path+`"`, "demo/002 · 0 runs")
 	wantContains(t, f.page(path), "Not started", command, "<strong>Rendered</strong> &lt;b&gt;text&lt;/b&gt;")
 
+	counts := func(text string) string { return `<span class="gm-switcher__text gm-switcher__counts">` + text + `</span>` }
+	if n := strings.Count(f.page("/"), counts("2 open · 0 closed")); n != 2 {
+		t.Errorf("%d switcher rows count both tickets, want all projects and demo", n)
+	}
+
 	cliData[app.TicketDeleteResult](f, "ticket", "delete", "demo/ticket-002")
 	for _, target := range []string{"/", "/?state=closed", "/projects/demo", "/projects/demo?state=closed"} {
-		wantMissing(t, f.page(target), path)
+		body := f.page(target)
+		wantMissing(t, body, path)
+		if n := strings.Count(body, counts("1 open · 0 closed")); n != 2 {
+			t.Errorf("GET %s: %d switcher rows leave out the deleted ticket, want all projects and demo", target, n)
+		}
 	}
 	body := f.page(path)
 	wantContains(t, body, "Later", `<span class="sb-badge">deleted</span>`)
@@ -230,6 +288,13 @@ func TestDamagedTicketsStayListed(t *testing.T) {
 	body := f.page("/")
 	wantContains(t, body, "Open (3)", "Add &lt;feature&gt;", "Corrupt log", "unreadable", "gm-notice--error", "invalid ticket ",
 		`<span class="gm-ticket__title">ticket-003</span>`, `href="`+pathOf(corrupt)+`"`, `href="`+pathOf(invalid)+`"`)
+
+	// The unreadable log rings the lamp of its project, next to the busy first run.
+	head := "main @ " + short(gittest.Git(t, f.repo, "rev-parse", "main"))
+	wantEqual(t, "switcher", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, body), []string{
+		"running, needs attention All projects 3 open · 0 closed",
+		"running, needs attention demo 3 open · 0 closed " + head,
+	})
 
 	ticket := f.page("/projects/demo/tickets/ticket-002")
 	wantContains(t, ticket, "gm-notice--error", "unreadable", `href="`+pathOf(corrupt)+`"`)

@@ -58,6 +58,78 @@ func TestLampLooks(t *testing.T) {
 	}
 }
 
+// TestSwitcherLampsAndCounts checks the lamp, its screen-reader text, and the
+// ticket counts of every project switcher row. The All projects row has the
+// header's lamp and no totals while a project cannot be counted, and the
+// totals once every project can.
+func TestSwitcherLampsAndCounts(t *testing.T) {
+	const (
+		green = `fill="#2fbf5a"`
+		red   = `fill="#d94040"`
+		ring  = `class="gm-lamp__ring"`
+	)
+	projects := []app.ProjectHead{
+		{Project: "busy", Overall: app.Overall{Running: true}, Open: 3, Closed: 12, Counted: true},
+		{Project: "quiet", Closed: 1, Counted: true},
+		{Project: "stuck", Overall: app.Overall{NeedsAttention: true}, Open: 1, Counted: true},
+		{Project: "both", Overall: app.Overall{Running: true, NeedsAttention: true}, Open: 2, Counted: true},
+		{Project: "broken", Overall: app.Overall{NeedsAttention: true}},
+	}
+	var page strings.Builder
+	header := app.Overall{Running: true}
+	if err := templates[header].ExecuteTemplate(&page, "dashboard.html", newTicketListPage(projects, "", openTab, app.TicketListResult{})); err != nil {
+		t.Fatal(err)
+	}
+	body := page.String()
+	summary := body[strings.Index(body, "<summary>"):strings.Index(body, "</summary>")]
+	if strings.Contains(summary, "<svg") || strings.Contains(summary, "open ·") {
+		t.Errorf("the closed switcher shows a lamp or counts: %s", summary)
+	}
+
+	_, list, _ := strings.Cut(body, `<nav aria-label="Projects">`)
+	list, _, _ = strings.Cut(list, "</nav>")
+	rows := strings.Split(list, `<a class="gm-switcher__row"`)[1:]
+	for i, want := range []struct {
+		colour, text, counts string
+		ringed               bool
+	}{
+		{green, "running", "", false},
+		{green, "running", "3 open · 12 closed", false},
+		{red, "idle", "0 open · 1 closed", false},
+		{red, "idle, needs attention", "1 open · 0 closed", true},
+		{green, "running, needs attention", "2 open · 0 closed", true},
+		{red, "idle, needs attention", "", true},
+	} {
+		if i >= len(rows) {
+			t.Fatalf("%d rows, want 6:\n%s", len(rows), list)
+		}
+		row := rows[i]
+		other := red
+		if want.colour == red {
+			other = green
+		}
+		if !strings.Contains(row, want.colour) || strings.Contains(row, other) || strings.Contains(row, ring) != want.ringed {
+			t.Errorf("row %d has the wrong lamp, want %s ringed %t:\n%s", i, want.colour, want.ringed, row)
+		}
+		if !strings.Contains(row, `<span class="gm-sr">`+want.text+`</span>`) {
+			t.Errorf("row %d lacks the screen-reader text %q:\n%s", i, want.text, row)
+		}
+		counts := `<span class="gm-switcher__text gm-switcher__counts">`
+		if want.counts == "" {
+			if strings.Contains(row, counts) {
+				t.Errorf("row %d shows counts of unreadable tickets:\n%s", i, row)
+			}
+		} else if !strings.Contains(row, counts+want.counts+`</span>`) {
+			t.Errorf("row %d lacks the counts %q:\n%s", i, want.counts, row)
+		}
+	}
+
+	_, choices := projectChoices(projects[:4], "", openTab)
+	if got, want := choices[0].Counts, "6 open · 13 closed"; got != want {
+		t.Errorf("All projects counts = %q, want %q once every project is counted", got, want)
+	}
+}
+
 func TestTicketListGroupsAndOrder(t *testing.T) {
 	early := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	late := early.Add(time.Hour)

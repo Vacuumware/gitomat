@@ -222,7 +222,9 @@ func runText(r app.RunSummary) string {
 }
 
 // checkTicketLists compares the ticket lists of all projects and of each one
-// with gm ticket list --json, and their project switcher with gm status --json.
+// with gm ticket list --json, and their project switcher with gm status --json:
+// each row's lamp is the overall of that project's status, and its counts
+// follow the tabs.
 func (f *fixture) checkTicketLists() app.TicketListResult {
 	f.t.Helper()
 	everything := cliData[app.TicketListResult](f, "ticket", "list")
@@ -230,9 +232,11 @@ func (f *fixture) checkTicketLists() app.TicketListResult {
 	if len(status.Projects) != len(everything.Projects) {
 		f.t.Fatalf("%d projects in status, %d in ticket list", len(status.Projects), len(everything.Projects))
 	}
-	choices := []string{"All projects"}
+	choices := []string{switcherRow(status.Overall, "All projects", everything.Tickets, "")}
 	for _, p := range status.Projects {
-		choices = append(choices, p.Project+" "+p.Branch+" @ "+short(p.BranchSHA))
+		own := cliData[app.StatusResult](f, "status", p.Project).Overall
+		tickets := cliData[app.TicketListResult](f, "ticket", "list", p.Project).Tickets
+		choices = append(choices, switcherRow(own, p.Project, tickets, p.Branch+" @ "+short(p.BranchSHA)))
 	}
 
 	check := func(path, selected string, list app.TicketListResult) {
@@ -262,6 +266,25 @@ func (f *fixture) checkTicketLists() app.TicketListResult {
 		check("/projects/"+p.Project, p.Project+" · "+p.Branch+" @ "+short(p.BranchSHA), cliData[app.TicketListResult](f, "ticket", "list", p.Project))
 	}
 	return everything
+}
+
+// switcherRow returns the visible text of a project switcher row: the lamp's
+// screen-reader text, the label, the open and closed counts, and head.
+func switcherRow(overall app.Overall, label string, tickets []app.TicketDetail, head string) string {
+	lamp := "idle"
+	if overall.Running {
+		lamp = "running"
+	}
+	if overall.NeedsAttention {
+		lamp += ", needs attention"
+	}
+	closed := 0
+	for _, t := range tickets {
+		if t.Phase == runstate.Closed {
+			closed++
+		}
+	}
+	return collapse(fmt.Sprintf("%s %s %d open · %d closed %s", lamp, label, len(tickets)-closed, closed, head))
 }
 
 // checkTicketPage compares the ticket page with gm ticket show --json.

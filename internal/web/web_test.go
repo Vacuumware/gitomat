@@ -202,7 +202,7 @@ func (f *fixture) pageWithStatus(target string, status int) string {
 	lower := strings.ToLower(body)
 	for _, banned := range []string{
 		"<script", "javascript:", "onclick", "onsubmit", "refresh", "data-theme", "manifest", "http://", "https://",
-		"breadcrumb", "gm-crumbs", "go to actions", "jump to actions", ">stop</button>",
+		"go to actions", "jump to actions", ">stop</button>",
 		"needs review", "gm-pill", "<footer", "on disk", "failed worktree", "decision trace",
 		"gm-frozen", "ticket as given to this run",
 	} {

@@ -74,6 +74,20 @@
 .gm-switcher[open] .gm-switcher__marker{transform:rotate(180deg)}
 .gm-switcher__row{border-top:var(--border-hair);text-decoration:none}
 .gm-switcher__row[aria-current]{font-weight:700;box-shadow:inset 4px 0 0 var(--status-running)}
+.gm-switcher__name{display:flex;align-items:center;min-width:0}
+.gm-switcher__name .gm-lamp{width:20px;height:20px}
+.gm-switcher__label{display:flex;flex-direction:column;min-width:0}
+.gm-switcher__counts{color:var(--text-muted);font-size:var(--type-label-sm-size);font-weight:400}
+
+/* Breadcrumbs: one line, cut with an ellipsis rather than wrapping. The
+   current page gives way first, so the links stay readable. */
+.gm-crumbs__list{display:flex;margin:0;padding:0;list-style:none;white-space:nowrap;overflow:hidden}
+.gm-crumbs__item{min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:48px}
+.gm-crumbs__item:last-child{flex:0 10 auto}
+.gm-crumbs__item + .gm-crumbs__item::before{content:"/";padding:0 var(--space-2);color:var(--text-muted)}
+
+/* Text for screen readers only. */
+.gm-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 
 /* Tabs */
 .gm-tabs{display:grid;grid-template-columns:1fr 1fr}
