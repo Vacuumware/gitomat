@@ -86,6 +86,7 @@ projects:
     repo_path: ~/repos/demo         # "~/" is expanded at use; validated at gm init
     branch: main                    # target branch for runs and landing
     default_workflow: default       # optional, default "default" (matches the .gitomat/workflows/default.md scaffolded by `gm init`)
+    current_milestone: v0.3         # optional; groups the web UI's Open tab (0004 §3)
     protected_paths:                # optional; .gitomat/ is always included
       - VISION.md
       - AGENTS.md
@@ -119,13 +120,14 @@ title: Add gm version flag
 workflow: default          # the workflow chosen at creation (project default_workflow if none given)
 created_at: 2026-12-20T16:00:00Z
 created_by: assistant      # the actor that created it
+milestone: v0.3            # optional; the one mutable scheduling field (0004 §2)
 deleted: true              # optional; present only on soft-deleted tickets
 ---
 
 Free-form Markdown body describing the work.
 ```
 
-Strict frontmatter (`KnownFields(true)`); `id` must match the file name; optional `deleted: true` marks a soft-deleted ticket (§6, `gm ticket delete`) and is omitted otherwise; `title` must be non-empty; body may be empty (title-only tickets are valid) and is unschematized. No forge fields. The ticket is frozen into `runs/<run-id>/ticket.md` when the run is queued; child runs copy the parent's frozen `ticket.md` and `workflow.md`, and a revision appends its comment to the child's `ticket.md` (§4.7). The ticket file itself never changes after creation, except for `deleted: true`.
+Strict frontmatter (`KnownFields(true)`); `id` must match the file name; optional `deleted: true` marks a soft-deleted ticket (§6, `gm ticket delete`) and is omitted otherwise; `title` must be non-empty; body may be empty (title-only tickets are valid) and is unschematized. The only forge field is the optional `milestone` (0004 §1–§2). The ticket is frozen into `runs/<run-id>/ticket.md` when the run is queued; child runs copy the parent's frozen `ticket.md` and `workflow.md`, and a revision appends its comment to the child's `ticket.md` (§4.7). The ticket file itself never changes after creation, except for `milestone` (`gm ticket edit`, 0004 §4) and `deleted: true`. `title`, `workflow`, and the body are immutable; runs keep their frozen `ticket.md`.
 
 ### 2.6 Run log: `events.jsonl`
 
@@ -463,14 +465,14 @@ Evaluators never receive sibling verdicts, prior-round verdicts, or prior conver
 
 - **Flag parsing**: support interspersed flags (flags before or after positional arguments) via a small stdlib helper — do not rely on `flag.FlagSet` stopping at the first positional argument.
 - **Global flags**: `--json`, `-h`/`--help`.
-- **Actor**: mutating commands (`ticket new`, `run new`, `run merge`/`approve`, `run revise`, `run update`, `run resume`, `run stop`) require `--actor <name>` or `GM_ACTOR` (non-empty, `^[A-Za-z0-9._-]{1,64}$`); `--actor` wins over `GM_ACTOR`. Missing/invalid → exit 1, `actor_required`. `init` and `ticket delete` are administrative commands, need no actor, and record none; read-only commands (`status`, `ticket list`, `ticket show`, `workflow …`, `version`) and `up` need none.
+- **Actor**: mutating commands (`ticket new`, `ticket edit`, `run new`, `run merge`/`approve`, `run revise`, `run update`, `run resume`, `run stop`) require `--actor <name>` or `GM_ACTOR` (non-empty, `^[A-Za-z0-9._-]{1,64}$`); `--actor` wins over `GM_ACTOR`. Missing/invalid → exit 1, `actor_required`. `init` and `ticket delete` are administrative commands, need no actor, and record none; read-only commands (`status`, `ticket list`, `ticket show`, `workflow …`, `version`) and `up` need none.
 - **Qualified IDs**: every ticket or run argument is `<project>/<id>` (long form or handle, 0003 §1) and is always required in that form.
 - **Plain output** (without `--json`): crisp plain Unix text — compact aligned tables for lists, one-line confirmations for actions (e.g. `queued gitomat/001-001`), unified diff for `--diff`, one event per line for `--log`. Data on stdout, diagnostics on stderr. Handles and labels follow 0003 §1, §4, and §5 (CLI text).
 
 | # | Command | Synopsis |
 |---|---|---|
 | 1 | `gm init` | `gm init [<path>] [--name <project>] [--branch <name>]` — register a local Git repo |
-| 2 | `gm ticket` | `gm ticket new <project> --title <text> [--body <md> \| --body -] [--workflow <name>]`; `gm ticket list [<project>]`; `gm ticket show <project>/<ticket-id>`; `gm ticket delete <project>/<ticket-id>` |
+| 2 | `gm ticket` | `gm ticket new <project> --title <text> [--body <md> \| --body -] [--workflow <name>] [--milestone <m>]`; `gm ticket edit <project>/<ticket-id> --milestone <m>`; `gm ticket list [<project>] [--milestone <m>]`; `gm ticket show <project>/<ticket-id>`; `gm ticket delete <project>/<ticket-id>` |
 | 3 | `gm status` | `gm status [<project>] [--all]`; `gm status <project>/<run-id> [--diff \| --log]` |
 | 4 | `gm workflow` | `gm workflow list <project>`; `gm workflow show <project> <workflow>` or `gm workflow show <project>/<run-id>`; `gm workflow explain <project> <workflow>` |
 | 5 | `gm run` | `gm run new <project>/<ticket-id>` — queue a fresh run using the ticket's workflow; `gm run merge <project>/<run-id> --sha <sha>` (alias `gm run approve`) — Merge; `gm run revise <project>/<run-id> --sha <sha> [--comment <text> \| --comment -]` — Comment & revise; `gm run update <project>/<run-id> --sha <sha>` — Update & re-check; `gm run resume <project>/<run-id>` — resume a run in state `error`; `gm run stop <project>/<run-id>` — cancel any run that is not final or `merging` |
@@ -494,6 +496,7 @@ Evaluators never receive sibling verdicts, prior-round verdicts, or prior conver
   - `--body` omitted: the body is empty (title-only ticket). Stdin is never read automatically.
   - `--workflow <name>` defaults to the project's `default_workflow`; the workflow must exist in the target branch's tree, else exit 1 listing the valid workflow names.
   - Under `project.lock`, allocates the next ticket ID and writes the ticket file. Touches no Git refs or worktrees.
+- `--milestone`, `edit`, and the milestone filter of `list`: 0004 §4.
 - `list [<project>]`: all tickets, or one project's, omitting tickets with `deleted: true`, with their phase (0003 §2–§3). Read-only.
 - `show <project>/<ticket-id>`: shows the ticket, its phase, and its runs, including a deleted ticket (`"deleted": true` in `--json`; plain text marks it `[deleted]`). Read-only.
 - `delete <project>/<ticket-id>`: soft delete. Needs no actor. Under `project.lock`, refuses with `ticket_has_active_run` (exit 2) if any run of the ticket is busy (`waiting`, `working`, `validating`, `merging`); otherwise writes `deleted: true` atomically into the ticket's frontmatter. Already deleted → exit 0, `idempotent: true`. The file stays on disk, so ticket IDs (max existing + 1) are never reused and run history stays intact. Touches no Git refs or worktrees.
@@ -536,7 +539,7 @@ stdout carries one JSON object (for `gm up --json`, one readiness JSON line once
 
 Minimal `data` shapes (0003 §3 adds fields to the ticket and status shapes):
 - `init`: `{"project", "repo_path", "branch", "branch_sha", "workflow_scaffolded"}`
-- `ticket new`: `{"project", "ticket_id", "title", "workflow", "created_at", "created_by", "body"}`; `ticket show`: the same plus `phase`, `updated_at`, `runs`, `open_runs`, `progress`, `problems` (`"deleted": true` only for a deleted ticket); `ticket list`: `{"tickets": [...], "projects": [...]}` (deleted tickets omitted); `ticket delete`: `{"project", "ticket_id", "deleted": true, "idempotent"}`
+- `ticket new`: `{"project", "ticket_id", "title", "workflow", "created_at", "created_by", "body"}`; `ticket show`: the same plus `phase`, `updated_at`, `runs`, `open_runs`, `progress`, `problems` (`"deleted": true` only for a deleted ticket); `ticket list`: `{"tickets": [...], "projects": [...]}` (deleted tickets omitted); `ticket delete`: `{"project", "ticket_id", "deleted": true, "idempotent"}`; `ticket edit`: `{"project", "ticket_id", "milestone", "idempotent"}` (0004 §4 adds `milestone` to the ticket shapes)
 - `status` (list): `{"projects": [{"project", "repo_path", "branch", "branch_sha", "workflows": [{"name", "path"}], "failed_worktrees", "runs": [...], "problems"}], "overall": {"running", "needs_attention"}}`
 - `status <project>/<run-id>`: the run summary (`project`, `ticket_id`, `run_id`, `state`, `reason`, `workflow`, `base_sha`, `head_sha`, `stale`, `worktree_present`, `worktree_path`, …) plus `title`, `body`, `verdicts`, `decisions`, `trace`, `actions`, `checks`, `findings`, `update_conflict`, `artifacts`, `worktree_cleanup` (with `--diff`: `{"files": [{"path", "patch"}]}`; with `--log`: `{"events": [...]}`)
 - `run new`: `{"project", "ticket_id", "run_id", "state"}`
@@ -560,7 +563,7 @@ Minimal `data` shapes (0003 §3 adds fields to the ticket and status shapes):
 
 ### 6.4 Worker guard & trust boundary
 
-Every change step and evaluator runs with `GM_WORKER_RUN=1`. If `GM_WORKER_RUN` is set (even empty), `gm` refuses every CLI mutation — `init`, `ticket new`, `ticket delete`, `run new`, `run merge`/`approve`, `run revise`, `run update`, `run resume`, `run stop`, and `up` — with `worker_forbidden` (exit 2). Because agents run as the same host OS user, this is a cheap CLI guardrail — not a cryptographic or HTTP security boundary (as documented in `intent.md`).
+Every change step and evaluator runs with `GM_WORKER_RUN=1`. If `GM_WORKER_RUN` is set (even empty), `gm` refuses every CLI mutation — `init`, `ticket new`, `ticket edit`, `ticket delete`, `run new`, `run merge`/`approve`, `run revise`, `run update`, `run resume`, `run stop`, and `up` — with `worker_forbidden` (exit 2). Because agents run as the same host OS user, this is a cheap CLI guardrail — not a cryptographic or HTTP security boundary (as documented in `intent.md`).
 
 ## 7. Web UI Contract (`gm up`)
 
