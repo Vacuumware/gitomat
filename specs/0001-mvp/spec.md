@@ -12,7 +12,7 @@ This spec owns the state layout, IDs, config, locks, crash recovery, Git safety,
 - Dependencies: Go standard library (Go ≥ 1.24 for `os.OpenInRoot`) plus `go.yaml.in/yaml/v3` and `github.com/yuin/goldmark`. All YAML is decoded with `decoder.KnownFields(true)`. goldmark is used only for safe server-side Markdown rendering with raw HTML disabled (0003 §6). Direct and transitive dependencies must be MIT, BSD, Apache-2.0, or ISC.
 - Plain `flake.nix` dev shell (Go, golangci-lint). `gm` itself must build with plain `go build` and needs no Nix at runtime.
 - Runtime tools on the VM: `git` ≥ 2.40 (for `git merge-tree --write-tree`), `claude`, `codex`, `bubblewrap` (for the Codex sandbox).
-- Target: Linux, 1 vCPU / 1 GB RAM + swap. `gm up` runs as a `systemd --user` service with default cgroup cleanup (`KillMode=control-group`). `contrib/systemd/gitomat.service` is the reference unit (`Type=simple`, `Restart=on-failure`, `TimeoutStopSec=30`, explicit `PATH`); `contrib/README.md` covers lingering, logs, binary upgrades, and notifications.
+- Target: Linux, 1 vCPU / 1 GB RAM + swap. `gm up` runs as a `systemd --user` service with default cgroup cleanup (`KillMode=control-group`). `contrib/systemd/gitomat.service` is the reference unit (`Type=simple`, `Restart=always`, `RestartSec=1`, `ExecReload` sending `SIGUSR1` for a graceful drain (0005), `TimeoutStopSec=30`, explicit `PATH`); `contrib/README.md` covers lingering, logs, binary upgrades (`systemctl --user reload gitomat`), and notifications.
 - Code style (`AGENTS.md`): clean, idiomatic, self-explanatory Go prioritizing readability; comments explain only current state and non-obvious "why" — never restate obvious code or include chat/history.
 - Single data path: CLI (`--json`) and web UI call the same internal Go functions and structs for reads, actions, diffs, and eligibility checks. Ports & Adapters boundaries follow `AGENTS.md`.
 
@@ -30,7 +30,8 @@ State root: `$GM_STATE_DIR`, else `$XDG_STATE_HOME/gitomat`, else `~/.local/stat
 ├── config.yaml
 ├── config.lock                     # serializes atomic config.yaml updates
 ├── locks/
-│   └── daemon.lock                 # held by gm up for its lifetime (single instance + liveness)
+│   ├── daemon.lock                 # held by gm up for its lifetime (single instance + liveness)
+│   └── daemon.draining             # exists while that gm up drains (0005 §4)
 └── projects/<project>/
     ├── project.lock                # serializes ID allocation, ticket creation, run creation, and reconciliation
     ├── branch.lock                 # serializes landing to the project's target branch
@@ -223,7 +224,7 @@ Invariants:
 ### 3.3 Execution model
 
 - `gm up` is the only process that executes steps. CLI and web handlers create runs and perform actions by appending events under locks; the daemon polls the state directory every 1 s (and wakes immediately for in-process web actions), reconciling each project on every poll and sending notifications (§2.3).
-- **Scheduler**: FIFO by `run_queued` timestamp across all projects. Only `waiting` runs are claimed; a `waiting` run whose parent cannot be read or repaired is not claimed. Ended runs and `merging` runs hold no execution slot.
+- **Scheduler**: FIFO by `run_queued` timestamp across all projects. Only `waiting` runs are claimed, and none while the daemon drains (0005 §3); a `waiting` run whose parent cannot be read or repaired is not claimed. Ended runs and `merging` runs hold no execution slot.
 - **Concurrency**: one shared in-memory semaphore (`make(chan struct{}, max_concurrent_steps)`, default 2). A claimed run holds one slot from its claim until it stops executing; because a run executes its steps one at a time, this caps concurrent change steps and evaluators across all runs. **Set to `1` on 1 GB RAM machines** (no auto-detection).
 - **Step timeout**: a change step or evaluator exceeding its timeout is killed with its process group. A change step that times out ends the run in state `error` (`timeout`). An agent evaluator that times out has outcome `error`, so its check ends the run in state `error` (`any_error`, reason `runner_error`, with the timeout in the message). A command evaluator that times out is a `fail` (0002 §3).
 - **Stop propagation**: `gm run stop` (CLI or web) only appends `run_stopped` under the locks. While a step is running, the daemon checks the run log every poll interval (1 s) and kills the child process group once the run is final, then removes the worktree. A run with no step running has its worktree removed by the stop itself, or else by the next reconciliation (§3.5). Stop on a `merging` run is rejected (`invalid_state`).
@@ -502,7 +503,7 @@ Evaluators never receive sibling verdicts, prior-round verdicts, or prior conver
 - `delete <project>/<ticket-id>`: soft delete. Needs no actor. Under `project.lock`, refuses with `ticket_has_active_run` (exit 2) if any run of the ticket is busy (`waiting`, `working`, `validating`, `merging`); otherwise writes `deleted: true` atomically into the ticket's frontmatter. Already deleted → exit 0, `idempotent: true`. The file stays on disk, so ticket IDs (max existing + 1) are never reused and run history stays intact. Touches no Git refs or worktrees.
 
 **3. `gm status`** (read-only)
-- `gm status`: every registered project with its `branch`, branch tip SHA (7 chars), comma-separated workflow names, `failed_worktrees` count, and its runs that are not final (busy and ended runs). A project with none shows `(no active runs)`.
+- `gm status`: a `daemon: draining, …` line first while the daemon drains (0005 §5); then every registered project with its `branch`, branch tip SHA (7 chars), comma-separated workflow names, `failed_worktrees` count, and its runs that are not final (busy and ended runs). A project with none shows `(no active runs)`.
 - `gm status <project>`: the same for one project, plus its `repo_path` and full workflow file paths (e.g. `.gitomat/workflows/feature.md`).
 - `--all`: also include final runs (`merged`, `cancelled`), newest first.
 - `gm status <project>/<run-id>`: state, reason, ticket, workflow, `base_sha`, `head_sha`, `stale`, evaluator verdicts (marked `stale` when on an earlier commit), decisions, stages (0003 §10), latest `update_conflict` if any, `artifacts`, `worktree_present`, `worktree_path`, and eligible actions. `--diff`: per-file patch of `base_sha..head_sha`. `--log`: the run's `events.jsonl`. `--diff` and `--log` are mutually exclusive.
@@ -524,7 +525,7 @@ Evaluators never receive sibling verdicts, prior-round verdicts, or prior conver
 **6. `gm up [--listen <addr>]`**
 - Listen address: `--listen`, else `GM_LISTEN`, else `config.listen`.
 - Startup: acquire `daemon.lock`, run reconciliation (§3.5), start the HTTP server.
-- Foreground loop: poll `runs/` every 1 s, execute waiting runs under the shared semaphore, send notifications (§2.3), serve the web UI. Stopped cleanly by `SIGINT`/`SIGTERM` (Ctrl+C or `systemd`): running steps are killed and their runs end in `error` (`interrupted`) at the next start.
+- Foreground loop: poll `runs/` every 1 s, execute waiting runs under the shared semaphore, send notifications (§2.3), serve the web UI. Stopped cleanly by `SIGINT`/`SIGTERM` (Ctrl+C or `systemd`): running steps are killed and their runs end in `error` (`interrupted`) at the next start. `SIGUSR1` (`systemctl --user reload`) drains instead: no new claims, executing runs finish, then exit `0` (0005 §2–§3).
 
 Web UI → CLI mapping (1-to-1): **Merge** → `gm run merge`; **Comment & revise** → `gm run revise`; **Update & re-check** → `gm run update`; **Resume** → `gm run resume`; **Cancel** → `gm run stop`.
 
@@ -540,7 +541,7 @@ stdout carries one JSON object (for `gm up --json`, one readiness JSON line once
 Minimal `data` shapes (0003 §3 adds fields to the ticket and status shapes):
 - `init`: `{"project", "repo_path", "branch", "branch_sha", "workflow_scaffolded"}`
 - `ticket new`: `{"project", "ticket_id", "title", "workflow", "created_at", "created_by", "body"}`; `ticket show`: the same plus `phase`, `updated_at`, `runs`, `open_runs`, `progress`, `problems` (`"deleted": true` only for a deleted ticket); `ticket list`: `{"tickets": [...], "projects": [...]}` (deleted tickets omitted); `ticket delete`: `{"project", "ticket_id", "deleted": true, "idempotent"}`; `ticket edit`: `{"project", "ticket_id", "milestone", "idempotent"}` (0004 §4 adds `milestone` to the ticket shapes)
-- `status` (list): `{"projects": [{"project", "repo_path", "branch", "branch_sha", "workflows": [{"name", "path"}], "failed_worktrees", "runs": [...], "problems"}], "overall": {"running", "needs_attention"}}`
+- `status` (list): `{"projects": [{"project", "repo_path", "branch", "branch_sha", "workflows": [{"name", "path"}], "failed_worktrees", "runs": [...], "problems"}], "overall": {"running", "needs_attention"}, "daemon": {"running", "draining", "executing_runs"}}` (0005 §5)
 - `status <project>/<run-id>`: the run summary (`project`, `ticket_id`, `run_id`, `state`, `reason`, `workflow`, `base_sha`, `head_sha`, `stale`, `worktree_present`, `worktree_path`, …) plus `title`, `body`, `verdicts`, `decisions`, `trace`, `actions`, `checks`, `findings`, `update_conflict`, `artifacts`, `worktree_cleanup` (with `--diff`: `{"files": [{"path", "patch"}]}`; with `--log`: `{"events": [...]}`)
 - `run new`: `{"project", "ticket_id", "run_id", "state"}`
 - `run revise` / `run update`: `{"project", "ticket_id", "run_id", "parent_run_id", "state"}`
@@ -598,6 +599,7 @@ Coverage mapped to `intent.md` success criteria:
 6. **Parity**: same Go functions; compare JSON status vs rendered data for identical fixtures.
 7. **Recovery, interleaving & bounds**:
    - Daemon restart with working/validating/waiting runs (interrupted run ends `error` (`interrupted`) without killing PIDs, worktree kept, resumable; waiting runs survive).
+   - Graceful drain on `SIGUSR1` (0005 §8).
    - Partial non-`\n`-terminated JSONL tail truncated cleanly under lock; event lines > 64 KiB read correctly.
    - Concurrent scheduler claim vs `gm run stop`; concurrent duplicate `gm run new` on same ticket.
    - Crash after child `run_queued` before parent `run_superseded` (interrupted supersession) → repaired on reconciliation; crash after archived-ref creation before `run_queued` → run ignored, ID not reused.
