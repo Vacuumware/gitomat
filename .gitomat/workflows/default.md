@@ -3,6 +3,10 @@ schema_version: 2
 name: default
 max_rounds: 4
 steps:
+  - name: preflight
+    check:
+      - runner: codex
+        timeout: 5m
   - name: implement
     change:
       runner: claude
@@ -18,6 +22,13 @@ steps:
         timeout: 15m
     on_reject: implement
 ---
+
+## preflight
+Before any implementation, decide whether this ticket may be built yet.
+Read the ticket, AGENTS.md, VISION.md, and the specs under specs/.
+Pass if the ticket is a bug fix, a small tweak, a refactor, a test, a docs change, or work already covered by an existing spec under specs/.
+Fail if the ticket introduces a new feature, CLI command, state layout, or contract change that is not covered by a spec under specs/. In the summary, tell the author to write or update the spec first.
+Do not fail on style nits or minor ticket wording.
 
 ## implement
 Implement the ticket cleanly, follow AGENTS.md, and add or update tests.
