@@ -431,8 +431,8 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// checks reports the guards that failed on the run's current head. Exec and
-// review steps report as evaluator verdicts instead.
+// checks reports the guards that failed on the run's current head. Command
+// and agent evaluators report as evaluator verdicts instead.
 func checks(r *run) ([]Check, error) {
 	res := []Check{}
 	head := ""

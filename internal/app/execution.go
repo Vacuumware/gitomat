@@ -18,8 +18,9 @@ import (
 	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
-// errRunEnded means the run left the running state, normally by a stop, so
-// its execution must not record anything further.
+// errRunEnded means the run is no longer waiting, working, or validating,
+// normally because it was stopped, so its execution must not record anything
+// further.
 var errRunEnded = errors.New("run is no longer running")
 
 // stepFailure ends a run with a machine-readable reason (spec §3.2).
@@ -108,7 +109,8 @@ func (e *execution) prepareWorktree(ctx context.Context) error {
 }
 
 // locked acquires project.lock → run.lock and verifies that the run is still
-// running. The caller must call the returned release function.
+// waiting, working, or validating. The caller must call the returned release
+// function.
 func (e *execution) locked() (*run, func(), error) {
 	pl, err := e.d.st.LockProject(e.project)
 	if err != nil {

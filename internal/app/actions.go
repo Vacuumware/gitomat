@@ -18,7 +18,7 @@ import (
 	"github.com/vacuumware/gitomat/internal/workflow"
 )
 
-// ActionRequest is an operator action on the gate of one run. SHA is the
+// ActionRequest is an operator action on one run. SHA is the
 // candidate the operator saw, as a full SHA or a prefix of at least 7
 // characters. Comment is used by RunRevise only.
 type ActionRequest struct {

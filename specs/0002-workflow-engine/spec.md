@@ -120,7 +120,8 @@ Pure function invoked when all evaluators in a `check` group settle on pinned re
 | `run_ended` | `detail.outcome` (`passed`/`unvalidated`/`error`), optional `reason`, `message` | `passed`/`unvalidated`/`error` | emitted only when ending outside `decision` (end-of-steps after `change`, `change` error, `workflow_invalid`, `interrupted`) | remove on `passed`/`unvalidated`; keep on `error` |
 | `run_resumed` | `actor` | `waiting` | preserves cursor (`step_index`, `round`, `head_sha`, `pending_feedback`, reusable `pass`/`fail` verdicts) | recreated cleanly at `head_sha` on claim |
 | `land_requested` | `actor`, `commit_sha`, `detail.expected_branch_sha`, `detail.squash_sha` | `merging` | saves `pre_merging_status` (`passed`/`unvalidated`) | none |
-| `land_blocked` | `reason` | restores `pre_merging_status` | — | none |
+| `land_blocked` | `reason`, `detail.current_branch_sha` | restores `pre_merging_status` when `merging`; audit only when a merge is refused on a stale `passed`/`unvalidated` run | — | none |
+| `update_conflict` | `actor`, `detail.latest_branch_sha`, `detail.conflict_files` | unchanged (`passed`/`unvalidated`); audit only | — | unchanged |
 | `merged` | `commit_sha`, `merged_sha` | `merged` (final) | `merged_sha` | removed |
 | `run_stopped` / `run_superseded` | `actor`, `reason`, optional `superseded_by` | `cancelled` (final) | — | removed |
 
@@ -133,17 +134,17 @@ Pure function invoked when all evaluators in a `check` group settle on pinned re
   1. Verify detached HEAD and ancestry (`base_sha` is ancestor of `HEAD`).
   2. If working tree has changes, commit them (`gitx.CommitStep`) → `new_head`. If clean and `HEAD` advanced, verify ancestry and use `HEAD`. If clean and `HEAD == head_sha`, keep `new_head = head_sha`.
   3. Check protected paths against `base_sha..new_head`. If violated, do NOT update archived ref or `head_sha` → emit `run_ended(error, protected_path)`.
-  4. Update archived ref `refs/gitomat/runs/<run-id>` to `new_head`, then append `change_finished(head_sha: new_head)`.
+  4. Update archived ref `refs/gm/runs/<run-id>` to `new_head`, then append `change_finished(head_sha: new_head)`.
 - **`check` group evaluator isolation**:
-  - Evaluators run sequentially (`limits.max_concurrent_steps: 1`) at pinned `head_sha`.
-  - Before each evaluator (and after it settles): `git checkout --force --detach <head_sha>` followed by `git clean -fd` (preserving ignored caches like `node_modules` while guaranteeing an evaluator can never move a user branch or leak tracked/untracked files to sibling evaluators).
+  - Evaluators of a group run one at a time, in workflow order, at pinned `head_sha`, whatever `limits.max_concurrent_steps` is (that limit caps how many runs execute at once).
+  - Before each evaluator (and after it settles): `git checkout --force --detach <head_sha>` followed by `git clean -ffd` (preserving ignored caches like `node_modules` while guaranteeing an evaluator can never move a user branch or leak tracked/untracked files to sibling evaluators).
   - Evaluator context: frozen ticket brief (including accumulated human revision comments), run context, changed files (name-status) + the exact `git diff <base_sha>..<head_sha>` command to read the change in its worktree, never the embedded diff, so prompts stay under Codex's 128 KiB argument limit (both omitted when `head_sha == base_sha`), its own `## <id>` prompt, and verdict JSON schema. Evaluators NEVER receive sibling verdicts, prior round verdicts, or prior conversations.
   - Verdict mapping:
     - Agent evaluator: valid verdict JSON `pass` → `pass`, `fail` (or blocker finding) → `fail`; invalid JSON, runner error, or timeout → `error`.
     - Command evaluator (`run:`): exit 0 → `pass`; non-zero exit or timeout → `fail` (with output tail as finding); exec start error → `error`.
-  - Artifact identity: `<evaluator>-r<round>-a<attempt>` so multi-evaluator steps and resumed attempts never collide on disk.
+  - Artifact identity: `<evaluator>-r<round>-a<attempt>` so multi-evaluator steps and resumed attempts never collide on disk. It names the evaluator's step files (`steps/<evaluator>-r<round>-a<attempt>.*`) and, for agent evaluators, its own artifacts folder `artifacts/<evaluator>-r<round>-a<attempt>/`, created just before it starts and passed as `GM_ARTIFACTS_DIR`. `change` steps (`steps/<step>-r<round>-a<attempt>.*`) and command evaluators get the run artifacts root as `GM_ARTIFACTS_DIR`, so a command check, such as a screenshot script, saves where a later reviewer can read it (`specs/0001-mvp/spec.md` §2.1, §5.3).
 - **Resume mechanics**:
-  - On claim of a resumed run, remove any preserved worktree, recreate a fresh worktree at logged `head_sha`, and force-sync `refs/gitomat/runs/<run-id>` to `head_sha`.
+  - On claim of a resumed run, remove any preserved worktree, recreate a fresh worktree at logged `head_sha`, and force-sync `refs/gm/runs/<run-id>` to `head_sha`.
   - Skip evaluators in the current `(round, step, head_sha)` that already have a recorded `pass` or `fail` verdict; retry incomplete or `error` evaluators; if all evaluators already settled before a crash, immediately run `DecideCheck`.
 
 ## 4. Human Actions (Outside the Workflow)

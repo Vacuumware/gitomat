@@ -33,7 +33,7 @@ Bodies and summaries stay escaped plain text in this slice.
 ## Verification
 For every slice:
 1. Run `go test -count=1 ./...`, `go vet ./...`, and `gofmt -l .` (must print nothing).
-2. Run `gm status --all`, `gm ticket list`, and `gm ticket show` on the existing state directory. Every old run, including v0.1 runs, must still be listed.
+2. Run `gm status --all`, `gm ticket list`, and `gm ticket show` on the existing state directory. Every old run must still be listed; a run whose log cannot be read, such as a v0.1 run, is listed as a problem.
 
 After Slices 2 and 3, on a phone through Tailscale:
 1. Switch between projects and tabs, then go from the home page to a run and back.

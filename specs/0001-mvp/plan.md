@@ -2,6 +2,8 @@
 
 Build plan for `specs/0001-mvp/spec.md`. Read `VISION.md`, `AGENTS.md`, `intent.md`, and `spec.md` first. Section numbers (§) refer to `spec.md`.
 
+**This is the v0.1 build record, kept as history.** Its milestones use v0.1's workflow vocabulary (`agent`/`exec`/`gate` steps, `on_fail`), run states (`queued`, `running`, `waiting_gate`, `landing`), and events, all of which `v0.2` retired; an interrupted run now ends in state `error` (`interrupted`), not `failed`. Current behaviour is in `spec.md`, `specs/0002-workflow-engine/`, and `specs/0003-web-ui/`.
+
 ## Approach
 
 - **Vertical slices, not big bang.** v0.1 is built as 8 sequential milestones. Each is a small, reviewable change that compiles, ships its own tests, and ends green on `go test ./...`, `go vet ./...`, and `gofmt -l .`.
@@ -33,7 +35,7 @@ Rules:
 - Pure packages import no `net/http`, `flag`, or `os/exec`. A test enforces this.
 - `cli` and `web` only parse input, call `app`, and render. No business rules.
 - Only `Runner` is an interface. No other interfaces unless a second implementation appears.
-- Dependencies: standard library + `go.yaml.in/yaml/v3` only.
+- Dependencies: standard library + `go.yaml.in/yaml/v3` only (v0.1; `github.com/yuin/goldmark` was approved later for safe Markdown rendering, `AGENTS.md`).
 
 ## Milestone 1 — Skeleton, config, store, locks (`gm init`)
 
@@ -158,7 +160,7 @@ Rules:
 - New behaviour has tests written first or alongside it; bug fixes start with a failing test.
 - `go test ./...`, `go vet ./...` pass and `gofmt -l .` prints nothing; fresh output is reported.
 - `cli` and `web` contain no business rules; CLI and web share the same `app` functions.
-- No new dependencies beyond the standard library and `go.yaml.in/yaml/v3`.
+- No new dependencies beyond the standard library and `go.yaml.in/yaml/v3` (v0.1; `AGENTS.md` lists what is allowed now).
 - Protected paths (`VISION.md`, `AGENTS.md`, `LICENSE`, `flake.nix`, `.gitomat/`, `.github/`) are untouched unless the operator approves.
 - Each milestone is reviewed before the next starts. Merging to `main` or pushing needs the operator's explicit approval.
 
@@ -177,5 +179,5 @@ One ticket per milestone keeps slices small and reviewable:
 
 ## Open Checks
 
-- Claude read-only flag behaviour (`--allowedTools` vs `--tools`), milestone 5.
+- Claude read-only flag behaviour (`--allowedTools` vs `--tools`), milestone 5. Resolved: read-only evaluators use `--tools Read,Grep,Glob` (`spec.md` §5.3).
 - Parallel-capacity and memory results on the 1 GB VM, milestone 8.

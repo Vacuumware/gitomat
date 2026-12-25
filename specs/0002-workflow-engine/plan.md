@@ -13,11 +13,11 @@ Zero `os/exec`, `net/http`, or `flag` imports; strictly additive so all `v0.1.0`
    - Comprehensive unit tests covering valid/invalid schemas, evaluator ID rules, `max_rounds`, prompt matching, and all 5 decision rules.
 2. `internal/runstate`:
    - Add v2 states (`working`, `validating`, `passed`, `failed`, `unvalidated`, `error`) and 3 lifecycle predicates (`Executing()`, `Busy()`, `Final()`).
-   - Add v2 events (`change_started`, `change_finished`, `evaluator_started`, `evaluator_finished`, `decision`, `run_ended`, `run_resumed`) and replay-derived cursor fields (`StepIndex`, `AcceptedSHA`, `PreLandingStatus`, `PendingFeedback`, `CompletedVerdicts`).
+   - Add v2 events (`change_started`, `change_finished`, `evaluator_started`, `evaluator_finished`, `decision`, `run_ended`, `run_resumed`) and replay-derived cursor fields (`StepIndex`, `AcceptedSHA`, `PreMergingStatus`, `PendingFeedback`, `CompletedVerdicts`).
    - Always start new/revised/updated runs at `StepIndex = 0` (zero `start_step` machinery).
    - Replay only v2 events; a `v0.1` log is unreadable.
 3. `internal/gate`:
-   - Add `CheckV2` for `Merge` (alias `Approve`), `Revise` (`HasChange`, no `--step`), `Update` (requires `head_sha != base_sha`, stale, unchanged workflow; no trailing-check restriction since it starts at step 1), `Resume` (`errored` except `workflow_invalid`), and `Stop` (any non-final except `landing`).
+   - Add `CheckV2` for `Merge` (alias `Approve`), `Revise` (`HasChange`, no `--step`), `Update` (requires `head_sha != base_sha`, stale, unchanged workflow; no trailing-check restriction since it starts at step 1), `Resume` (`error` except `workflow_invalid`), and `Stop` (any non-final except `merging`).
    - Forbid `Merge` when `head_sha == base_sha`; check `TicketBusy` on sibling runs.
    - Full table-driven unit tests.
 

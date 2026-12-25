@@ -181,8 +181,8 @@ type RunProgress struct {
 }
 
 // progress derives the step progress of the run from its events and the steps
-// of its frozen workflow. Without a valid snapshot, as for a v0.1 run, the
-// steps come from the events alone.
+// of its frozen workflow. Without a valid snapshot the steps come from the
+// events alone.
 func (r *run) progress() *RunProgress {
 	var steps []string
 	if wf, _ := r.st.FrozenWorkflow(r.project, r.id, r.events); wf != nil {

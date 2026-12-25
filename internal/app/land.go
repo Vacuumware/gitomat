@@ -10,7 +10,7 @@ import (
 	"github.com/vacuumware/gitomat/internal/store"
 )
 
-// LandRequest identifies an approved gate candidate. Title and TicketID come
+// LandRequest identifies a candidate approved for merge. Title and TicketID come
 // from the run's frozen ticket snapshot and AllowProtectedPaths from its frozen
 // workflow.
 type LandRequest struct {
@@ -44,7 +44,8 @@ type LandHooks struct {
 	Merged    func(Landing) error
 }
 
-// Land runs spec §4.6 steps 2–10 for a run whose gate checks already passed.
+// Land runs the landing of spec §4.6 for a run whose merge checks already
+// passed.
 // The caller holds project.lock → run.lock → branch.lock.
 func Land(ctx context.Context, st *store.Store, getenv func(string) string, req LandRequest, hooks LandHooks) (Landing, error) {
 	l, err := PrepareLanding(ctx, st, getenv, req)

@@ -86,7 +86,7 @@ func (f *fixture) getEncoded(target, acceptEncoding string) *httptest.ResponseRe
 	return f.do(req)
 }
 
-var clockText = regexp.MustCompile(`<dd>[^<]* so far</dd>|(<time class="gm-ago"[^>]*>)[^<]*</time>`)
+var clockText = regexp.MustCompile(`[^<>]* so far|(<time class="gm-ago"[^>]*>)[^<]*</time>`)
 
 // unclocked blanks the text a page derives from the wall clock, the live span
 // durations and the "ago" times, which may differ between two requests that

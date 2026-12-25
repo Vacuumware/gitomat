@@ -35,7 +35,8 @@ type Daemon struct {
 	getenv func(string) string
 	opts   DaemonOptions
 	lock   *store.Lock
-	// slots caps concurrent agent and exec steps across all runs.
+	// slots caps the runs executing at once, and so their concurrent change
+	// steps and evaluators, since a run executes one step at a time.
 	slots chan struct{}
 	wake  chan struct{}
 

@@ -143,7 +143,7 @@ func versionOf(ctx context.Context, bin string) (string, error) {
 	return line, nil
 }
 
-// Exec runs a workflow exec step's argv directly, never via a shell.
+// Exec runs a command evaluator's run argv directly, never via a shell.
 type Exec struct {
 	Argv []string
 }

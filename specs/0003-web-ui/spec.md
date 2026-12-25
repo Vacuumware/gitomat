@@ -95,7 +95,7 @@ All `--json` changes add fields; none is renamed, removed, or given a new meanin
 
 Both are display-only. Events, replay, and gate rules do not change.
 
-- **Superseded**: a run with state `cancelled` and reason `superseded` is labelled `superseded`. Every other cancelled run is labelled `cancelled`. This also covers v0.1 runs. In `--json`, `state` stays `cancelled`, with the existing `reason` and `superseded_by` beside it.
+- **Superseded**: a run with state `cancelled` and reason `superseded` is labelled `superseded`. Every other cancelled run is labelled `cancelled`. In `--json`, `state` stays `cancelled`, with the existing `reason` and `superseded_by` beside it.
 - **Lineage**: a run with a `parent_run_id` shows `← 002 (revise)` or `← 002 (update)`. Without a recorded `parent_kind` it shows `← 002`. The run number alone is enough, because a child always belongs to its parent's ticket.
 - **Forward link (proposal)**: a superseded run shows `→ 003`, the run that replaced it.
 - On the ticket and run pages, both references are links. In the ticket list they are plain text, because the whole row is already a link.
@@ -197,7 +197,7 @@ Markdown is rendered with `github.com/yuin/goldmark`. HC has approved it, and `A
 | Text | Shown as |
 |---|---|
 | Ticket bodies | Markdown |
-| Summaries and finding messages from agent evaluators, including v0.1 reviews | Markdown |
+| Summaries and finding messages from agent evaluators | Markdown |
 | Summaries and findings from command evaluators, or with outcome `error` | Preformatted plain text, because they hold test output or error messages |
 | Titles, file names, problems, and other fields | Plain text |
 | Changed `.md` files in a run | Markdown, on the preview page |

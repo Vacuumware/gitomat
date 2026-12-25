@@ -20,7 +20,7 @@ type Runner interface {
 
 // Request describes one step execution. Stdout and stderr are streamed to
 // StdoutPath and StderrPath; LastMsgPath receives the agent's final message.
-// OutputSchemaPath holds the verdict JSON schema for read-only review steps.
+// OutputSchemaPath holds the verdict JSON schema for agent evaluators.
 // Env is appended to the inherited environment.
 type Request struct {
 	Worktree, Prompt, Model, ArtifactsDir string
