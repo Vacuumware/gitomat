@@ -68,7 +68,8 @@ func TestStatusWithoutProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if data, _ := json.Marshal(res); string(data) != `{"projects":[],"overall":{"running":false,"needs_attention":false},"daemon":{"running":false,"draining":false,"executing_runs":0}}` {
+	// A fresh install has no daemon, which is an error.
+	if data, _ := json.Marshal(res); string(data) != `{"projects":[],"overall":{"running":false,"needs_attention":false,"error":true},"daemon":{"running":false,"draining":false,"executing_runs":0}}` {
 		t.Fatalf("status = %s", data)
 	}
 	if _, err := os.Stat(st.Root); !os.IsNotExist(err) {
@@ -153,11 +154,12 @@ func TestOverallLampRules(t *testing.T) {
 		{state: runstate.Passed, base: a, head: b, want: Overall{NeedsAttention: true}},
 		{state: runstate.Unvalidated, base: a, head: b, want: Overall{NeedsAttention: true}},
 		{state: runstate.Passed, base: a, head: a, stale: true, want: Overall{NeedsAttention: true}},
-		{state: runstate.Failed, base: a, head: b},
-		{state: runstate.Error, want: Overall{NeedsAttention: true}},
+		{state: runstate.Failed, base: a, head: b, want: Overall{NeedsAttention: true}},
+		{state: runstate.Failed, base: a, head: a, want: Overall{NeedsAttention: true}},
+		{state: runstate.Error, want: Overall{NeedsAttention: true, Error: true}},
 		{state: "accepted", base: a, head: a, want: Overall{NeedsAttention: true}},
 		{state: "mystery", want: Overall{NeedsAttention: true}},
-		{unread: true, want: Overall{NeedsAttention: true}},
+		{unread: true, want: Overall{NeedsAttention: true, Error: true}},
 	} {
 		r := runView{summary: RunSummary{State: c.state, BaseSHA: c.base, HeadSHA: c.head, Stale: c.stale}}
 		if c.unread {
@@ -169,32 +171,73 @@ func TestOverallLampRules(t *testing.T) {
 			t.Errorf("%+v: overall = %+v, want %+v", c, got, c.want)
 		}
 	}
+
+	var both Overall
+	both.add(runView{summary: RunSummary{State: runstate.Error}})
+	both.add(runView{summary: RunSummary{State: runstate.Working}})
+	if want := (Overall{Running: true, NeedsAttention: true, Error: true}); both != want {
+		t.Errorf("error and busy run: overall = %+v, want %+v", both, want)
+	}
+}
+
+func TestOverallFaults(t *testing.T) {
+	t.Parallel()
+	running := DaemonStatus{Running: true}
+	problem := ProjectStatus{Problems: []string{"branch gone"}}
+	for _, c := range []struct {
+		name     string
+		projects []ProjectStatus
+		daemon   DaemonStatus
+		want     bool
+	}{
+		{"daemon running", []ProjectStatus{{}}, running, false},
+		{"daemon draining", nil, DaemonStatus{Running: true, Draining: true}, false},
+		{"no daemon", []ProjectStatus{{}}, DaemonStatus{}, true},
+		{"project problem", []ProjectStatus{{}, problem}, running, true},
+	} {
+		var got Overall
+		got.addFaults(c.projects, c.daemon)
+		if want := (Overall{Error: c.want}); got != want {
+			t.Errorf("%s: overall = %+v, want %+v", c.name, got, want)
+		}
+	}
+}
+
+// holdDaemon takes daemon.lock for the rest of the test, as a live gm up does.
+func (f *runFixture) holdDaemon() {
+	f.t.Helper()
+	l, err := store.TryLock(f.st.DaemonLockPath())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { l.Release() })
 }
 
 func TestStatusOverall(t *testing.T) {
 	t.Parallel()
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
-	check := func(running, attention bool) {
+	check := func(want Overall) {
 		t.Helper()
-		want := Overall{Running: running, NeedsAttention: attention}
 		for _, project := range []string{"", "demo"} {
 			if got := f.status(project, false).Overall; got != want {
 				t.Fatalf("status %q: overall = %+v, want %+v", project, got, want)
 			}
 		}
 	}
-	check(false, false)
+	check(Overall{Error: true})
+	f.holdDaemon()
+	check(Overall{})
 
 	waiting := f.runNew("ticket-001")
-	check(true, false)
+	check(Overall{Running: true})
 	if _, err := f.stop(waiting); err != nil {
 		t.Fatal(err)
 	}
-	check(false, false)
+	check(Overall{})
 
 	settled := f.runNew(f.newTicket("Nothing to merge"))
 	f.accept(settled, f.load(settled).state.HeadSHA)
-	check(false, false)
+	check(Overall{})
 
 	failed := f.runNew(f.newTicket("Failed"))
 	f.fail(failed)
@@ -204,21 +247,139 @@ func TestStatusOverall(t *testing.T) {
 	if ids := runIDsOf(f.status("demo", false).Projects[0].Runs); !slices.Contains(ids, failed) {
 		t.Fatalf("default listing leaves out the failed run: %v", ids)
 	}
-	check(false, false)
+	check(Overall{NeedsAttention: true})
+	if _, err := f.stop(failed); err != nil {
+		t.Fatal(err)
+	}
+	check(Overall{})
 
 	stuck := f.runNew(f.newTicket("Stuck"))
 	f.appendEvents(stuck, runstate.Event{Event: runstate.RunEnded, Reason: runstate.Interrupted, Detail: map[string]any{"outcome": runstate.Error}})
-	check(false, true)
-	if _, err := f.stop(stuck); err != nil {
-		t.Fatal(err)
+	check(Overall{NeedsAttention: true, Error: true})
+	busy := f.runNew(f.newTicket("Busy"))
+	check(Overall{Running: true, NeedsAttention: true, Error: true})
+	for _, id := range []string{stuck, busy} {
+		if _, err := f.stop(id); err != nil {
+			t.Fatal(err)
+		}
 	}
-	check(false, false)
+	check(Overall{})
 
 	broken := f.runNew(f.newTicket("Broken"))
 	if err := os.WriteFile(f.st.EventsPath("demo", broken), []byte("not json\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	check(false, true)
+	check(Overall{NeedsAttention: true, Error: true})
+}
+
+func TestStatusOverallOfDaemon(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	if res := f.status("", false); res.Daemon.Running || !res.Overall.Error {
+		t.Fatalf("without a daemon: %+v", res)
+	}
+	f.holdDaemon()
+	if res := f.status("", false); !res.Daemon.Running || res.Overall.Error {
+		t.Fatalf("with a daemon: %+v", res)
+	}
+	if err := os.WriteFile(f.st.DaemonDrainPath(), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.status("", false); !res.Daemon.Draining || res.Overall.Error {
+		t.Fatalf("with a draining daemon: %+v", res)
+	}
+}
+
+func TestStatusOverallOfProblem(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	f.holdDaemon()
+	f.setConfig(func(c *store.Config) {
+		p := c.Projects["demo"]
+		p.Branch = "gone"
+		c.Projects["demo"] = p
+	})
+	res := f.status("demo", false)
+	if len(res.Projects[0].Problems) != 1 || len(res.Projects[0].Runs) != 0 {
+		t.Fatalf("project = %+v", res.Projects[0])
+	}
+	if want := (Overall{Error: true}); res.Overall != want {
+		t.Fatalf("overall = %+v, want %+v", res.Overall, want)
+	}
+}
+
+// TestProjectHeadsOverall checks that every project's Overall is that of
+// gm status <project>, and that a project whose status fails is an error that
+// needs attention without changing the others.
+func TestProjectHeadsOverall(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	ctx := context.Background()
+	for _, name := range []string{"aaa", "gone", "zzz"} {
+		if _, err := Init(ctx, f.st, f.getenv, InitRequest{Path: gittest.NewRepo(t, name, "main")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.setConfig(func(c *store.Config) {
+		p := c.Projects["gone"]
+		p.Branch = "gone"
+		c.Projects["gone"] = p
+	})
+	check := func(want map[string]Overall) {
+		t.Helper()
+		heads, err := ProjectHeads(ctx, f.st, f.getenv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(heads) != 4 {
+			t.Fatalf("heads = %+v", heads)
+		}
+		for _, h := range heads {
+			own, err := Status(ctx, f.st, f.getenv, h.Project, false)
+			if err == nil && h.Overall != own.Overall {
+				t.Errorf("%s: head overall = %+v, status overall = %+v", h.Project, h.Overall, own.Overall)
+			}
+			if w, ok := want[h.Project]; ok && h.Overall != w {
+				t.Errorf("%s: overall = %+v, want %+v", h.Project, h.Overall, w)
+			}
+		}
+	}
+	check(map[string]Overall{"aaa": {Error: true}, "demo": {Error: true}, "gone": {Error: true}})
+	f.holdDaemon()
+	check(map[string]Overall{"aaa": {}, "demo": {}, "gone": {Error: true}})
+
+	failed := f.runNew("ticket-001")
+	f.fail(failed)
+	check(map[string]Overall{"demo": {NeedsAttention: true}})
+
+	stuck := f.runNew(f.newTicket("Stuck"))
+	f.appendEvents(stuck, runstate.Event{Event: runstate.RunEnded, Reason: runstate.Interrupted, Detail: map[string]any{"outcome": runstate.Error}})
+	check(map[string]Overall{"demo": {NeedsAttention: true, Error: true}})
+	for _, id := range []string{failed, stuck} {
+		if _, err := f.stop(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(map[string]Overall{"demo": {}})
+
+	broken := f.runNew(f.newTicket("Broken"))
+	if err := os.WriteFile(f.st.EventsPath("demo", broken), []byte("not json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check(map[string]Overall{"aaa": {}, "demo": {NeedsAttention: true, Error: true}, "gone": {Error: true}})
+
+	runs := f.st.RunsDir("zzz")
+	if err := os.RemoveAll(runs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(runs, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Status(ctx, f.st, f.getenv, "zzz", false); err == nil {
+		t.Fatal("status of a project whose runs cannot be listed succeeded")
+	}
+	check(map[string]Overall{"aaa": {}, "demo": {NeedsAttention: true, Error: true}, "gone": {Error: true},
+		"zzz": {NeedsAttention: true, Error: true}})
 }
 
 func TestStatusReportsProblemsWithoutHidingRuns(t *testing.T) {

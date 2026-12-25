@@ -57,12 +57,14 @@ func parseTemplates(gmarkScriptURL string) pageTemplates {
 	sets := pageTemplates{}
 	for _, running := range []bool{false, true} {
 		for _, attention := range []bool{false, true} {
-			overall := app.Overall{Running: running, NeedsAttention: attention}
-			page := template.FuncMap{
-				"gmarkScriptURL": func() string { return gmarkScriptURL },
-				"overall":        func() app.Overall { return overall },
+			for _, failure := range []bool{false, true} {
+				overall := app.Overall{Running: running, NeedsAttention: attention, Error: failure}
+				page := template.FuncMap{
+					"gmarkScriptURL": func() string { return gmarkScriptURL },
+					"overall":        func() app.Overall { return overall },
+				}
+				sets[overall] = template.Must(template.New("").Funcs(templateFuncs).Funcs(page).ParseFS(templateFS, "templates/*.html"))
 			}
-			sets[overall] = template.Must(template.New("").Funcs(templateFuncs).Funcs(page).ParseFS(templateFS, "templates/*.html"))
 		}
 	}
 	return sets

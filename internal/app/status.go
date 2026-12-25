@@ -163,22 +163,33 @@ func executingRuns(st *store.Store) int {
 }
 
 // Overall sums up every run of the projects in scope, including finished runs
-// that the listing leaves out, so a status lamp needs no rules of its own.
+// that the listing leaves out, together with their problems and the daemon
+// state, so a status lamp needs no rules of its own. Error marks a system or
+// runner fault; only runs set NeedsAttention.
 type Overall struct {
 	Running        bool `json:"running"`
 	NeedsAttention bool `json:"needs_attention"`
+	Error          bool `json:"error"`
 }
 
 // add folds one run into o. A run that could not be read is in an unknown
-// state, so it needs attention.
+// state, so it needs attention and is an error.
 func (o *Overall) add(r runView) {
 	if r.err != nil {
 		o.NeedsAttention = true
+		o.Error = true
 		return
 	}
 	busy := lampBusy(r.summary.State)
 	o.Running = o.Running || busy
 	o.NeedsAttention = o.NeedsAttention || (!busy && !lampSettled(r.summary))
+	o.Error = o.Error || r.summary.State == runstate.Error
+}
+
+// addFaults marks o as an error if a project has problems or no daemon runs.
+// A draining daemon still runs.
+func (o *Overall) addFaults(projects []ProjectStatus, d DaemonStatus) {
+	o.Error = o.Error || !d.Running || slices.ContainsFunc(projects, func(p ProjectStatus) bool { return len(p.Problems) > 0 })
 }
 
 // lampBusy and lampSettled are the status lamp rules. They judge a run by its
@@ -191,12 +202,13 @@ func lampBusy(state string) bool {
 	return false
 }
 
-// A failed run does not need attention: a check failed with no retry left, and
-// revising it is optional. A run in state error is stuck until somebody
-// resumes, revises, or cancels it, so it needs attention.
+// A run is settled when nobody has to decide anything about it: it is merged,
+// cancelled, or superseded, or it passed without changes and is not stale. A
+// failed run needs attention until somebody revises or cancels it, and a run in
+// state error until somebody resumes, revises, or cancels it.
 func lampSettled(s RunSummary) bool {
 	switch s.State {
-	case runstate.Merged, runstate.Cancelled, runstate.Superseded, runstate.Failed:
+	case runstate.Merged, runstate.Cancelled, runstate.Superseded:
 		return true
 	case runstate.Passed, runstate.Unvalidated:
 		return s.HeadSHA == s.BaseSHA && !s.Stale
@@ -221,6 +233,7 @@ func Status(ctx context.Context, st *store.Store, getenv func(string) string, pr
 		res.Projects = append(res.Projects, p)
 	}
 	res.Daemon = daemonStatus(st)
+	res.Overall.addFaults(res.Projects, res.Daemon)
 	return res, nil
 }
 
@@ -229,6 +242,11 @@ func projectStatus(ctx context.Context, st *store.Store, getenv func(string) str
 	if err != nil {
 		return ProjectStatus{}, err
 	}
+	return projectStatusOf(ctx, name, p, all, overall), nil
+}
+
+// projectStatusOf reports a loaded project and folds its runs into overall.
+func projectStatusOf(ctx context.Context, name string, p projectView, all bool, overall *Overall) ProjectStatus {
 	res := ProjectStatus{
 		Project: name, RepoPath: p.repo, Branch: p.branch, BranchSHA: p.branchSHA,
 		Workflows: []WorkflowRef{}, FailedWorktrees: p.failedWorktrees(), Runs: []RunSummary{},
@@ -251,7 +269,7 @@ func projectStatus(ctx context.Context, st *store.Store, getenv func(string) str
 		}
 	}
 	slices.SortStableFunc(res.Runs, func(a, b RunSummary) int { return b.QueuedAt.Compare(a.QueuedAt) })
-	return res, nil
+	return res
 }
 
 // projectView is what the status and ticket reads share: a project's target
@@ -620,10 +638,11 @@ func openRun(st *store.Store, ref string) (*run, error) {
 }
 
 // ProjectHead is a registered project with the tip of its target branch, the
-// status lamp of its own runs as `gm status <project>` reports it, and the
-// number of its non-deleted tickets that are open and closed. BranchSHA is ""
-// if the branch cannot be read. Counted is false if the tickets cannot be
-// read; if the runs cannot be listed, Overall needs attention as well.
+// Overall of `gm status <project>`, and the number of its non-deleted tickets
+// that are open and closed. BranchSHA is "" if the branch cannot be read.
+// Counted is false if the tickets cannot be read. If `gm status <project>`
+// itself fails, for example because the runs cannot be listed, Overall is an
+// error that needs attention.
 type ProjectHead struct {
 	Project, Branch, BranchSHA string
 	Overall                    Overall
@@ -637,6 +656,7 @@ func ProjectHeads(ctx context.Context, st *store.Store, getenv func(string) stri
 	if err != nil {
 		return nil, err
 	}
+	daemon := daemonStatus(st)
 	var heads []ProjectHead
 	for _, name := range names {
 		p, _, err := projectRepo(st, getenv, name)
@@ -647,14 +667,13 @@ func ProjectHeads(ctx context.Context, st *store.Store, getenv func(string) stri
 		// One broken repo, run, or ticket must not hide the other projects.
 		v, err := loadProject(ctx, st, getenv, name, "")
 		if err != nil {
-			head.Overall.NeedsAttention = true
+			head.Overall = Overall{NeedsAttention: true, Error: true}
 			heads = append(heads, head)
 			continue
 		}
 		head.BranchSHA = v.branchSHA
-		for _, r := range v.runs {
-			head.Overall.add(r)
-		}
+		status := projectStatusOf(ctx, name, v, false, &head.Overall)
+		head.Overall.addFaults([]ProjectStatus{status}, daemon)
 		if tickets, err := loadTickets(st, name, v.runs); err == nil {
 			head.Counted = true
 			for _, t := range tickets {

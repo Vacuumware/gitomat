@@ -3,14 +3,17 @@ package web_test
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/vacuumware/gitomat/internal/cli"
+	"github.com/vacuumware/gitomat/internal/store"
 )
 
 // gmJSONStatus returns what gm --json status prints on stdout for the state
@@ -55,8 +58,12 @@ func TestStatusJSON(t *testing.T) {
 	if got := rec.Body.String(); got != want {
 		t.Errorf("body differs from gm --json status\n got %s\nwant %s", got, want)
 	}
-	if got, want := overallOf(t, rec.Body.String()), overallOf(t, want); got == nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("overall = %v, want %v", got, want)
+	got, wantOverall := overallOf(t, rec.Body.String()), overallOf(t, want)
+	if got == nil || !reflect.DeepEqual(got, wantOverall) {
+		t.Errorf("overall = %v, want %v", got, wantOverall)
+	}
+	if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"error", "needs_attention", "running"}) {
+		t.Errorf("overall keys = %v", keys)
 	}
 	for header, value := range map[string]string{
 		"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": csp,
@@ -113,11 +120,17 @@ func TestHeaderLamp(t *testing.T) {
 	}
 
 	f := newFixture(t)
-	check(f, "/", http.StatusOK, map[string]any{"running": true, "needs_attention": false},
+	// Without a live daemon the status is an error.
+	daemon, err := store.TryLock(f.st.DaemonLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer daemon.Release()
+	check(f, "/", http.StatusOK, map[string]any{"running": true, "needs_attention": false, "error": false},
 		[]string{green}, []string{red, ring})
 
 	f.post(firstRunPath+"/stop", nil)
-	check(f, firstRunPath, http.StatusOK, map[string]any{"running": false, "needs_attention": false},
+	check(f, firstRunPath, http.StatusOK, map[string]any{"running": false, "needs_attention": false, "error": false},
 		[]string{red}, []string{green, ring})
 
 	if err := os.WriteFile(f.st.ConfigPath(), []byte("projects: [\n"), 0o644); err != nil {
