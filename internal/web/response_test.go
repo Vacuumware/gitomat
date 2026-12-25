@@ -52,7 +52,7 @@ func TestStylesheet(t *testing.T) {
 	}
 	wantContains(t, css, "MIT License", "--surface-page:", "prefers-color-scheme: dark", ".gm-diff__add", ".gm-switcher", ".gm-tab",
 		".gm-nested", ".gm-lineage", ".gm-md", ".gm-badge--waiting{background:var(--blue-tint)", ".gm-round__line", ".gm-long:has(",
-		".gm-crumbs__list", ".gm-switcher__counts")
+		".gm-crumbs__list", ".gm-switcher__counts", ".gm-code:has(> .gm-line)", "counter-increment:gm-line", ".gm-line::before{")
 	wantMissing(t, css, "http://", "https://")
 
 	brand := strings.Index(css, ".gm-brand{min-height:48px;padding-left:var(--space-2);")

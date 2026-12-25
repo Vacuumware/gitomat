@@ -24,11 +24,15 @@ type Change struct {
 	Status  string
 }
 
-// IsMarkdown reports whether the change leaves a regular .md file at head, as
+// IsRegular reports whether the change leaves a regular file at head, as
 // opposed to deleting it or making it a symlink or submodule.
+func (c Change) IsRegular() bool {
+	return c.NewMode == "100644" || c.NewMode == "100755"
+}
+
+// IsMarkdown reports whether the change leaves a regular .md file at head.
 func (c Change) IsMarkdown() bool {
-	regular := c.NewMode == "100644" || c.NewMode == "100755"
-	return regular && strings.HasSuffix(c.Path, ".md")
+	return c.IsRegular() && strings.HasSuffix(c.Path, ".md")
 }
 
 // DiffChanges lists the changes between commits base and head. Every diff
@@ -60,13 +64,14 @@ func DiffChanges(ctx context.Context, repo, base, head string) ([]Change, error)
 }
 
 // FilePatch is the unified diff of one changed file. Added and Deleted count
-// its changed lines and are zero for a binary file. IsMarkdown has the meaning
-// of Change.IsMarkdown.
+// its changed lines and are zero for a binary file. IsRegular and IsMarkdown
+// have the meaning of the Change methods of the same name.
 type FilePatch struct {
 	Path       string `json:"path"`
 	Added      int    `json:"added"`
 	Deleted    int    `json:"deleted"`
 	Patch      string `json:"patch"`
+	IsRegular  bool   `json:"-"`
 	IsMarkdown bool   `json:"-"`
 }
 
@@ -115,7 +120,7 @@ func (p FilePatch) Lines() []PatchLine {
 }
 
 func newFilePatch(c Change, patch string) FilePatch {
-	p := FilePatch{Path: c.Path, Patch: patch, IsMarkdown: c.IsMarkdown()}
+	p := FilePatch{Path: c.Path, Patch: patch, IsRegular: c.IsRegular(), IsMarkdown: c.IsMarkdown()}
 	for _, l := range p.Lines() {
 		switch l.Kind {
 		case LineAdded:

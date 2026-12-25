@@ -1,7 +1,0 @@
-{{template "head" .Path}}
-<h1 class="sb-headline-md">{{.Path}}</h1>
-<p><a class="gm-tap" href="{{runPath .Project .RunID}}">Back to run {{.Handle}}</a></p>
-<section class="sb-card">
-<div class="sb-card__body">{{if .Text}}<div class="gm-md">{{markdown .Text}}</div>{{else}}This file is empty.{{end}}</div>
-</section>
-{{template "foot"}}

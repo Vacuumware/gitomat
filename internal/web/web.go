@@ -129,7 +129,8 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 	mux.HandleFunc("GET /projects/{project}", s.projectTickets)
 	mux.HandleFunc("GET /projects/{project}/runs/{run}", s.withRun(s.runPage))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/diff.patch", s.withRun(s.diffPatch))
-	mux.HandleFunc("GET /projects/{project}/runs/{run}/preview", s.withRun(s.previewPage))
+	mux.HandleFunc("GET /projects/{project}/runs/{run}/files", s.withRun(s.runFilePage))
+	mux.HandleFunc("GET /projects/{project}/runs/{run}/preview", s.withRun(s.previewRedirect))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/artifacts/{file}", s.withRun(s.artifact))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/workflow", s.withRun(s.runWorkflowPage))
 	mux.HandleFunc("GET /projects/{project}/tickets/{ticket}", s.ticketPage)
@@ -229,15 +230,6 @@ func (s *server) diffPatch(w http.ResponseWriter, r *http.Request, ref ids.Ref) 
 	for _, f := range res.Files {
 		io.WriteString(w, f.Patch)
 	}
-}
-
-func (s *server) previewPage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
-	res, err := app.RunPreview(r.Context(), s.st, s.getenv, ref.String(), r.URL.Query().Get("path"))
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	s.render(w, r, http.StatusOK, "preview.html", res)
 }
 
 func (s *server) ticketPage(w http.ResponseWriter, r *http.Request) {
@@ -407,10 +399,13 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // errorStatus returns the HTTP status of a failed read and logs any failure
-// other than a missing resource.
+// other than a missing resource or an invalid request.
 func (s *server) errorStatus(err error) int {
-	if errorCode(err) == app.CodeNotFound {
+	switch errorCode(err) {
+	case app.CodeNotFound:
 		return http.StatusNotFound
+	case app.CodeUsage:
+		return http.StatusBadRequest
 	}
 	s.log.Print(err)
 	return http.StatusInternalServerError

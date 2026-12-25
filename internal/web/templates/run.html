@@ -70,7 +70,7 @@
 {{else if .Diff.Files}}
 {{range .Diff.Files}}<details class="gm-file">
 <summary><span class="gm-file__path">{{.Path}}</span> <span class="gm-file__stat"><span class="gm-added">+{{.Added}}</span> <span class="gm-deleted">−{{.Deleted}}</span></span></summary>
-{{if .IsMarkdown}}<p class="gm-preview"><a class="gm-tap" href="{{$path}}/preview?path={{.Path}}">Preview</a></p>
+{{if .IsRegular}}<p class="gm-preview">{{if .IsMarkdown}}<a class="gm-tap" href="{{$path}}/files?path={{.Path}}&amp;mode=preview">Preview</a> {{end}}<a class="gm-tap" href="{{$path}}/files?path={{.Path}}">View</a></p>
 {{end}}<pre class="gm-diff">{{range .Lines}}<span class="gm-diff__{{.Kind}}">{{.Text}}</span>{{end}}</pre>
 </details>
 {{end}}<p class="gm-footnote"><a class="gm-tap" href="{{$path}}/diff.patch">Full diff as text</a></p>

@@ -225,6 +225,17 @@ a.gm-lineage{color:var(--text-link);font-size:var(--type-body-md-size)}
 .gm-diff .gm-diff__add{border-left-color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 18%,var(--surface-card))}
 .gm-diff .gm-diff__del{border-left-color:var(--status-error);background:color-mix(in srgb,var(--status-error) 18%,var(--surface-card))}
 
+/* File view. Line numbers come from a counter in ::before, so they are never
+   part of the copied text. Long lines scroll inside the box, not the page. */
+.gm-toggle{display:flex;align-items:center;gap:var(--space-2)}
+.gm-toggle a[aria-current]{font-weight:700;color:var(--text-strong);text-decoration:none}
+.gm-code:has(> .gm-line){padding:var(--space-2) 0;white-space:pre;overflow-x:auto;counter-reset:gm-line}
+.gm-line{display:block;min-width:max-content;padding-right:var(--space-2);counter-increment:gm-line}
+.gm-line::before{
+  content:counter(gm-line);display:inline-block;min-width:4ch;margin-right:var(--space-3);padding:0 var(--space-2);
+  border-right:var(--border-hair);color:var(--text-faint);text-align:right;user-select:none;
+}
+
 /* Actions */
 .gm-actions{display:flex;flex-direction:column;gap:var(--space-6)}
 .gm-actions form{display:flex;flex-direction:column;gap:var(--space-2)}

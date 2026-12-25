@@ -1,0 +1,15 @@
+{{template "head" .Title}}
+{{template "breadcrumbs" .Breadcrumbs}}
+<h1 class="sb-headline-md">{{or .File.Path "File"}}</h1>
+{{if .Notice}}<p class="gm-notice gm-notice--error" role="alert">{{.Notice}}</p>
+{{else}}<p class="gm-note">at <span class="sb-mono">{{short .File.Commit}}</span></p>
+{{if .File.Markdown}}<nav class="gm-toggle" aria-label="Mode"><a class="gm-tap" href="{{.ModeLink "preview"}}"{{if .Preview}} aria-current="page"{{end}}>Preview</a> | <a class="gm-tap" href="{{.ModeLink "view"}}"{{if not .Preview}} aria-current="page"{{end}}>View</a></nav>
+{{end}}<section class="sb-card">
+<div class="sb-card__body">{{if .Guard}}<p>{{.Guard}}</p>
+{{else if .Preview}}<div class="gm-md">{{markdown .File.Text}}</div>
+{{else}}<pre class="gm-code">{{range .File.Lines}}<span class="gm-line">{{.}}
+</span>{{end}}</pre>
+{{end}}</div>
+</section>
+{{end}}
+{{template "foot"}}

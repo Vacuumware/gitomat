@@ -578,45 +578,6 @@ func RunDiff(ctx context.Context, st *store.Store, getenv func(string) string, r
 	return RunDiffResult{Files: files}, nil
 }
 
-// RunPreviewResult is a changed Markdown file as it is at head_sha of a run.
-type RunPreviewResult struct {
-	Project  string
-	TicketID string
-	RunID    string
-	Path     string
-	Text     string
-}
-
-// Handle is the short display form of the run's qualified ID.
-func (p RunPreviewResult) Handle() string { return runHandle(p.Project, p.RunID) }
-
-// RunPreview returns the Markdown file at the repository path file, which must
-// be one that base_sha..head_sha adds or changes. The content is read from the
-// Git object named by the diff, so file is never looked up on disk.
-func RunPreview(ctx context.Context, st *store.Store, getenv func(string) string, ref, file string) (RunPreviewResult, error) {
-	r, err := openRun(st, ref)
-	if err != nil {
-		return RunPreviewResult{}, err
-	}
-	_, repo, err := projectRepo(st, getenv, r.project)
-	if err != nil {
-		return RunPreviewResult{}, err
-	}
-	changes, err := gitx.DiffChanges(ctx, repo, r.state.BaseSHA, r.state.HeadSHA)
-	if err != nil {
-		return RunPreviewResult{}, Errorf(CodeIO, "%v", err)
-	}
-	i := slices.IndexFunc(changes, func(c gitx.Change) bool { return c.Path == file && c.IsMarkdown() })
-	if i < 0 {
-		return RunPreviewResult{}, Errorf(CodeNotFound, "run %s adds or changes no Markdown file %q", r.handle(), file)
-	}
-	text, err := gitx.Blob(ctx, repo, changes[i].NewSHA)
-	if err != nil {
-		return RunPreviewResult{}, Errorf(CodeIO, "%v", err)
-	}
-	return RunPreviewResult{Project: r.project, TicketID: r.ticketID(), RunID: r.id, Path: file, Text: text}, nil
-}
-
 // RunLogResult is the payload of `gm status <project>/<run-id> --log`.
 type RunLogResult struct {
 	StaleVerdicts map[int]bool     `json:"stale_verdicts,omitempty"`
