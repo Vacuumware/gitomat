@@ -108,7 +108,8 @@ Both are display-only. Events, replay, and gate rules do not change.
 | `GET /projects/<p>` | Tickets of one project (new) |
 | `GET /projects/<p>/tickets/<t>` | Ticket and its runs (extended) |
 | `GET /projects/<p>/runs/<r>` | Run detail (redesigned) |
-| `GET /projects/<p>/runs/<r>/preview?path=<file>` | Rendered Markdown file from the run (new, §6) |
+| `GET /projects/<p>/runs/<r>/preview?path=<file>` | Redirect to the run file page (`specs/0006-file-viewer/spec.md` §4) |
+| `GET /projects/<p>/files`, `GET /projects/<p>/runs/<r>/files` | Files tab and file pages (`specs/0006-file-viewer/spec.md`) |
 | `GET /projects/<p>/runs/<r>/workflow` | The workflow the run was frozen with (Workflow pages) |
 | `GET /projects/<p>/workflows` | Workflows committed on the target branch (Workflow pages) |
 | `GET /projects/<p>/workflows/<w>` | One workflow on the target branch (Workflow pages) |
@@ -133,7 +134,7 @@ From top to bottom:
    - The `All projects` row shows the header's `overall` lamp and the totals across all projects.
    - A project whose branch cannot be read stays in the list, without a SHA, but with its lamp and counts.
    - Rows stay at least 48 px high, use no JavaScript, and work in light and dark mode. Lamps and counts appear only in the open list.
-2. **Tabs**: `Open (n) | Closed (n)`, counting the tickets of the current choice.
+2. **Tabs**: `Open (n) | Closed (n)`, counting the tickets of the current choice. A single project also has a `Files` tab (`specs/0006-file-viewer/spec.md` §4).
 3. **Problems** of the listed projects and tickets.
 4. **Tickets**:
    - **Open** has **Needs you** on top, then the other open tickets grouped by milestone (**Now**, **Later**, **No milestone**), as specified in `specs/0004-milestones/spec.md` §6. Empty groups are left out.
@@ -173,7 +174,7 @@ The project, ticket, and run pages start their content with one line of breadcru
 3. **Facts**, including the raw reason code. The message of a run in state `error` is in its notice instead.
    Below them, a **Timeline** card shows the run's stages (§10) with the overall total in its header. The waiting before the first step comes first, and the stages after the last step, such as the final wait on people in `passed`, come last, each with its duration. Steps are grouped by round, Round 1 first; a stage between two steps, such as an `error` the run was resumed from, stays in the round of the step before it. Each round is one `<details>` line, collapsed at first: `Round N`, one small square per stage, and the round's total. Opened, it lists its stages, each with its square and duration, and hides its own row of squares. A run that stopped early shows only the stages that ran.
 4. **Validation**: the same look as Timeline, over the evaluator stages and the verdicts. The heading shows no count. Rounds are `<details>` lines, Round 1 first, all collapsed except the latest round, which is open. An open round lists its checks and review steps with squares and durations, then each verdict: its step and evaluator with an outcome badge (green for `pass`, amber for `fail`, red for `error`, plain grey for any other outcome and for verdicts on earlier commits; there are no `stale` markers), its summary, and its findings. A finding shows its severity as a label (`blocker`, `major`, `minor`, `nit`) on its own line, the file and line on the next, then its text; findings are not in a coloured block and not indented. A summary or finding text longer than 160 characters or with three or more line breaks is cut at three lines, with a **show more** `<details>` toggle that unfolds it by CSS alone. A blank evaluator summary is omitted. Command evaluators (`run` checks) are verdicts like agent reviewers, with their output and findings as plain text. There is no separate Checks card; `gm status --json` still reports `checks`.
-5. **Diff**. Each file that can be previewed (§6) has a **Preview** link.
+5. **Diff**. Each changed regular file has a **View** link, and `.md` files also **Preview** (`specs/0006-file-viewer/spec.md` §4).
 6. **Artifacts**, if any.
 7. **Actions**, last, if any is available. No link jumps to them.
 
@@ -218,7 +219,7 @@ Markdown is rendered with `github.com/yuin/goldmark`. HC has approved it, and `A
 | Summaries and finding messages from agent evaluators | Markdown |
 | Summaries and findings from command evaluators, or with outcome `error` | Preformatted plain text, because they hold test output or error messages |
 | Titles, file names, problems, and other fields | Plain text |
-| Changed `.md` files in a run | Markdown, on the preview page |
+| `.md` files in a run or on the project's branch | Markdown, in the Preview mode of the file pages of `specs/0006-file-viewer/spec.md` |
 
 ### Safety rules
 All of this text is untrusted. One small package, `internal/markdown`, holds the goldmark configuration and is the only code that turns Markdown into `template.HTML`. Everything else stays escaped by `html/template`.
@@ -232,10 +233,7 @@ All of this text is untrusted. One small package, `internal/markdown`, holds the
 - The Content-Security-Policy does not change.
 
 ### Preview page
-`app.RunPreview` returns the text of one file, and the page renders it below its path and a link back to the run.
-- `path` must exactly match a file in the run's `base_sha..head_sha` diff that ends in `.md`, still exists at `head_sha`, and is a regular file, not a symlink or submodule. Anything else is a 404.
-- The content is read from the Git object recorded in the diff, never from a worktree or another place on disk.
-- Files in the artifacts directory have no preview; they are listed by name, as today.
+Replaced by the run file page of `specs/0006-file-viewer/spec.md`. Files in the artifacts directory have no preview; they are listed by name, as today.
 
 ## 7. HTML and CSS
 - **No JavaScript**: no `<script>`, inline event handlers, inline styles, or auto-refresh. The only exception is the development-only `gmark_script_url` setting (MVP spec §2.3), which is off by default.
@@ -285,7 +283,7 @@ All tests use temporary state directories, local repositories, and fake runners,
 - **Timeline and Validation cards**: stages and verdicts grouped by round, Round 1 first; Timeline rounds collapsed, only the latest Validation round open; squares coloured by status; no findings count in the Validation heading; finding severity, location, and text on separate lines; long texts cut with **show more**; earlier-commit verdicts with plain badges and no `stale` marker; blank summaries omitted.
 - **Page loads**: immutable stylesheet at its hashed address, redirect from `/static/style.css`, 404 for an old hash; gzip only when accepted, with the same content and security headers as the plain response, and never for images or `diff.patch`.
 - **Markdown safety**: raw HTML and `<script>`; `javascript:`, `data:`, relative, mixed-case, and entity-encoded link targets; autolinks; images; aligned tables without inline styles; text over the size limit; command output left unrendered.
-- **Preview**: added and changed `.md` files; 404 for unchanged, deleted, non-Markdown, symlinked, and `../` paths.
+- **Preview**: the old `/preview` route answers `302` to the run file page with `mode=preview`, keeping the path; the destination's responses are tested by `specs/0006-file-viewer/spec.md` §7.
 - **Zero JavaScript**: every page type has no `<script>`, `on…=` attribute, `style=` attribute, or meta refresh, and sends the existing CSP.
 - **Parity**: tickets, phases, open runs, lineage, and labels on the pages match `gm ticket list --json`, `gm ticket show --json`, and `gm status --json` for the same fixture. The existing action parity tests stay.
 
