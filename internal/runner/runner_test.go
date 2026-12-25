@@ -1,10 +1,13 @@
 package runner
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -161,6 +164,7 @@ func TestParseClaudeOutputFixtures(t *testing.T) {
 		harness    bool
 	}{
 		{"claude_json_success.json", `{"verdict":"pass","summary":"Looks good.","findings":[]}`, false},
+		{"claude_json_structured.json", structuredVerdict, false},
 		{"claude_stream_success.jsonl", "Implemented the feature and added tests.", false},
 		{"claude_is_error.json", "", true},
 		{"claude_max_turns.jsonl", "", true},
@@ -186,22 +190,128 @@ func TestParseClaudeOutputFixtures(t *testing.T) {
 	}
 }
 
+// structuredVerdict is the structured_output of claude_json_structured.json.
+const structuredVerdict = `{"verdict":"fail","summary":"Missing test.","findings":[{"severity":"major","file":"a.go","line":3,"message":"no test"}]}`
+
+func TestParseClaudeOutputStructuredOutput(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{"type":"result","subtype":"success","result":"","structured_output":{"verdict":"pass"}}`, `{"verdict":"pass"}`},
+		{`{"type":"result","subtype":"success","result":"Done. {\"verdict\":\"pass\"}","structured_output":{"verdict":"pass", "summary":"x"}}`, `{"verdict":"pass", "summary":"x"}`},
+		{`{"type":"result","subtype":"success","result":"plain","structured_output":null}`, "plain"},
+		{`{"type":"result","subtype":"success","result":"plain"}`, "plain"},
+	} {
+		got, err := ParseClaudeOutput(strings.NewReader(c.in))
+		if err != nil || got != c.want {
+			t.Errorf("%s: got %q, %v; want %q", c.in, got, err, c.want)
+		}
+	}
+	_, err := ParseClaudeOutput(strings.NewReader(`{"type":"result","subtype":"error_max_structured_output_retries","is_error":true,"structured_output":{"verdict":"pass"}}`))
+	if !errors.Is(err, ErrHarness) {
+		t.Fatalf("error result with structured output: err = %v", err)
+	}
+}
+
+func claudeArgs(t *testing.T, req Request) string {
+	t.Helper()
+	args, err := Claude{}.Args(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(args, " ")
+}
+
 func TestClaudeArgs(t *testing.T) {
-	ro := strings.Join(Claude{}.Args(Request{ReadOnly: true, Model: "m1"}), " ")
+	ro := claudeArgs(t, Request{ReadOnly: true, Model: "m1"})
 	if ro != "-p --tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --setting-sources user --no-session-persistence --output-format json --model m1" {
 		t.Fatalf("read-only args = %q", ro)
 	}
-	rw := strings.Join(Claude{}.Args(Request{}), " ")
+	rw := claudeArgs(t, Request{})
 	if rw != "-p --output-format stream-json --verbose --permission-mode acceptEdits" {
 		t.Fatalf("write args = %q", rw)
 	}
-	ro = strings.Join(Claude{}.Args(Request{ReadOnly: true, RunArtifactsDir: "/runs/r1/artifacts", ArtifactsDir: "/runs/r1/artifacts/e-r1-a1"}), " ")
+	ro = claudeArgs(t, Request{ReadOnly: true, RunArtifactsDir: "/runs/r1/artifacts", ArtifactsDir: "/runs/r1/artifacts/e-r1-a1"})
 	if ro != "-p --tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --setting-sources user --no-session-persistence --output-format json --add-dir /runs/r1/artifacts" {
 		t.Fatalf("read-only args with run artifacts = %q", ro)
 	}
-	rw = strings.Join(Claude{}.Args(Request{RunArtifactsDir: "/runs/r1/artifacts", ArtifactsDir: "/runs/r1/artifacts"}), " ")
+	rw = claudeArgs(t, Request{RunArtifactsDir: "/runs/r1/artifacts", ArtifactsDir: "/runs/r1/artifacts"})
 	if rw != "-p --output-format stream-json --verbose --permission-mode acceptEdits" {
 		t.Fatalf("write args with run artifacts = %q", rw)
+	}
+}
+
+func TestClaudeArgsJSONSchema(t *testing.T) {
+	schemaPath := filepath.Join(t.TempDir(), "e.schema.json")
+	if err := os.WriteFile(schemaPath, []byte(VerdictSchema), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(VerdictSchema)); err != nil {
+		t.Fatal(err)
+	}
+	args, err := Claude{}.Args(Request{ReadOnly: true, OutputSchemaPath: schemaPath, RunArtifactsDir: "/a", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-p", "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--strict-mcp-config",
+		"--setting-sources", "user", "--no-session-persistence", "--output-format", "json", "--add-dir", "/a",
+		"--json-schema", compact.String(), "--model", "m1"}
+	if !slices.Equal(args, want) {
+		t.Fatalf("args = %q", args)
+	}
+	if strings.Contains(compact.String(), "\n") {
+		t.Fatal("schema argument is not compacted")
+	}
+	if rw := claudeArgs(t, Request{OutputSchemaPath: schemaPath}); strings.Contains(rw, "--json-schema") {
+		t.Fatalf("write args = %q", rw)
+	}
+	if ro := claudeArgs(t, Request{ReadOnly: true}); strings.Contains(ro, "--json-schema") {
+		t.Fatalf("read-only args without schema = %q", ro)
+	}
+	if _, err := (Claude{}).Args(Request{ReadOnly: true, OutputSchemaPath: filepath.Join(t.TempDir(), "missing.json")}); err == nil {
+		t.Fatal("missing schema file accepted")
+	}
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(bad, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Claude{}).Args(Request{ReadOnly: true, OutputSchemaPath: bad}); err == nil {
+		t.Fatal("invalid schema file accepted")
+	}
+}
+
+func TestClaudeRunUsesStructuredOutput(t *testing.T) {
+	c, rec := fakeClaude(t, "claude_json_structured.json", 0)
+	req := newRequest(t)
+	req.ReadOnly = true
+	req.OutputSchemaPath = filepath.Join(req.ArtifactsDir, "e.schema.json")
+	if err := os.WriteFile(req.OutputSchemaPath, []byte(VerdictSchema), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Run(context.Background(), req)
+	if err != nil || res.FinalMessage != structuredVerdict {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	if readFile(t, req.LastMsgPath) != structuredVerdict {
+		t.Fatal("structured output not written to last.txt")
+	}
+	if args := readFile(t, rec+".args"); !strings.Contains(args, `--json-schema {"type":"object"`) {
+		t.Fatalf("args = %q", args)
+	}
+}
+
+func TestClaudeRunMissingSchemaIsHarnessError(t *testing.T) {
+	c, rec := fakeClaude(t, "claude_json_success.json", 0)
+	req := newRequest(t)
+	req.ReadOnly = true
+	req.OutputSchemaPath = filepath.Join(req.ArtifactsDir, "missing.schema.json")
+	var started atomic.Int32
+	req.OnStart = func() { started.Add(1) }
+	res, err := c.Run(context.Background(), req)
+	if !errors.Is(err, ErrHarness) || res.FinalMessage != "" || started.Load() != 1 {
+		t.Fatalf("res = %+v, err = %v, started = %d", res, err, started.Load())
+	}
+	if _, err := os.Stat(rec + ".args"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("claude launched without its schema")
 	}
 }
 

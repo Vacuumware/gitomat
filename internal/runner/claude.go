@@ -27,6 +27,9 @@ import (
 // run's artifacts root, where earlier steps such as screenshot checks saved
 // their files; it widens only where the read tools may look.
 // The worktree is reset after each evaluator, whatever it did.
+// An evaluator's schema file is passed inline with --json-schema, which takes
+// the schema itself rather than a path; claude then returns the validated
+// object as structured_output.
 type Claude struct {
 	// Bin is the executable to run; empty means "claude" on PATH.
 	Bin string
@@ -43,8 +46,9 @@ func (c Claude) bin() string {
 
 func (c Claude) Version(ctx context.Context) (string, error) { return versionOf(ctx, c.bin()) }
 
-// Args returns the command line for req, excluding the executable.
-func (c Claude) Args(req Request) []string {
+// Args returns the command line for req, excluding the executable. It reads
+// req.OutputSchemaPath for read-only requests.
+func (c Claude) Args(req Request) ([]string, error) {
 	var args []string
 	if req.ReadOnly {
 		args = []string{"-p", "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk",
@@ -53,25 +57,54 @@ func (c Claude) Args(req Request) []string {
 		if req.RunArtifactsDir != "" {
 			args = append(args, "--add-dir", req.RunArtifactsDir)
 		}
+		if req.OutputSchemaPath != "" {
+			schema, err := readSchema(req.OutputSchemaPath)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, "--json-schema", schema)
+		}
 	} else {
 		args = []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits"}
 	}
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
-	return args
+	return args, nil
 }
 
-// Run executes claude and sets FinalMessage to the result of its final
-// result event. A non-zero exit, a missing result event, is_error: true, or
-// a subtype other than "success" is a HarnessError, even when the message
-// looks like a verdict. Stdout is parsed for a non-zero exit too: claude
-// reports failures such as usage limits there and leaves stderr empty.
+// readSchema returns the JSON schema at path compacted to a single line.
+func readSchema(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, data); err != nil {
+		return "", fmt.Errorf("output schema %s: %w", path, err)
+	}
+	return buf.String(), nil
+}
+
+// Run executes claude and sets FinalMessage to the final message of its
+// last result event (see ParseClaudeOutput). A non-zero exit, a missing
+// result event, is_error: true, or a subtype other than "success" is a
+// HarnessError, even when the message looks like a verdict, and so is an
+// unreadable or invalid output schema, refused before launch. Stdout is parsed
+// for a non-zero exit too: claude reports failures such as usage limits there
+// and leaves stderr empty.
 func (c Claude) Run(ctx context.Context, req Request) (Result, error) {
 	if req.ReadOnly {
 		req.Env = append(slices.Clip(req.Env), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
 	}
-	argv := append([]string{c.bin()}, c.Args(req)...)
+	args, err := c.Args(req)
+	if err != nil {
+		if req.OnStart != nil {
+			req.OnStart()
+		}
+		return Result{ExitCode: -1}, harnessErrorf("%v", err)
+	}
+	argv := append([]string{c.bin()}, args...)
 	res, err := runProcess(ctx, argv, strings.NewReader(req.Prompt), req)
 	if err != nil || res.TimedOut {
 		return res, err
@@ -106,6 +139,8 @@ type claudeResult struct {
 	Subtype string `json:"subtype"`
 	IsError bool   `json:"is_error"`
 	Result  string `json:"result"`
+	// StructuredOutput is the schema-validated object of a --json-schema call.
+	StructuredOutput json.RawMessage `json:"structured_output"`
 	// The API error fields only feed messages, so any JSON type is accepted.
 	APIError       any `json:"api_error"`
 	APIErrorStatus any `json:"api_error_status"`
@@ -148,10 +183,12 @@ func truncate(s string, limit int) string {
 // claudeResultError is a failure claude itself reported in a result event.
 type claudeResultError struct{ HarnessError }
 
-// ParseClaudeOutput returns the result text of the last "result" event in
+// ParseClaudeOutput returns the final message of the last "result" event in
 // claude's --output-format json (one object) or stream-json (one event per
-// line) output. An error result is reported as a harness error that carries
-// claude's own message.
+// line) output: its structured_output JSON when present and not null, else
+// its result text. The structured output is returned verbatim so the verdict
+// package still validates it strictly. An error result is reported as a
+// harness error that carries claude's own message.
 func ParseClaudeOutput(r io.Reader) (string, error) {
 	br := bufio.NewReader(r)
 	var last *claudeResult
@@ -175,6 +212,9 @@ func ParseClaudeOutput(r io.Reader) (string, error) {
 		return "", harnessErrorf("claude output has no result event")
 	case last.IsError || last.Subtype != "success":
 		return "", &claudeResultError{HarnessError{Msg: "claude reported a failure: " + last.describe()}}
+	}
+	if out := bytes.TrimSpace(last.StructuredOutput); len(out) > 0 && !bytes.Equal(out, []byte("null")) {
+		return string(out), nil
 	}
 	return last.Result, nil
 }

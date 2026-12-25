@@ -1,10 +1,10 @@
 package runner
 
 // VerdictSchema is the JSON schema of a review verdict (spec §4.4) passed to
-// codex --output-schema. Structured output requires additionalProperties:
-// false and every property listed in required, so file and line are always
-// present ("" and 0 when a finding has no location); the verdict package
-// still validates the result strictly.
+// codex --output-schema and claude --json-schema. Structured output requires
+// additionalProperties: false and every property listed in required, so file
+// and line are always present ("" and 0 when a finding has no location); the
+// verdict package still validates the result strictly.
 const VerdictSchema = `{
   "type": "object",
   "additionalProperties": false,
