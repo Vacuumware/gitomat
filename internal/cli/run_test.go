@@ -131,19 +131,26 @@ func TestUpRejectsBadListenAddress(t *testing.T) {
 // passingReview prints what claude prints for a review that passes.
 const passingReview = `cat >/dev/null; echo '{"type":"result","subtype":"success","is_error":false,"result":"{\"verdict\":\"pass\",\"summary\":\"Good.\",\"findings\":[{\"severity\":\"nit\",\"file\":\"feature.txt\",\"line\":1,\"message\":\"typo\"}]}"}'`
 
+// harnessBin returns a directory with shell scripts standing in for the
+// codex and claude CLIs.
+func harnessBin(t *testing.T, codex, claude string) string {
+	t.Helper()
+	bin := t.TempDir()
+	for name, script := range map[string]string{"codex": codex, "claude": claude} {
+		body := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo " + name + " 1.0; exit; fi\n" + script + "\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bin
+}
+
 // startUp runs gm up with shell scripts standing in for the harness CLIs on
 // PATH. The returned function stops it and returns its exit code and any
 // stdout after the readiness line.
 func (h *harness) startUp(codex, claude string) (ready upResult, stop func() (int, string)) {
 	h.t.Helper()
-	bin := h.t.TempDir()
-	for name, script := range map[string]string{"codex": codex, "claude": claude} {
-		body := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo " + name + " 1.0; exit; fi\n" + script + "\n"
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
-			h.t.Fatal(err)
-		}
-	}
-	h.t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	h.t.Setenv("PATH", harnessBin(h.t, codex, claude)+":"+os.Getenv("PATH"))
 
 	pr, pw := io.Pipe()
 	exit := make(chan int, 1)

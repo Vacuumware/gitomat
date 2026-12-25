@@ -49,7 +49,9 @@ func TestSystemdUnit(t *testing.T) {
 			"Type":           "simple",
 			"ExecStart":      "%h/.local/bin/gm up",
 			"Environment":    "PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin",
-			"Restart":        "on-failure",
+			"ExecReload":     "/bin/kill -USR1 $MAINPID",
+			"Restart":        "always",
+			"RestartSec":     "1",
 			"KillMode":       "control-group",
 			"TimeoutStopSec": "30",
 		},
@@ -84,6 +86,11 @@ func TestReadmeCoversOperations(t *testing.T) {
 		"go build -o ~/.local/bin/gm.new ./cmd/gm",
 		"mv ~/.local/bin/gm.new ~/.local/bin/gm",
 		"systemctl --user restart gitomat",
+		"systemctl --user reload gitomat",
+		"systemctl --user daemon-reload",
+		"systemctl --user show gitomat -p MainPID",
+		"drained; exiting",
+		"systemctl --user reset-failed gitomat",
 	} {
 		if !strings.Contains(string(b), s) {
 			t.Errorf("README.md does not mention %q", s)

@@ -77,7 +77,7 @@ func TestStatusPlainList(t *testing.T) {
 // escaping, and a trailing newline.
 func TestStatusJSONBytes(t *testing.T) {
 	h := newHarness(t)
-	if r := h.run("--json", "status"); r.code != 0 || r.stdout != `{"ok":true,"data":{"projects":[],"overall":{"running":false,"needs_attention":false}}}`+"\n" {
+	if r := h.run("--json", "status"); r.code != 0 || r.stdout != `{"ok":true,"data":{"projects":[],"overall":{"running":false,"needs_attention":false},"daemon":{"running":false,"draining":false,"executing_runs":0}}}`+"\n" {
 		t.Errorf("exit %d %q", r.code, r.stdout)
 	}
 	want := `{"ok":false,"error":{"code":"usage_error","message":"invalid project name \"Bad<&>\""}}` + "\n"

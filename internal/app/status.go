@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -104,6 +105,61 @@ type ProjectStatus struct {
 type StatusResult struct {
 	Projects []ProjectStatus `json:"projects"`
 	Overall  Overall         `json:"overall"`
+	Daemon   DaemonStatus    `json:"daemon"`
+}
+
+// DaemonStatus says whether a gm up holds daemon.lock and whether it is
+// draining. ExecutingRuns counts the working and validating runs of every
+// registered project while it drains, whatever the projects in scope, and is
+// 0 otherwise.
+type DaemonStatus struct {
+	Running       bool `json:"running"`
+	Draining      bool `json:"draining"`
+	ExecutingRuns int  `json:"executing_runs"`
+}
+
+// daemonStatus reads the daemon's liveness and drain marker. While a daemon
+// lives, every executing run on disk is one of its executing runs, because
+// its startup reconciliation ended any left over from an earlier process.
+func daemonStatus(st *store.Store) DaemonStatus {
+	var s DaemonStatus
+	// Without its lock file no daemon has ever run here; checking first keeps
+	// TryLock from creating the state directory.
+	if _, err := os.Stat(st.DaemonLockPath()); err != nil {
+		return s
+	}
+	if s.Running = daemonAlive(st); !s.Running {
+		return s
+	}
+	if _, err := os.Stat(st.DaemonDrainPath()); err != nil {
+		return s
+	}
+	s.Draining = true
+	s.ExecutingRuns = executingRuns(st)
+	return s
+}
+
+// executingRuns counts the working and validating runs of every registered
+// project. What cannot be read is not counted; Status reports it as a
+// problem of its project.
+func executingRuns(st *store.Store) int {
+	names, err := projectNames(st, "")
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, name := range names {
+		runIDs, err := st.ListRunIDs(name)
+		if err != nil {
+			continue
+		}
+		for _, id := range runIDs {
+			if r, err := loadRun(st, name, id); err == nil && r != nil && r.state.Executing() {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // Overall sums up every run of the projects in scope, including finished runs
@@ -164,6 +220,7 @@ func Status(ctx context.Context, st *store.Store, getenv func(string) string, pr
 		}
 		res.Projects = append(res.Projects, p)
 	}
+	res.Daemon = daemonStatus(st)
 	return res, nil
 }
 

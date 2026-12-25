@@ -86,6 +86,12 @@ func (s *Store) ConfigPath() string     { return filepath.Join(s.Root, "config.y
 func (s *Store) ConfigLockPath() string { return filepath.Join(s.Root, "config.lock") }
 func (s *Store) DaemonLockPath() string { return filepath.Join(s.Root, "locks", "daemon.lock") }
 
+// DaemonDrainPath is the marker that exists while the gm up holding
+// daemon.lock is draining. Without a live daemon it means nothing.
+func (s *Store) DaemonDrainPath() string {
+	return filepath.Join(s.Root, "locks", "daemon.draining")
+}
+
 func (s *Store) ProjectDir(project string) string {
 	return filepath.Join(s.Root, "projects", project)
 }

@@ -63,10 +63,14 @@ func runStatus(inv *invocation) (output, error) {
 // statusText renders the project list. detailed adds what is only shown for a
 // single requested project.
 func statusText(res app.StatusResult, detailed, all bool) string {
-	if len(res.Projects) == 0 {
-		return "(no projects)\n"
-	}
 	var b strings.Builder
+	if res.Daemon.Draining {
+		fmt.Fprintf(&b, "daemon: draining, %s (exits when 0; queued runs start after restart)\n", app.ExecutingRunsText(res.Daemon.ExecutingRuns))
+	}
+	if len(res.Projects) == 0 {
+		b.WriteString("(no projects)\n")
+		return b.String()
+	}
 	for i, p := range res.Projects {
 		if i > 0 {
 			b.WriteString("\n")

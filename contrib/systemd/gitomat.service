@@ -17,8 +17,12 @@ Type=simple
 # must all be on this PATH. %h expands to the home directory.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/gm up
-Restart=on-failure
-RestartSec=5
+# reload drains: gm up starts no new runs, lets the executing ones finish, and
+# exits 0; Restart=always then starts the (possibly upgraded) binary again.
+# stop still stops it for good.
+ExecReload=/bin/kill -USR1 $MAINPID
+Restart=always
+RestartSec=1
 # gm up gives running steps kill_grace (default 10s) after SIGTERM; this must
 # stay above it. Leftover step processes are then removed with the cgroup.
 KillMode=control-group

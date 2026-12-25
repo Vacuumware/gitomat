@@ -38,15 +38,76 @@ their worktrees kept; resume them from the Web UI or with `gm run resume`.
 
 ### Upgrading `gm`
 
-Build the new binary next to the old one, rename it into place, and restart.
+Build the new binary next to the old one, rename it into place, and reload.
 `mv` within one filesystem is atomic, so the path never holds a partial binary,
-and the running process keeps its old copy until the restart:
+and the running process keeps its old copy until it exits:
 
 ```sh
 go build -o ~/.local/bin/gm.new ./cmd/gm
 ~/.local/bin/gm.new version
 mv ~/.local/bin/gm.new ~/.local/bin/gm
-systemctl --user restart gitomat
+systemctl --user reload gitomat     # drain, exit, and restart on the new binary
+```
+
+`reload` sends `gm up` `SIGUSR1` and returns at once. `gm up` then drains: it
+starts no new runs, lets the runs it is executing finish on the old binary
+(including their notifications), waits for web requests in flight such as a
+merge, and exits `0`. `Restart=always` starts the new binary about a second
+later, and it starts the queued runs, including any created during the drain,
+oldest first. `gm run new` and every other action keep working while the
+daemon drains; `gm status` shows `daemon: draining, N executing runs`.
+
+There is no drain timeout: a long step keeps the old daemon running. To stop
+waiting, use `systemctl --user restart gitomat`, which interrupts executing
+runs as before (they end `error`/`interrupted` and can be resumed).
+
+After editing the installed unit file, run `systemctl --user daemon-reload`
+once.
+
+#### Confirming a reload
+
+An idle daemon drains and restarts within about a second, so a missing
+`draining` line in `gm status` proves nothing. Instead, compare the main PID
+before and after the reload; a new PID means the daemon drained and restarted
+(after a busy drain, once the executing runs have finished):
+
+```sh
+systemctl --user show gitomat -p MainPID
+```
+
+The journal (`journalctl --user -u gitomat`) shows `draining: …`,
+`drained; exiting`, and the restart. If it shows no `draining:` line after a
+reload, the running daemon predates drain support and needs the one-time
+migration below.
+
+#### First upgrade to a drain-capable `gm` (once)
+
+A daemon built before drain support ignores `SIGUSR1`, and an old unit has no
+`ExecReload` or `Restart=always`, so `reload` does nothing. Installing a new
+binary or unit and running `daemon-reload` leaves the old process running.
+Migrate once:
+
+1. Install the new binary (as above) and copy the new unit:
+   `cp contrib/systemd/gitomat.service ~/.config/systemd/user/`.
+2. `systemctl --user daemon-reload`.
+3. Wait until `gm status` shows no `working` or `validating` runs, then run
+   `systemctl --user restart gitomat`. A restart while runs execute
+   interrupts them (they end `error`/`interrupted` and can be resumed).
+
+`systemctl --user show gitomat -p ExecReload,Restart` shows the new settings.
+From then on, every upgrade is the `reload` sequence above.
+
+#### Troubleshooting: unit left `failed`
+
+With `Restart=always` and `RestartSec=1`, a `gm up` that fails at startup (an
+invalid `config.yaml`, the port in use) reaches systemd's start limit (5 starts
+in 10 s) within seconds, and the unit is left `failed` instead of looping. A
+drain causes only one restart, so it never gets near the limit. After fixing
+the cause:
+
+```sh
+systemctl --user reset-failed gitomat
+systemctl --user start gitomat
 ```
 
 ### Moving to the shared run state names

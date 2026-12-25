@@ -47,6 +47,7 @@ func TestPaths(t *testing.T) {
 		s.ConfigPath():                           "/st/config.yaml",
 		s.ConfigLockPath():                       "/st/config.lock",
 		s.DaemonLockPath():                       "/st/locks/daemon.lock",
+		s.DaemonDrainPath():                      "/st/locks/daemon.draining",
 		s.ProjectLockPath("p"):                   "/st/projects/p/project.lock",
 		s.BranchLockPath("p"):                    "/st/projects/p/branch.lock",
 		s.TicketsDir("p"):                        "/st/projects/p/tickets",

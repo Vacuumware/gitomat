@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -45,6 +46,13 @@ type Daemon struct {
 	active   map[string]bool
 	problems map[string]string
 	notifier *notifier
+	// draining stops all further claims; Run returns once active is empty.
+	draining bool
+	closed   bool
+
+	// scheduled, if set, runs in Run between a poll's schedule and its drain
+	// check, so tests can end a run in exactly that window.
+	scheduled func()
 }
 
 // StartDaemon acquires daemon.lock and reconciles every project, marking runs
@@ -66,6 +74,11 @@ func StartDaemon(ctx context.Context, st *store.Store, getenv func(string) strin
 	}
 	lock, err := acquireDaemonLock(st)
 	if err != nil {
+		return nil, err
+	}
+	// A marker left by a crashed daemon must not make this one look draining.
+	if err := removeDrainMarker(st); err != nil {
+		lock.Release()
 		return nil, err
 	}
 	d := &Daemon{
@@ -114,14 +127,36 @@ func acquireDaemonLock(st *store.Store) (*store.Lock, error) {
 	}
 }
 
-// Close releases daemon.lock. Run must have returned.
-func (d *Daemon) Close() error { return d.lock.Release() }
+// Close removes the drain marker and then releases daemon.lock, so the
+// marker never outlives the daemon it describes. Run must have returned.
+// Close is idempotent.
+func (d *Daemon) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return nil
+	}
+	d.closed = true
+	err := removeDrainMarker(d.st)
+	return errors.Join(err, d.lock.Release())
+}
+
+func removeDrainMarker(st *store.Store) error {
+	if err := os.Remove(st.DaemonDrainPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return Errorf(CodeIO, "remove drain marker: %v", err)
+	}
+	return nil
+}
+
+// PollInterval is the effective interval between polls.
+func (d *Daemon) PollInterval() time.Duration { return d.opts.PollInterval }
 
 // Run polls the state directory and executes waiting runs until ctx is
-// cancelled. It then kills running steps and waits for them and for the
-// notifications in flight to exit; their runs are marked interrupted by the
-// next StartDaemon.
-func (d *Daemon) Run(ctx context.Context) {
+// cancelled or, after Drain, no run is executing any more. It reports which:
+// drained is false when ctx was cancelled. On cancellation it kills running
+// steps; their runs are marked interrupted by the next StartDaemon. Either
+// way it waits for its steps and for the notifications in flight to exit.
+func (d *Daemon) Run(ctx context.Context) (drained bool) {
 	defer d.notifier.wait()
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -129,12 +164,79 @@ func (d *Daemon) Run(ctx context.Context) {
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		d.schedule(ctx, &wg)
+		if d.scheduled != nil {
+			d.scheduled()
+		}
+		// A cancellation that arrived during schedule wins over a drain that
+		// completed in the same pass: the caller must not finish a drain it
+		// was told to abandon.
+		if ctx.Err() == nil && d.drained() {
+			return true
+		}
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
 		case <-d.wake:
 		}
 	}
+	return false
+}
+
+// Drain makes the daemon claim no further runs and Run return once the runs
+// it is executing have ended. No claim begins after Drain returns. It writes
+// the drain marker for gm status. Draining cannot be undone, and a second call
+// does nothing.
+func (d *Daemon) Drain() {
+	d.mu.Lock()
+	if d.draining || d.closed {
+		d.mu.Unlock()
+		return
+	}
+	d.draining = true
+	n := len(d.active)
+	err := os.WriteFile(d.st.DaemonDrainPath(), nil, 0o644)
+	d.mu.Unlock()
+	if err != nil {
+		d.report("drain marker", err)
+	}
+	d.logf("draining: %s\n", ExecutingRunsText(n))
+	d.Wake()
+}
+
+// ExecutingRunsText counts executing runs in words, such as "1 executing run".
+func ExecutingRunsText(n int) string {
+	if n == 1 {
+		return "1 executing run"
+	}
+	return fmt.Sprintf("%d executing runs", n)
+}
+
+func (d *Daemon) isDraining() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.draining
+}
+
+func (d *Daemon) drained() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.draining && len(d.active) == 0
+}
+
+// FinalPass reconciles every project and sends the notifications that calls
+// for, like a poll that claims nothing, and waits for them. Called after a
+// drained Run, once no request of this process can change a run any more, it
+// notifies the runs that ended after the last poll had read them. It returns
+// the error of an invalid config.yaml so that the caller can retry.
+func (d *Daemon) FinalPass(ctx context.Context) error {
+	cfg, _, err := LoadSettings(d.st, d.getenv)
+	d.report("config", err)
+	if err != nil {
+		return err
+	}
+	d.reconcileAll(ctx, cfg, false)
+	d.notifier.wait()
+	return ctx.Err()
 }
 
 // Wake makes Run poll the state directory now instead of at the next tick.
@@ -146,7 +248,8 @@ func (d *Daemon) Wake() {
 }
 
 // schedule reconciles every project and claims waiting runs in FIFO order
-// while step slots are free. A claimed run starts out holding its slot.
+// while step slots are free and the daemon is not draining. A claimed run
+// starts out holding its slot.
 func (d *Daemon) schedule(ctx context.Context, wg *sync.WaitGroup) {
 	cfg, _, err := LoadSettings(d.st, d.getenv)
 	if err != nil {
@@ -155,9 +258,16 @@ func (d *Daemon) schedule(ctx context.Context, wg *sync.WaitGroup) {
 	}
 	d.report("config", nil)
 	for _, r := range d.reconcileAll(ctx, cfg, false) {
+		if d.isDraining() {
+			return
+		}
 		select {
 		case d.slots <- struct{}{}:
 		default:
+			return
+		}
+		if d.isDraining() {
+			<-d.slots
 			return
 		}
 		e, err := d.claim(ctx, r.project, r.id)

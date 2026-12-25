@@ -69,7 +69,7 @@ func TestStatusWithoutProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if data, _ := json.Marshal(res); string(data) != `{"projects":[],"overall":{"running":false,"needs_attention":false}}` {
+	if data, _ := json.Marshal(res); string(data) != `{"projects":[],"overall":{"running":false,"needs_attention":false},"daemon":{"running":false,"draining":false,"executing_runs":0}}` {
 		t.Fatalf("status = %s", data)
 	}
 	if _, err := os.Stat(st.Root); !os.IsNotExist(err) {
