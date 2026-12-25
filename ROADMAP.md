@@ -16,3 +16,28 @@ Moved out of v0.2:
 - gitomat/013: Release packaging and optional Git CI release workflow
 - gitomat/061: Major review findings fail a check, with a configurable
   severity threshold
+
+## v0.3
+
+Planned directions. Each one gets its own spec before any code.
+
+### Portable container and bootstrap script
+
+- One OCI container, built from a `Containerfile` for Docker or Podman.
+  It holds `gm`, `git`, the agent CLIs, and optionally headless
+  Chromium.
+- The host bind-mounts the state folder (`~/.local/state/gitomat`), the
+  repos, and the CLI login folders (`~/.claude`, `~/.codex`).
+- A small host bootstrap script installs a container runtime and
+  Tailscale, then runs the one-time interactive device login inside the
+  container.
+- Goal: moving Gitomat to another box is trivial.
+
+### Controller and worker mode (later phase)
+
+- The same container runs as either a controller or a worker.
+- The controller owns config, the web UI, `events.jsonl`, and merges.
+- Workers hold no state. They add compute across boxes.
+- Keep it simple: no capability advertising at first.
+- How workers send back diffs or commits, verdicts, and artifacts is
+  left open for a future spec.
