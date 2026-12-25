@@ -30,6 +30,7 @@ func wantMissing(t *testing.T, body string, unwanted ...string) {
 func TestTicketListNavigation(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.holdDaemonLock()
 	other := gittest.NewRepo(t, "other", "main")
 	cliData[app.InitResult](f, "init", other)
 	otherHead := "main @ " + short(gittest.Git(t, other, "rev-parse", "main"))
@@ -81,10 +82,12 @@ func TestTicketListNavigation(t *testing.T) {
 }
 
 // TestSwitcherWithUnreadableRepo checks that a broken repo stays selectable and
-// does not hide the other projects.
+// does not hide the other projects. Its problem makes its lamp, and the one of
+// all projects, red with no ring.
 func TestSwitcherWithUnreadableRepo(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.holdDaemonLock()
 	other := gittest.NewRepo(t, "other", "main")
 	cliData[app.InitResult](f, "init", other)
 	if err := os.RemoveAll(other); err != nil {
@@ -92,9 +95,9 @@ func TestSwitcherWithUnreadableRepo(t *testing.T) {
 	}
 	wantEqual(t, "switcher", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, f.page("/projects/demo")),
 		[]string{
-			"running All projects 1 open · 0 closed",
+			"error All projects 1 open · 0 closed",
 			"running demo 1 open · 0 closed main @ " + short(gittest.Git(t, f.repo, "rev-parse", "main")),
-			"idle other 0 open · 0 closed main",
+			"error other 0 open · 0 closed main",
 		})
 }
 
@@ -278,6 +281,7 @@ func TestStepProgressOnTicketList(t *testing.T) {
 func TestDamagedTicketsStayListed(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.holdDaemonLock()
 	corrupt := f.newRun("Corrupt log")
 	invalid := f.newRun("Invalid file")
 	if err := os.WriteFile(f.st.EventsPath("demo", corrupt), []byte("not json\n"), 0o644); err != nil {
@@ -290,11 +294,12 @@ func TestDamagedTicketsStayListed(t *testing.T) {
 	wantContains(t, body, "Open (3)", "Add &lt;feature&gt;", "Corrupt log", "unreadable", "gm-notice--error", "invalid ticket ",
 		`<span class="gm-ticket__title">ticket-003</span>`, `href="`+pathOf(corrupt)+`"`, `href="`+pathOf(invalid)+`"`)
 
-	// The unreadable log rings the lamp of its project, next to the busy first run.
+	// The unreadable log makes the lamp of its project red and ringed, even with
+	// a live daemon and the busy first run.
 	head := "main @ " + short(gittest.Git(t, f.repo, "rev-parse", "main"))
 	wantEqual(t, "switcher", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, body), []string{
-		"running, needs attention All projects 3 open · 0 closed",
-		"running, needs attention demo 3 open · 0 closed " + head,
+		"error, needs attention All projects 3 open · 0 closed",
+		"error, needs attention demo 3 open · 0 closed " + head,
 	})
 
 	ticket := f.page("/projects/demo/tickets/ticket-002")

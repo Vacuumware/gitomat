@@ -47,7 +47,10 @@ var templateFuncs = template.FuncMap{
 // lampText says what a status lamp shows, for readers who cannot see it.
 func lampText(o app.Overall) string {
 	text := "idle"
-	if o.Running {
+	switch {
+	case o.Error:
+		text = "error"
+	case o.Running:
 		text = "running"
 	}
 	if o.NeedsAttention {

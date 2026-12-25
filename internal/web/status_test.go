@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/vacuumware/gitomat/internal/cli"
-	"github.com/vacuumware/gitomat/internal/store"
 )
 
 // gmJSONStatus returns what gm --json status prints on stdout for the state
@@ -98,6 +97,7 @@ func brandOf(t *testing.T, body string) string {
 func TestHeaderLamp(t *testing.T) {
 	t.Parallel()
 	const (
+		blue  = `fill="#45b0ff"`
 		green = `fill="#2fbf5a"`
 		red   = `fill="#d94040"`
 		ring  = `class="gm-lamp__ring"`
@@ -120,23 +120,22 @@ func TestHeaderLamp(t *testing.T) {
 	}
 
 	f := newFixture(t)
-	// Without a live daemon the status is an error.
-	daemon, err := store.TryLock(f.st.DaemonLockPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer daemon.Release()
+	// Without a live daemon the status is an error, and red outranks green.
+	check(f, "/", http.StatusOK, map[string]any{"running": true, "needs_attention": false, "error": true},
+		[]string{red}, []string{blue, green, ring})
+
+	f.holdDaemonLock()
 	check(f, "/", http.StatusOK, map[string]any{"running": true, "needs_attention": false, "error": false},
-		[]string{green}, []string{red, ring})
+		[]string{green}, []string{blue, red, ring})
 
 	f.post(firstRunPath+"/stop", nil)
 	check(f, firstRunPath, http.StatusOK, map[string]any{"running": false, "needs_attention": false, "error": false},
-		[]string{red}, []string{green, ring})
+		[]string{blue}, []string{green, red, ring})
 
 	if err := os.WriteFile(f.st.ConfigPath(), []byte("projects: [\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	check(f, "/", http.StatusInternalServerError, nil, []string{red, ring}, []string{green})
+	check(f, "/", http.StatusInternalServerError, nil, []string{red, ring}, []string{blue, green})
 }
 
 func TestStatusJSONError(t *testing.T) {

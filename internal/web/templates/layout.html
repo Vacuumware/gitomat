@@ -11,15 +11,16 @@
 <main class="gm-main">
 {{end}}
 
-{{/* The status lamp draws the Gitomat G like the gmlamp widget: green while a
-run is busy, red otherwise, ringed in orange when a run needs attention. Fill
+{{/* The status lamp draws the Gitomat G like the gmlamp widget: red on an
+error, else green while a run is busy, else blue, and ringed in orange when a
+run needs attention, whatever the colour. Fill
 attributes carry the colours because the CSP refuses inline styles. The G is
 the favicon's path in its 256x256 box, scaled 0.8 around the centre as on the
 favicon, with the box fitted to the bulb's 48 units (0.8 * 48/256 = 0.15) so
 the G keeps the favicon's proportion to its circle. */}}
 {{define "lamp"}}<svg class="gm-lamp" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
 {{- if .NeedsAttention}}<circle class="gm-lamp__ring" cx="32" cy="32" r="29" fill="none" stroke="#f08a24" stroke-width="6"/>{{end -}}
-<circle class="gm-lamp__bulb" cx="32" cy="32" r="24" fill="{{if .Running}}#2fbf5a{{else}}#d94040{{end}}"/>
+<circle class="gm-lamp__bulb" cx="32" cy="32" r="24" fill="{{if .Error}}#d94040{{else if .Running}}#2fbf5a{{else}}#45b0ff{{end}}"/>
 <path class="gm-lamp__g" transform="translate(32 32) scale(0.15) translate(-128 -128)" d="M228 92L228 72L182 26L74 26L28 72L28 184L74 230L182 230L228 184L228 134L150 134L150 166L196 166L196 198L60 198L60 58L196 58L196 92Z" fill="#F6F3F2"/></svg>{{end}}
 
 {{/* The lamp of a project switcher row carries its state as text too, so it

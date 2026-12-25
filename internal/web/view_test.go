@@ -16,35 +16,47 @@ import (
 func TestLampLooks(t *testing.T) {
 	const (
 		bulb  = `<circle class="gm-lamp__bulb" cx="32" cy="32" r="24" fill="`
+		blue  = bulb + `#45b0ff"/>`
 		green = bulb + `#2fbf5a"/>`
 		red   = bulb + `#d94040"/>`
 		ring  = `<circle class="gm-lamp__ring" cx="32" cy="32" r="29" fill="none" stroke="#f08a24" stroke-width="6"/>`
 		g     = `<path class="gm-lamp__g" transform="translate(32 32) scale(0.15) translate(-128 -128)" d="M228 92L228 72L182 26L74 26L28 72L28 184L74 230L182 230L228 184L228 134L150 134L150 166L196 166L196 198L60 198L60 58L196 58L196 92Z" fill="#F6F3F2"/></svg>`
 	)
+	// Red outranks green, green outranks blue, and the ring is independent.
 	for _, c := range []struct {
 		overall app.Overall
-		want    []string
-		banned  []string
+		bulb    string
 	}{
-		{app.Overall{Running: true}, []string{green}, []string{red, ring}},
-		{app.Overall{}, []string{red}, []string{green, ring}},
-		{app.Overall{Running: true, NeedsAttention: true}, []string{ring + green}, []string{red}},
-		{app.Overall{NeedsAttention: true}, []string{ring + red}, []string{green}},
+		{app.Overall{}, blue},
+		{app.Overall{NeedsAttention: true}, blue},
+		{app.Overall{Running: true}, green},
+		{app.Overall{Running: true, NeedsAttention: true}, green},
+		{app.Overall{Error: true}, red},
+		{app.Overall{Error: true, NeedsAttention: true}, red},
+		{app.Overall{Error: true, Running: true}, red},
+		{app.Overall{Error: true, Running: true, NeedsAttention: true}, red},
 	} {
 		var page strings.Builder
 		if err := templates[c.overall].ExecuteTemplate(&page, "head", "Title"); err != nil {
 			t.Fatal(err)
 		}
 		body := page.String()
-		for _, want := range append(c.want, g, `<a class="sb-navbar__brand gm-brand" href="/"><svg class="gm-lamp"`, "</svg>Gitomat</a>") {
+		lampStart := c.bulb
+		if c.overall.NeedsAttention {
+			lampStart = ring + c.bulb
+		}
+		for _, want := range []string{`<a class="sb-navbar__brand gm-brand" href="/"><svg class="gm-lamp"`, lampStart, g, "</svg>Gitomat</a>"} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%+v: missing %q in\n%s", c.overall, want, body)
 			}
 		}
-		for _, b := range c.banned {
-			if strings.Contains(body, b) {
+		for _, b := range []string{blue, green, red} {
+			if b != c.bulb && strings.Contains(body, b) {
 				t.Errorf("%+v: unexpected %q in\n%s", c.overall, b, body)
 			}
+		}
+		if strings.Contains(body, ring) != c.overall.NeedsAttention {
+			t.Errorf("%+v: ring shown %t in\n%s", c.overall, !c.overall.NeedsAttention, body)
 		}
 		// The lamp is the svg, the optional ring, the bulb, and the G: no tile, no text.
 		lamp := body[strings.Index(body, "<svg"):strings.Index(body, "</svg>")]
@@ -64,6 +76,7 @@ func TestLampLooks(t *testing.T) {
 // totals once every project can.
 func TestSwitcherLampsAndCounts(t *testing.T) {
 	const (
+		blue  = `fill="#45b0ff"`
 		green = `fill="#2fbf5a"`
 		red   = `fill="#d94040"`
 		ring  = `class="gm-lamp__ring"`
@@ -73,7 +86,8 @@ func TestSwitcherLampsAndCounts(t *testing.T) {
 		{Project: "quiet", Closed: 1, Counted: true},
 		{Project: "stuck", Overall: app.Overall{NeedsAttention: true}, Open: 1, Counted: true},
 		{Project: "both", Overall: app.Overall{Running: true, NeedsAttention: true}, Open: 2, Counted: true},
-		{Project: "broken", Overall: app.Overall{NeedsAttention: true}},
+		{Project: "faulty", Overall: app.Overall{Error: true, Running: true}, Open: 1, Counted: true},
+		{Project: "broken", Overall: app.Overall{Error: true, NeedsAttention: true}},
 	}
 	var page strings.Builder
 	header := app.Overall{Running: true}
@@ -95,20 +109,23 @@ func TestSwitcherLampsAndCounts(t *testing.T) {
 	}{
 		{green, "running", "", false},
 		{green, "running", "3 open · 12 closed", false},
-		{red, "idle", "0 open · 1 closed", false},
-		{red, "idle, needs attention", "1 open · 0 closed", true},
+		{blue, "idle", "0 open · 1 closed", false},
+		{blue, "idle, needs attention", "1 open · 0 closed", true},
 		{green, "running, needs attention", "2 open · 0 closed", true},
-		{red, "idle, needs attention", "", true},
+		{red, "error", "1 open · 0 closed", false},
+		{red, "error, needs attention", "", true},
 	} {
 		if i >= len(rows) {
-			t.Fatalf("%d rows, want 6:\n%s", len(rows), list)
+			t.Fatalf("%d rows, want 7:\n%s", len(rows), list)
 		}
 		row := rows[i]
-		other := red
-		if want.colour == red {
-			other = green
+		wrong := !strings.Contains(row, want.colour) || strings.Contains(row, ring) != want.ringed
+		for _, other := range []string{blue, green, red} {
+			if other != want.colour && strings.Contains(row, other) {
+				wrong = true
+			}
 		}
-		if !strings.Contains(row, want.colour) || strings.Contains(row, other) || strings.Contains(row, ring) != want.ringed {
+		if wrong {
 			t.Errorf("row %d has the wrong lamp, want %s ringed %t:\n%s", i, want.colour, want.ringed, row)
 		}
 		if !strings.Contains(row, `<span class="gm-sr">`+want.text+`</span>`) {

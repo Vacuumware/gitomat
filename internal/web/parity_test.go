@@ -280,7 +280,10 @@ func (f *fixture) checkTicketLists() app.TicketListResult {
 // screen-reader text, the label, the open and closed counts, and head.
 func switcherRow(overall app.Overall, label string, tickets []app.TicketDetail, head string) string {
 	lamp := "idle"
-	if overall.Running {
+	switch {
+	case overall.Error:
+		lamp = "error"
+	case overall.Running:
 		lamp = "running"
 	}
 	if overall.NeedsAttention {

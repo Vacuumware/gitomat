@@ -127,6 +127,17 @@ func (f *fixture) startDaemon(implement func(runner.Request) error) (stop func()
 	return stop
 }
 
+// holdDaemonLock holds the daemon lock until the test ends, so that the status
+// sees a live daemon without running one: without it the lamp is red.
+func (f *fixture) holdDaemonLock() {
+	f.t.Helper()
+	lock, err := store.TryLock(f.st.DaemonLockPath())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { lock.Release() })
+}
+
 // writeFeature implements the ticket, or the revision if one is requested.
 func writeFeature(req runner.Request) error {
 	content := "hello <world>\n"

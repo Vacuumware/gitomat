@@ -385,13 +385,13 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 }
 
 // overall returns the status lamp of all projects as gm status reports it. A
-// status that cannot be read asks for attention, like a run that cannot be
-// read does.
+// status that cannot be read is an error that needs attention, like a run that
+// cannot be read.
 func (s *server) overall(ctx context.Context) app.Overall {
 	res, err := app.Status(ctx, s.st, s.getenv, "", false)
 	if err != nil {
 		s.log.Printf("status lamp: %v", err)
-		return app.Overall{NeedsAttention: true}
+		return app.Overall{Error: true, NeedsAttention: true}
 	}
 	return res.Overall
 }
