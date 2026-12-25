@@ -100,6 +100,8 @@ func runPath(project, runID string) string {
 	return projectPath(project) + "/runs/" + runID
 }
 
+func projectFilesPath(project string) string { return projectPath(project) + "/files" }
+
 func workflowsPath(project string) string { return projectPath(project) + "/workflows" }
 
 func workflowPath(project, name string) string {
@@ -189,10 +191,12 @@ func errorMessage(code string) string {
 	return "The action failed."
 }
 
-// The values of the state parameter of the ticket lists.
+// The tabs of a project. Open and closed are the values of the state
+// parameter of the ticket lists.
 const (
 	openTab   = "open"
 	closedTab = "closed"
+	filesTab  = "files"
 )
 
 // phaseTitles names the ticket phases for people.
@@ -267,13 +271,18 @@ type ticketGroup struct {
 	Tickets []ticketRow
 }
 
-type ticketListPage struct {
-	Title string
+// projectNav is the project switcher and the tabs below it.
+type projectNav struct {
 	// Selected describes the current choice of Projects.
 	Selected string
 	// Projects is empty if no project is registered.
 	Projects []projectChoice
 	Tabs     []navLink
+}
+
+type ticketListPage struct {
+	Title string
+	projectNav
 	Problems []string
 	Groups   []ticketGroup
 	// Tab is the selected tab, openTab or closedTab.
@@ -315,10 +324,7 @@ func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.
 			byPhase[t.Phase] = append(byPhase[t.Phase], newTicketRow(t))
 		}
 	}
-	p.Tabs = []navLink{
-		{Label: fmt.Sprintf("Open (%d)", len(tickets)-closed), Path: listPath(project, openTab), Current: tab == openTab},
-		{Label: fmt.Sprintf("Closed (%d)", closed), Path: listPath(project, closedTab), Current: tab == closedTab},
-	}
+	p.Tabs = projectTabs(project, tab, fmt.Sprintf(" (%d)", len(tickets)-closed), fmt.Sprintf(" (%d)", closed))
 	for _, phase := range []string{runstate.NeedsYou, runstate.InProgress, runstate.NotStarted, runstate.Closed} {
 		if rows := byPhase[phase]; len(rows) > 0 {
 			p.Groups = append(p.Groups, ticketGroup{Title: phaseTitles[phase], Tickets: rows})
@@ -340,7 +346,8 @@ func executingRank(t app.TicketDetail) int {
 }
 
 // projectChoices returns the rows of the project switcher and the text of the
-// selected one. Each row keeps the tab. The All projects row shows totals only
+// selected one. Each row keeps the tab, except that All projects has no Files
+// tab and leads to its open tab. The All projects row shows totals only
 // when every project could be counted, as a partial sum would understate them.
 func projectChoices(projects []app.ProjectHead, project, tab string) (selected string, choices []projectChoice) {
 	if len(projects) == 0 {
@@ -350,10 +357,7 @@ func projectChoices(projects []app.ProjectHead, project, tab string) (selected s
 	choices = []projectChoice{{navLink: navLink{Label: selected, Path: listPath("", tab), Current: project == ""}}}
 	open, closed, complete := 0, 0, true
 	for _, p := range projects {
-		head := p.Branch
-		if p.BranchSHA != "" {
-			head += " @ " + shortSHA(p.BranchSHA)
-		}
+		head := branchHead(p.Branch, p.BranchSHA)
 		current := p.Project == project
 		if current {
 			selected = p.Project + " · " + head
@@ -373,17 +377,37 @@ func projectChoices(projects []app.ProjectHead, project, tab string) (selected s
 	return selected, choices
 }
 
-// listPath returns the address of a ticket list. The open tab is the default
-// and needs no parameter.
-func listPath(project, tab string) string {
-	path := "/"
+// projectTabs returns the tabs of project, or of all projects if it is empty,
+// with tab selected. openCount and closedCount follow the labels of the
+// ticket tabs. Only a project has a Files tab.
+func projectTabs(project, tab, openCount, closedCount string) []navLink {
+	tabs := []navLink{
+		{Label: "Open" + openCount, Path: listPath(project, openTab), Current: tab == openTab},
+		{Label: "Closed" + closedCount, Path: listPath(project, closedTab), Current: tab == closedTab},
+	}
 	if project != "" {
-		path = projectPath(project)
+		tabs = append(tabs, navLink{Label: "Files", Path: listPath(project, filesTab), Current: tab == filesTab})
 	}
-	if tab == closedTab {
-		path += "?state=" + closedTab
+	return tabs
+}
+
+// listPath returns the address of a tab of project, or of all projects if it
+// is empty. The open tab is the default and needs no parameter. All projects
+// have no Files tab, so their Files address is their open tab.
+func listPath(project, tab string) string {
+	if project == "" {
+		if tab == closedTab {
+			return "/?state=" + closedTab
+		}
+		return "/"
 	}
-	return path
+	switch tab {
+	case closedTab:
+		return projectPath(project) + "?state=" + closedTab
+	case filesTab:
+		return projectFilesPath(project)
+	}
+	return projectPath(project)
 }
 
 // newTicketRow nests the open runs of an open ticket, or the newest run of a

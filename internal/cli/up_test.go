@@ -247,20 +247,36 @@ func TestUpWebMergeOutlivesDrain(t *testing.T) {
 
 	// The merge request is sent without the last byte of its body, so it is
 	// in flight at the server but has not yet taken project.lock, which the
-	// poll loop needs to reach the drained state.
+	// poll loop needs to reach the drained state. The server answers
+	// "100 Continue" only once the handler reads the body, so waiting for it
+	// guarantees the connection was accepted and is active before SIGUSR1;
+	// a connection still in the listen backlog would be dropped by Shutdown.
 	conn, err := net.Dial("tcp", p.ready.Listen)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	reader := bufio.NewReader(conn)
 	body := "sha=" + head
-	request := "POST /projects/demo/runs/" + runID + "/merge HTTP/1.1\r\n" +
+	header := "POST /projects/demo/runs/" + runID + "/merge HTTP/1.1\r\n" +
 		"Host: " + p.ready.Listen + "\r\n" +
 		"Origin: http://" + p.ready.Listen + "\r\n" +
 		"Content-Type: application/x-www-form-urlencoded\r\n" +
 		"Content-Length: " + strconv.Itoa(len(body)) + "\r\n" +
-		"Connection: close\r\n\r\n" + body
-	if _, err := io.WriteString(conn, request[:len(request)-1]); err != nil {
+		"Expect: 100-continue\r\n" +
+		"Connection: close\r\n\r\n"
+	if _, err := io.WriteString(conn, header); err != nil {
+		t.Fatal(err)
+	}
+	cont, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cont.Body.Close()
+	if cont.StatusCode != http.StatusContinue {
+		t.Fatalf("merge: status %d before the body", cont.StatusCode)
+	}
+	if _, err := io.WriteString(conn, body[:len(body)-1]); err != nil {
 		t.Fatal(err)
 	}
 
@@ -283,7 +299,7 @@ func TestUpWebMergeOutlivesDrain(t *testing.T) {
 		t.Fatalf("gm up exited while a merge was in flight; stderr %q", p.stderr.String())
 	}
 
-	if _, err := io.WriteString(conn, request[len(request)-1:]); err != nil {
+	if _, err := io.WriteString(conn, body[len(body)-1:]); err != nil {
 		t.Fatal(err)
 	}
 	// The merge holds project.lock while it waits for branch.lock.
@@ -303,7 +319,7 @@ func TestUpWebMergeOutlivesDrain(t *testing.T) {
 	}
 
 	branch.Release()
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	resp, err := http.ReadResponse(reader, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

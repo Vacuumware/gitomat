@@ -1,10 +1,13 @@
 package web
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
+	"strings"
 
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/ids"
@@ -17,12 +20,16 @@ const (
 	modePreview = "preview"
 )
 
-// filePage shows one file read from a commit. Notice says why the file cannot
-// be shown, or is "".
+// filePage shows one file, or on the Files tab one folder, read from a
+// commit. Notice says why it cannot be shown, or is "".
 type filePage struct {
 	File        app.FileContent
 	Breadcrumbs []crumb
-	// Base is the file route that ModeLink adds the query to.
+	// Nav and PathCrumbs are the project switcher, tabs, and path breadcrumb
+	// of the Files tab, or nil on a run file page.
+	Nav        *projectNav
+	PathCrumbs []crumb
+	// Base is the file route that ModeLink and EntryLink add the query to.
 	Base   string
 	Mode   string
 	Notice string
@@ -40,6 +47,68 @@ func newRunFilePage(ref ids.Ref, file, mode string, c app.FileContent, err error
 
 func runFilesPath(project, runID string) string { return runPath(project, runID) + "/files" }
 
+// newProjectFilePage arranges the Files tab of project at path file. projects
+// holds every registered project; the head of the one shown names the branch
+// tip on a page whose path cannot be read.
+func newProjectFilePage(projects []app.ProjectHead, project, file, mode string, c app.FileContent, err error) filePage {
+	var head app.ProjectHead
+	if i := slices.IndexFunc(projects, func(h app.ProjectHead) bool { return h.Project == project }); i >= 0 {
+		head = projects[i]
+	}
+	openCount, closedCount := "", ""
+	if head.Counted {
+		openCount, closedCount = fmt.Sprintf(" (%d)", head.Open), fmt.Sprintf(" (%d)", head.Closed)
+	}
+	nav := projectNav{Tabs: projectTabs(project, filesTab, openCount, closedCount)}
+	nav.Selected, nav.Projects = projectChoices(projects, project, filesTab)
+	p := filePage{File: c, Breadcrumbs: projectCrumbs(project), Nav: &nav, Base: projectFilesPath(project), Mode: mode}
+	if err != nil {
+		p.File = app.FileContent{Project: project, Branch: head.Branch, Commit: head.BranchSHA, Path: file}
+		p.Notice = err.Error()
+	}
+	p.PathCrumbs = pathCrumbs(p.Base, branchHead(p.File.Branch, p.File.Commit), p.File.Path, err == nil)
+	return p
+}
+
+// branchHead names a branch and the commit at its tip, if known.
+func branchHead(branch, sha string) string {
+	if sha == "" {
+		return branch
+	}
+	return branch + " @ " + shortSHA(sha)
+}
+
+// maxPathCrumbs bounds the items of the path breadcrumb of a path that was
+// not found. Each item links to the whole path of its folder, so the page
+// grows with the square of the depth; a request can name any depth, so a
+// deeper unfound path gets one item for the whole path instead. A found path
+// is as deep as the repository, so it always keeps every item.
+const maxPathCrumbs = 64
+
+// pathCrumbs returns the path breadcrumb of file under the Files route base:
+// the root named root, then one item per segment. Each item but the last
+// links to its folder. An invalid path only links back to the root. found
+// reports whether file was read from the branch.
+func pathCrumbs(base, root, file string, found bool) []crumb {
+	crumbs := []crumb{{Label: cmp.Or(root, "Files"), Path: base}}
+	if !app.ValidPath(file) {
+		return crumbs
+	}
+	switch {
+	case file == "":
+	case !found && strings.Count(file, "/") >= maxPathCrumbs:
+		crumbs = append(crumbs, crumb{Label: file})
+	default:
+		end := -1
+		for _, seg := range strings.Split(file, "/") {
+			end += 1 + len(seg)
+			crumbs = append(crumbs, crumb{Label: seg, Path: fileLink(base, file[:end], modeView)})
+		}
+	}
+	crumbs[len(crumbs)-1].Path = ""
+	return crumbs
+}
+
 // fileLink is the page of file under base in mode.
 func fileLink(base, file, mode string) string {
 	link := base + "?path=" + url.QueryEscape(file)
@@ -50,13 +119,28 @@ func fileLink(base, file, mode string) string {
 }
 
 func (p filePage) Title() string {
-	if p.File.Path == "" {
-		return "File"
+	switch {
+	case p.File.Path != "":
+		return path.Base(p.File.Path)
+	case p.Nav != nil:
+		return "Files"
 	}
-	return path.Base(p.File.Path)
+	return "File"
 }
 
 func (p filePage) Preview() bool { return p.Mode == modePreview }
+
+// Folder reports whether the page lists a folder.
+func (p filePage) Folder() bool { return p.File.Kind == app.KindFolder }
+
+// EntryLink is the page of a folder or file entry, or "" for a symlink or
+// submodule, which are never followed.
+func (p filePage) EntryLink(e app.TreeEntry) string {
+	if e.Kind != app.KindFolder && e.Kind != app.KindFile {
+		return ""
+	}
+	return fileLink(p.Base, e.Path, modeView)
+}
 
 // ModeLink is the page of the same file in mode.
 func (p filePage) ModeLink(mode string) string { return fileLink(p.Base, p.File.Path, mode) }
@@ -102,23 +186,58 @@ func fileMode(r *http.Request) (string, error) {
 	return modeView, app.Errorf(app.CodeUsage, "invalid mode %q: must be view or preview", mode)
 }
 
+// readFile reads the path a file page asks for with read, and checks that the
+// mode suits what it found: only a Markdown file has a preview.
+func readFile(r *http.Request, read func(file string) (app.FileContent, error)) (file, mode string, c app.FileContent, err error) {
+	file = r.URL.Query().Get("path")
+	if mode, err = fileMode(r); err != nil {
+		return file, mode, c, err
+	}
+	if c, err = read(file); err != nil {
+		return file, mode, c, err
+	}
+	if mode == modePreview && !c.Markdown {
+		what := "not a Markdown file"
+		if c.Kind == app.KindFolder {
+			what = "a folder"
+		}
+		err = app.Errorf(app.CodeNotFound, "%s is %s and has no preview", cmp.Or(file, "the root"), what)
+	}
+	return file, mode, c, err
+}
+
+// readStatus returns the HTTP status of a page whose read ended with err.
+func (s *server) readStatus(err error) int {
+	if err != nil {
+		return s.errorStatus(err)
+	}
+	return http.StatusOK
+}
+
 // runFilePage shows a file as it is at the run's head_sha. A file that cannot
 // be shown is explained on the page itself, which keeps its breadcrumbs.
 func (s *server) runFilePage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
-	file := r.URL.Query().Get("path")
-	var c app.FileContent
-	mode, err := fileMode(r)
-	if err == nil {
-		c, err = app.RunFile(r.Context(), s.st, s.getenv, ref.String(), file)
-	}
-	if err == nil && mode == modePreview && !c.Markdown {
-		err = app.Errorf(app.CodeNotFound, "%s is not a Markdown file and has no preview", file)
-	}
-	status := http.StatusOK
+	file, mode, c, err := readFile(r, func(file string) (app.FileContent, error) {
+		return app.RunFile(r.Context(), s.st, s.getenv, ref.String(), file)
+	})
+	s.render(w, r, s.readStatus(err), "file.html", newRunFilePage(ref, file, mode, c, err))
+}
+
+// projectFilesPage is the Files tab: a folder or file at the tip of the
+// project's target branch. A path that cannot be shown is explained on the
+// page itself, which keeps its switcher, tabs, and path breadcrumb; so is an
+// invalid project name, which app.ProjectFile rejects.
+func (s *server) projectFilesPage(w http.ResponseWriter, r *http.Request) {
+	project := r.PathValue("project")
+	projects, err := app.ProjectHeads(r.Context(), s.st, s.getenv)
 	if err != nil {
-		status = s.errorStatus(err)
+		s.fail(w, r, err)
+		return
 	}
-	s.render(w, r, status, "file.html", newRunFilePage(ref, file, mode, c, err))
+	file, mode, c, err := readFile(r, func(file string) (app.FileContent, error) {
+		return app.ProjectFile(r.Context(), s.st, s.getenv, project, file)
+	})
+	s.render(w, r, s.readStatus(err), "file.html", newProjectFilePage(projects, project, file, mode, c, err))
 }
 
 // previewRedirect keeps links to the former preview page working. Only the

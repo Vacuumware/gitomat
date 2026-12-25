@@ -112,6 +112,7 @@ func TestBreadcrumbs(t *testing.T) {
 	for _, c := range []struct{ target, want string }{
 		{"/projects/demo", item + current + `demo</span></li>`},
 		{"/projects/demo?state=closed", item + current + `demo</span></li>`},
+		{"/projects/demo/files", item + current + `demo</span></li>`},
 		{firstTicketPath, project + item + current + `001</span></li>`},
 		{firstRunPath, project + item + `<a href="` + firstTicketPath + `">001</a></li>` + item + current + `001</span></li>`},
 		{"/projects/demo/workflows", ""},

@@ -1,9 +1,16 @@
 {{template "head" .Title}}
 {{template "breadcrumbs" .Breadcrumbs}}
-<h1 class="sb-headline-md">{{or .File.Path "File"}}</h1>
-{{if .Notice}}<p class="gm-notice gm-notice--error" role="alert">{{.Notice}}</p>
-{{else}}<p class="gm-note">at <span class="sb-mono">{{short .File.Commit}}</span></p>
-{{if .File.Markdown}}<nav class="gm-toggle" aria-label="Mode"><a class="gm-tap" href="{{.ModeLink "preview"}}"{{if .Preview}} aria-current="page"{{end}}>Preview</a> | <a class="gm-tap" href="{{.ModeLink "view"}}"{{if not .Preview}} aria-current="page"{{end}}>View</a></nav>
+{{with .Nav}}{{template "projectNav" .}}
+{{template "pathCrumbs" $.PathCrumbs}}{{else}}<h1 class="sb-headline-md">{{or .File.Path "File"}}</h1>
+{{end}}{{if .Notice}}<p class="gm-notice gm-notice--error" role="alert">{{.Notice}}</p>
+{{else if .Folder}}<section class="sb-card">
+{{with .File.Entries}}<ul class="gm-list">
+{{range $e := .}}<li class="gm-entry">{{with $.EntryLink $e}}<a class="gm-entry__row" href="{{.}}">{{$e.Name}}{{if eq $e.Kind "folder"}}/{{end}}</a>{{else}}<span class="gm-entry__row">{{$e.Name}} <span class="gm-note">{{$e.Kind}}</span></span>{{end}}</li>
+{{end}}</ul>
+{{else}}<div class="sb-card__body"><p>This branch has no files.</p></div>
+{{end}}</section>
+{{else}}{{if not .Nav}}<p class="gm-note">at <span class="sb-mono">{{short .File.Commit}}</span></p>
+{{end}}{{if .File.Markdown}}<nav class="gm-toggle" aria-label="Mode"><a class="gm-tap" href="{{.ModeLink "preview"}}"{{if .Preview}} aria-current="page"{{end}}>Preview</a> | <a class="gm-tap" href="{{.ModeLink "view"}}"{{if not .Preview}} aria-current="page"{{end}}>View</a></nav>
 {{end}}<section class="sb-card">
 <div class="sb-card__body">{{if .Guard}}<p>{{.Guard}}</p>
 {{else if .Preview}}<div class="gm-md">{{markdown .File.Text}}</div>

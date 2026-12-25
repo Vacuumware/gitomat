@@ -26,10 +26,29 @@ the G keeps the favicon's proportion to its circle. */}}
 is never told by colour alone. */}}
 {{define "rowLamp"}}{{template "lamp" .}}<span class="gm-sr">{{lampText .}}</span>{{end}}
 
-{{define "breadcrumbs"}}<nav class="gm-crumbs" aria-label="Breadcrumb"><ol class="gm-crumbs__list">
-{{- range .}}<li class="gm-crumbs__item">{{if .Path}}<a href="{{.Path}}">{{.Label}}</a>{{else}}<span aria-current="page">{{.Label}}</span>{{end}}</li>{{end -}}
-</ol></nav>
+{{define "breadcrumbs"}}<nav class="gm-crumbs" aria-label="Breadcrumb">{{template "crumbList" .}}</nav>
 {{end}}
+
+{{/* The path breadcrumb of the Files tab wraps instead of being cut. */}}
+{{define "pathCrumbs"}}<nav class="gm-crumbs gm-crumbs--wrap" aria-label="Path">{{template "crumbList" .}}</nav>
+{{end}}
+
+{{define "crumbList"}}<ol class="gm-crumbs__list">
+{{- range .}}<li class="gm-crumbs__item">{{if .Path}}<a href="{{.Path}}">{{.Label}}</a>{{else}}<span aria-current="page">{{.Label}}</span>{{end}}</li>{{end -}}
+</ol>{{end}}
+
+{{/* The project switcher and the tabs below it. */}}
+{{define "projectNav"}}<details class="gm-switcher">
+<summary><span class="gm-switcher__text">{{.Selected}}</span> <span class="gm-switcher__marker" aria-hidden="true">▾</span></summary>
+<nav aria-label="Projects">
+<ul class="gm-list">
+{{range .Projects}}<li><a class="gm-switcher__row" href="{{.Path}}"{{if .Current}} aria-current="page"{{end}}><span class="gm-switcher__name">{{with .Lamp}}{{template "rowLamp" .}}{{else}}{{template "rowLamp" overall}}{{end}} <span class="gm-switcher__label"><span class="gm-switcher__text">{{.Label}}</span>{{with .Counts}} <span class="gm-switcher__text gm-switcher__counts">{{.}}</span>{{end}}</span></span>{{with .Head}} <span class="gm-switcher__text gm-switcher__head">{{.}}</span>{{end}}</a></li>
+{{end}}</ul>
+</nav>
+</details>
+<nav class="gm-tabs" aria-label="Tabs">
+{{range .Tabs}}<a class="gm-tab" href="{{.Path}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
+{{end}}</nav>{{end}}
 
 {{define "foot"}}</main>
 {{with gmarkScriptURL}}<script src="{{.}}"></script>

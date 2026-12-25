@@ -127,6 +127,7 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 	mux.HandleFunc("GET "+stylesheetPath, serveStylesheet)
 	mux.Handle("GET /static/style.css", http.RedirectHandler(stylesheetPath, http.StatusFound))
 	mux.HandleFunc("GET /projects/{project}", s.projectTickets)
+	mux.HandleFunc("GET /projects/{project}/files", s.projectFilesPage)
 	mux.HandleFunc("GET /projects/{project}/runs/{run}", s.withRun(s.runPage))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/diff.patch", s.withRun(s.diffPatch))
 	mux.HandleFunc("GET /projects/{project}/runs/{run}/files", s.withRun(s.runFilePage))

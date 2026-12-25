@@ -250,6 +250,14 @@ func (f *fixture) checkTicketLists() app.TicketListResult {
 			}
 		}
 		tabs := []string{fmt.Sprintf("Open (%d)", len(open)), fmt.Sprintf("Closed (%d)", len(closed))}
+		if path != "/" {
+			tabs = append(tabs, "Files")
+			// The Files tab counts the tickets as its project's ticket tabs do.
+			body := f.page(path + "/files")
+			wantEqual(f.t, path+"/files tabs", all(`<a class="gm-tab"[^>]*>(.*?)</a>`, body), tabs)
+			wantEqual(f.t, path+"/files switcher", all(`<details class="gm-switcher">\s*<summary>(.*?)</summary>`, body), []string{selected + " ▾"})
+			wantEqual(f.t, path+"/files projects", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, body), choices)
+		}
 		for target, tickets := range map[string][]app.TicketDetail{path: open, path + "?state=closed": closed} {
 			body := f.page(target)
 			wantEqual(f.t, target+" tabs", all(`<a class="gm-tab"[^>]*>(.*?)</a>`, body), tabs)
