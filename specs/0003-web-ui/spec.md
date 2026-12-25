@@ -127,7 +127,12 @@ From top to bottom:
 1. **Project switcher**: a native `<details>` element.
    - Closed, it is always one line, shortened with an ellipsis if needed: `All projects`, or `<project> · <branch> @ <short-sha>` for one project, with a `▾` marker.
    - Open, it lists `All projects` first, then every registered project by name with its `<branch> @ <short-sha>` on the same row. The current choice is marked. A row keeps the selected tab.
-   - A project whose branch cannot be read stays in the list, without a SHA.
+   - Each project row also shows a small status lamp and its ticket counts:
+     - **Lamp**: the same lamp and colours as the header status lamp (§7), from that project's own `overall`, computed by the same shared code in `internal/app` that gives `gm --json status` its `overall`, over that project's runs only. It is green when the project has a busy run and red otherwise, with an orange ring when a run needs attention. Colour and ring are independent, so a project that is both running and needs attention needs no precedence rule. If the project's status cannot be read, its lamp is red and ringed. The state is also written as text for screen readers (for example `running, needs attention`), never by colour alone.
+     - **Counts**: `3 open · 12 closed`, using the phase rule of the tabs (§2): a ticket is closed when its phase is `closed` and open otherwise. Deleted tickets are not counted.
+   - The `All projects` row shows the header's `overall` lamp and the totals across all projects.
+   - A project whose branch cannot be read stays in the list, without a SHA, but with its lamp and counts.
+   - Rows stay at least 48 px high, use no JavaScript, and work in light and dark mode. Lamps and counts appear only in the open list.
 2. **Tabs**: `Open (n) | Closed (n)`, counting the tickets of the current choice.
 3. **Problems** of the listed projects and tickets.
 4. **Tickets**:
@@ -142,7 +147,20 @@ Each ticket shows its handle, title, and number of runs, and links to the ticket
 
 Empty lists say so: `No open tickets.`, `No closed tickets.`, or, without any project, the existing `gm init` hint.
 
-No page has breadcrumbs. The `Gitomat` link in the header leads to the ticket list, and its project switcher leads to each project. The run page links to its ticket.
+The `Gitomat` link in the header leads to the ticket list, and its project switcher leads to each project. The run page links to its ticket.
+
+### Breadcrumbs
+The project, ticket, and run pages start their content with one line of breadcrumbs. Other pages have none.
+
+| Page | Breadcrumbs |
+|---|---|
+| `/projects/<p>` | `<project>` |
+| `/projects/<p>/tickets/<t>` | `<project> / <ticket-num>` |
+| `/projects/<p>/runs/<r>` | `<project> / <ticket-num> / <run-num>` |
+
+- `<project>` links to `/projects/<p>`, and `<ticket-num>` links to `/projects/<p>/tickets/<t>`. The last item is the current page and is plain text with `aria-current="page"`, not a link.
+- `<ticket-num>` and `<run-num>` are the digits of the stored IDs, as in handles (§1), for example `gitomat / 020 / 003`.
+- The line is an ordered list inside `<nav aria-label="Breadcrumb">`, styled with the existing `s-bahn.css` and `gm.css` styles and colour variables, with no JavaScript. It is shortened with an ellipsis rather than wrapping.
 
 ### Ticket page
 1. Title, handle, phase, and a `deleted` badge if deleted. Problems, if any.
@@ -243,6 +261,7 @@ The `Gitomat` link in the header starts with the Gitomat G, drawn like the gmlam
 
 - Every page reads `overall` from `app.Status` for all projects, the function behind `gm --json status`, when it renders. It does not update while the page is open.
 - If the status cannot be read, the lamp is red and ringed, as for a run that cannot be read.
+- The project switcher (§5) draws the same lamp, smaller, for each project from that project's own `overall`.
 
 ### Page loads
 - **Stylesheet caching**: pages link the stylesheet at `/static/style-<hash>.css`, where the hash is taken from its content. It is served with `Cache-Control: public, max-age=31536000, immutable`. `/static/style.css` redirects to it, and any other hash is a 404; neither is marked cacheable.
@@ -256,8 +275,9 @@ All tests use temporary state directories, local repositories, and fake runners,
 - **Damaged files** (`internal/app`): invalid ticket file, missing ticket file with and without runs, corrupt log, unreadable branch. Other tickets stay listed.
 - **CLI output**: handles in tables, confirmations, and errors; `superseded` versus `cancelled`; lineage note; `PHASE` column; runs in `gm ticket show`; short and long arguments give the same result; existing `--json` fields keep their values.
 - **Web routes** (`httptest`): lists for all and one project, both tabs, project rows keeping the tab, 400 for a bad `state`, 404 for an unknown project, existing run and ticket URLs, and no route for creating tickets or starting new runs.
-- **Web pages**: runs nested under the right ticket, groups and their order, closed tickets, tickets without runs, deleted tickets missing from lists but reachable, lineage and forward links, `superseded` label, exactly the allowed action forms, the `Cancel` label and no `Stop` button, and no breadcrumbs.
-- **Project switcher**: closed text for all and one project, `All projects` first, branch and SHA of each project, current choice marked, an unreadable repo, and no pills or footer.
+- **Web pages**: runs nested under the right ticket, groups and their order, closed tickets, tickets without runs, deleted tickets missing from lists but reachable, lineage and forward links, `superseded` label, exactly the allowed action forms, the `Cancel` label and no `Stop` button.
+- **Breadcrumbs**: the project, ticket, and run pages show exactly the items of §5 in a labelled `<nav>`, with the project and ticket as links to their pages and the last item as plain text marked `aria-current="page"`; the all-projects list has none.
+- **Project switcher**: closed text for all and one project, still one line; `All projects` first, branch and SHA of each project, current choice marked, an unreadable repo, and no pills or footer. Each project row has its own lamp: green for a busy run, red without one, the ring for a run that needs attention, both together, and red and ringed for an unreadable run log, each with its screen-reader text; and its `open · closed` counts matching the tabs for that project, without deleted tickets. The `All projects` row shows the header's lamp and the totals.
 - **Run page**: section order with actions last and no jump link, ticket link in the header, and no frozen ticket, decision trace, or worktree path, even if the recorded message contains one.
 - **Notices**: failure text by reason and offered actions, and stale text with and without Update.
 - **State badges**: colour of every state, with the same label as the CLI and `--json`.
