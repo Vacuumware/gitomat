@@ -506,11 +506,6 @@ func newRunPage(d app.RunDetail, errCode string) *runPage {
 	return p
 }
 
-// TicketHandle is the short display form of the ticket's qualified ID.
-func (p *runPage) TicketHandle() string {
-	return ids.Ref{Project: p.Project, ID: p.TicketID}.Handle()
-}
-
 func (p *runPage) Breadcrumbs() []crumb { return runCrumbs(p.Project, p.TicketID, p.RunID) }
 
 // stage is a line of the Timeline or Validation card: a span of the run's

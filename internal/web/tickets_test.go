@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -98,9 +99,10 @@ func TestSwitcherWithUnreadableRepo(t *testing.T) {
 		})
 }
 
-// TestBreadcrumbs checks the one line of breadcrumbs that starts the ticket
-// and run pages, and that other pages, including the project page whose
-// switcher already names the project, have none.
+// TestBreadcrumbs checks that the ticket and run pages start with their title
+// and carry their one breadcrumb in the meta row before the status badge, in
+// place of the ticket and run handles, and that other pages, including the
+// project page whose switcher already names the project, have none.
 func TestBreadcrumbs(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -108,7 +110,7 @@ func TestBreadcrumbs(t *testing.T) {
 		item    = `<li class="gm-crumbs__item">`
 		current = `<span aria-current="page">`
 		project = item + `<a href="/projects/demo">demo</a></li>`
-		main    = `<main class="gm-main">`
+		nav     = `<nav class="gm-crumbs" aria-label="Breadcrumb"><ol class="gm-crumbs__list">`
 	)
 	for _, c := range []struct{ target, want string }{
 		{"/projects/demo", ""},
@@ -125,10 +127,21 @@ func TestBreadcrumbs(t *testing.T) {
 			wantMissing(t, body, `<nav class="gm-crumbs"`, "Breadcrumb")
 			continue
 		}
-		wantContains(t, body, main+"\n\n"+`<nav class="gm-crumbs" aria-label="Breadcrumb"><ol class="gm-crumbs__list">`+c.want+`</ol></nav>`)
-		if n := strings.Count(body, `<nav class="gm-crumbs"`); n != 1 {
-			t.Errorf("GET %s has %d breadcrumb lines, want 1", c.target, n)
+		if !regexp.MustCompile(`<main class="gm-main">\s*<h1 class="sb-headline-md">`).MatchString(body) {
+			t.Errorf("GET %s: the main content does not start with the <h1>", c.target)
 		}
+		if n := strings.Count(body, `aria-label="Breadcrumb"`); n != 1 {
+			t.Errorf("GET %s has %d breadcrumbs, want 1", c.target, n)
+		}
+		meta := regexp.MustCompile(`(?s)</h1>\n<div class="gm-meta">(.*?)</div>`).FindStringSubmatch(body)
+		if meta == nil {
+			t.Errorf("GET %s has no meta row directly after the <h1>", c.target)
+			continue
+		}
+		if !strings.HasPrefix(meta[1], nav+c.want+"</ol></nav>\n"+`<span class="sb-badge`) {
+			t.Errorf("GET %s meta row does not start with the breadcrumb and then the badge:\n%s", c.target, meta[1])
+		}
+		wantMissing(t, meta[1], "demo/001", "sb-mono")
 	}
 }
 
@@ -197,7 +210,7 @@ func TestRelativeTimes(t *testing.T) {
 		t.Errorf("waiting run updated at %s, queued at %s", waiting.UpdatedAt, waiting.QueuedAt)
 	}
 	wantContains(t, f.page("/"), `<span class="gm-note">· `+stamp(waiting.UpdatedAt)+`</span>`)
-	wantContains(t, f.page(firstRunPath), stamp(waiting.UpdatedAt)+`</p>`)
+	wantContains(t, f.page(firstRunPath), stamp(waiting.UpdatedAt)+`</div>`)
 
 	f.post(firstRunPath+"/stop", nil)
 	stopped := detail()
@@ -206,7 +219,7 @@ func TestRelativeTimes(t *testing.T) {
 	}
 	closed := f.page("/?state=closed")
 	wantContains(t, closed, `href="`+firstRunPath+`"`, `<span class="gm-note">· `+stamp(stopped.UpdatedAt)+`</span>`)
-	wantContains(t, f.page(firstRunPath), stamp(stopped.UpdatedAt)+`</p>`)
+	wantContains(t, f.page(firstRunPath), stamp(stopped.UpdatedAt)+`</div>`)
 	wantMissing(t, closed, "<script")
 }
 
@@ -327,8 +340,8 @@ Implement it.
 	body := f.page(firstRunPath)
 	at := 0
 	for _, part := range []string{
-		`<h1 class="sb-headline-md">Add &lt;feature&gt;</h1>`, `href="` + firstTicketPath + `">demo/001</a>`,
-		"demo/001-001", `<span class="sb-badge sb-badge--attention">failed</span>`, "1 evaluator · 1 finding",
+		`<h1 class="sb-headline-md">Add &lt;feature&gt;</h1>`, `aria-label="Breadcrumb"`, `href="` + firstTicketPath + `">001</a>`,
+		`<span aria-current="page">001</span>`, `<span class="sb-badge sb-badge--attention">failed</span>`, "1 evaluator · 1 finding",
 		">Run</h2>", ">Timeline</h2>", ">Validation</h2>", `<details class="gm-round" open>`, "Round 1",
 		`<h3 class="gm-verdict__title">test <span class="sb-badge sb-badge--attention">fail</span></h3>`,
 		`<p class="gm-text">`,

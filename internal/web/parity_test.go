@@ -320,7 +320,7 @@ func (f *fixture) checkTicketPage(ticketID string) {
 	d := cliData[app.TicketDetail](f, "ticket", "show", "demo/"+ticketID)
 	body := f.page("/projects/demo/tickets/" + ticketID)
 	wantEqual(f.t, ticketID+" title", all(`<h1 class="sb-headline-md">(.*?)</h1>`, body), []string{collapse(d.Title)})
-	wantEqual(f.t, ticketID+" phase", all(`<p class="gm-meta">(.*?)</p>`, body), []string{d.Handle() + " " + phaseTitles[d.Phase]})
+	wantEqual(f.t, ticketID+" phase", all(`<div class="gm-meta">(.*?)</div>`, body), []string{"demo " + ids.TicketNumber(ticketID) + " " + phaseTitles[d.Phase]})
 
 	var links, runs []string
 	for _, r := range d.Runs {
@@ -354,8 +354,8 @@ func (f *fixture) checkRunPage(runID string) app.RunDetail {
 	}
 
 	check("title", all(`<h1 class="sb-headline-md">(.*?)</h1>`, body), []string{collapse(d.Title)})
-	check("state", all(`<p class="gm-meta">(.*?)</p>`, body),
-		[]string{collapse(strings.Join([]string{ids.Ref{Project: d.Project, ID: d.TicketID}.Handle(), d.Handle(), d.Label(), d.Lineage(), d.Replacement(), app.TimeAgo(d.UpdatedAt, time.Now())}, " "))})
+	check("state", all(`<div class="gm-meta">(.*?)</div>`, body),
+		[]string{collapse(strings.Join([]string{d.Project, ids.TicketNumber(d.TicketID), ids.RunNumber(d.RunID), d.Label(), d.Lineage(), d.Replacement(), app.TimeAgo(d.UpdatedAt, time.Now())}, " "))})
 	if got := strings.Contains(body, "Target branch moved since this run started."); got != d.Stale {
 		f.t.Errorf("%s: stale warning shown = %t, stale = %t", runID, got, d.Stale)
 	}

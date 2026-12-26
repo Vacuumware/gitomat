@@ -264,7 +264,7 @@ func TestPhoneLoop(t *testing.T) {
 
 	body := f.page(firstRunPath)
 	wantContains(t, body,
-		"Add &lt;feature&gt;", `href="`+firstTicketPath+`">demo/001</a>`, base[:7]+" → "+head[:7],
+		"Add &lt;feature&gt;", `href="`+firstTicketPath+`">001</a>`, base[:7]+" → "+head[:7],
 		"review", "Looks fine.", "feature.txt:1", "Odd &lt;wording&gt;.",
 		`<span class="gm-diff__add">&#43;hello &lt;world&gt;`,
 		`<textarea class="sb-input__control gm-comment" name="comment"`)

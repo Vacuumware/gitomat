@@ -1,7 +1,6 @@
 {{template "head" .Handle}}
-{{template "breadcrumbs" .Breadcrumbs}}
 <h1 class="sb-headline-md">{{.Title}}</h1>
-<p class="gm-meta"><span class="sb-mono">{{.Handle}}</span> <span class="sb-badge">{{phaseTitle .Phase}}</span>{{if .Deleted}} <span class="sb-badge">deleted</span>{{end}}</p>
+<div class="gm-meta">{{template "breadcrumbs" .Breadcrumbs}}<span class="sb-badge">{{phaseTitle .Phase}}</span>{{if .Deleted}} <span class="sb-badge">deleted</span>{{end}}</div>
 {{range .Problems}}<p class="gm-notice gm-notice--error">{{.}}</p>
 {{end}}
 <section class="sb-card">

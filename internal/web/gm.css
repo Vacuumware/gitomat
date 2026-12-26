@@ -129,6 +129,9 @@
 /* Run header and state badges. --on-action-secondary is the blue ink that stays
    readable on --blue-tint in both themes. */
 .gm-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3)}
+/* The breadcrumb of the ticket and run headers shrinks to the row, so a long
+   project name is cut with an ellipsis instead of widening the page. */
+.gm-meta > .gm-crumbs{flex:0 1 auto;min-width:0;max-width:100%}
 .gm-badge--waiting{background:var(--blue-tint);color:var(--on-action-secondary)}
 
 /* Folder listing of the Files tab. Long names wrap rather than widen the page. */
