@@ -10,14 +10,17 @@ This spec changes the status lamp of `specs/0003-web-ui/spec.md` and the `overal
 Everything else in 0003 still applies, including zero JavaScript, the CSP, the run-state badge colors, and the phase rule.
 
 ## 1. Lamp Model
-The lamp has one **color** and an optional **ring**:
+The lamp is a round **bulb** with one **color**, the cream Gitomat **G** on top, and an optional orange **ring**:
 
-| Lamp | Meaning |
-|---|---|
-| Blue | Idle: no busy run and no error. |
-| Green | Running: at least one busy run, and no error. |
-| Red | Error: a system or runner fault needs fixing (§3). |
-| Ring | Attention: a person must decide something. Independent of the color. |
+| Lamp | Color | Meaning |
+|---|---|---|
+| Blue | `#2c63e6` | Idle: no busy run and no error. |
+| Green | `#2fbf5a` | Running: at least one busy run, and no error. |
+| Red | `#d94040` | Error: a system or runner fault needs fixing (§3). |
+| Ring | `#f08a24` | Attention: a person must decide something. Independent of the color. |
+| G | `#F6F3F2` | The Gitomat G, drawn on every lamp. Carries no state. |
+
+These five colors are the whole lamp palette. Every client and every lamp in the web UI uses them, and they are fixed: they do not follow the light or dark theme. Blue `#2c63e6` is the dark theme's `--blue-action`, the color of its brand block.
 
 ## 2. `overall`
 `overall` gains one boolean, `error`, as its last field:
@@ -68,25 +71,38 @@ ring  = overall.needs_attention
 Red outranks green, so a stuck run or a broken project is never hidden by busy work elsewhere. The ring never changes the color, and the color never hides the ring. A run in state `error` is therefore red and ringed.
 
 ## 5. Web Header Lamp
-The header lamp stays as described in 0003 §7: the same SVG, size, cream G `#F6F3F2`, orange ring `#f08a24`, and fixed SVG fill attributes that ignore the theme. Only the bulb's fill changes, following §4:
-
-| Color | Fill |
-|---|---|
-| Blue | `#45b0ff` |
-| Green | `#2fbf5a` (unchanged) |
-| Red | `#d94040` (unchanged) |
+The `Gitomat` link in the header starts with the **brand lamp**: the same inline SVG as in 0003 §7, 28 px square, sitting directly before the name. It draws the bulb in the color of §4, the cream G, and the orange ring when `needs_attention` is true. Its colors are SVG attributes, because the CSP refuses inline styles.
 
 - Every page reads `overall` from `app.Status` for all projects when it renders, as today.
 - If `app.Status` fails, for example because the config cannot be read, the lamp shows `{"error": true, "needs_attention": true}`: red and ringed.
 
-`#45b0ff` is a light sky blue. Its lightness sets it apart from both brand blocks, `#006190` (light theme) and `#2c63e6` (dark theme), with contrast ratios of about 2.9 and 2.2, close to the green's 2.8 and 2.2. The cream G on it has a contrast ratio of about 2.1, close to its 2.2 on green. In the switcher it stays visible on light and dark surfaces.
+### Appearance
+- **No border.** The bulb is a plain filled circle with no stroke, rim, or outline of its own. The ring is the only stroke, and only when `needs_attention` is true.
+- **Idle blends in.** The idle bulb `#2c63e6` is the dark theme's brand block color. In the dark theme an idle, unringed brand lamp is invisible against the block, and only the cream G shows, as the logo. In the light theme the block is `#006190` and the idle bulb shows as a blue disc.
+- **States stand out.** A green or red bulb, or the orange ring, stands out against the brand block in both themes.
+- **Alignment.** The lamp and the `GITOMAT` text are vertically centered in the brand link, so the G's center lines up with the text's center line in both themes.
+
+### Running sheen
+The brand lamp alone has a glossy sheen, and only while it is green: `running` is true and `error` is false, as §4 colors it. A red lamp has no sheen, even while runs are busy, and a blue lamp has none. The ring does not affect the sheen: a green, ringed brand lamp shows both.
+
+- **Markup.** Only a green brand lamp carries the sheen elements inside its SVG, after the bulb and before the G:
+  - a `clipPath` holding a copy of the bulb circle, so the sheen never leaves the bulb;
+  - a diagonal highlight band: a rectangle wider than the bulb, filled with a linear gradient from transparent white through about 45 % white back to transparent, rotated about 45°, clipped to the bulb;
+  - a glossy rim: a thin white stroke just inside the bulb edge, at most about 35 % opacity, clipped to the bulb.
+
+  The brand lamp appears once per page, so the `clipPath` and gradient use fixed ids.
+- **Motion.** One CSS animation in `gm.css`, 60 s long, `infinite`, `ease-in-out`, moves the band once diagonally across the bulb, from fully outside one side to fully outside the other, in the first 1.5–2 s of the cycle, and stays outside for the rest of the minute. The rim fades in and out with the band in the same window and is fully transparent the rest of the time. The result is a brief, subtle glint once a minute and a quiet bulb in between.
+- **At rest.** Without the animation, the band sits outside the bulb and the rim is transparent, so the green lamp looks exactly like the static switcher lamp.
+- **Reduced motion.** `@media (prefers-reduced-motion: reduce)` sets `animation: none` on the sheen, which leaves it at rest.
+- **CSP and JavaScript.** The sheen is SVG markup plus CSS in `gm.css`. It needs no JavaScript, no SMIL, no inline `style` attribute, and no change to the Content Security Policy.
 
 ## 6. Project Switcher Lamps
-- Each project row draws the same lamp, smaller, from that project's `ProjectHead.Overall`.
+- Each project row draws the same lamp, 20 px square, from that project's `ProjectHead.Overall`: the bulb in the §1 palette (blue `#2c63e6`, green `#2fbf5a`, red `#d94040`) by the rule of §4, the cream G `#F6F3F2` on every row, and the orange ring `#f08a24` when `needs_attention` is true.
+- Switcher lamps are static. They never carry the sheen of §5, whatever their color.
 - `ProjectHead.Overall` must equal the `overall` of `gm --json status <project>`, field by field, including `error`. That covers the project's own runs and `problems`, plus the daemon state, which is shared by all projects. It is computed by the same `internal/app` code, not by rules in `internal/web`.
 - A project with an unreadable repository or branch still has a `gm status` result: the failure is in its `problems`, so it uses that `Overall` unchanged (red, ringed only if a run needs attention).
 - Only a project for which `gm status <project>` itself fails, for example because its run directory cannot be listed, gets the fallback `{"error": true, "needs_attention": true}`: red and ringed. There is no `Overall` to match in that case, and the other projects still render.
-- The `All projects` row shows the header's lamp.
+- The `All projects` row draws the header's `overall` as a static switcher lamp, with its G and without the sheen.
 - `ProjectHead` is not part of `/status.json`, and this spec does not add it.
 
 ## 7. Screen-Reader Text
@@ -98,7 +114,7 @@ Switcher rows keep the visually hidden lamp text, which follows the color of §4
 Examples: `idle`, `running, needs attention`, `error, needs attention`. The header lamp stays `aria-hidden`, as in 0003.
 
 ## 8. `gmlamp` and Other Clients
-`gmlamp` lives in its own repository. It polls `GET /status.json` and draws the lamp with the rule in §4 and the colors in §5.
+`gmlamp` lives in its own repository. It polls `GET /status.json` and draws the lamp with the rule in §4 and the palette in §1: idle `#2c63e6`, running `#2fbf5a`, error `#d94040`, ring `#f08a24`, and the cream G `#F6F3F2`. The running sheen of §5 belongs to the web brand lamp; other clients draw a static lamp.
 
 - **Server unreachable** (no connection, timeout, a status other than 200, or JSON it cannot parse): red, with no ring. That is a client-side condition, not something `gm` reports.
 - **No `error` field** (an older `gm`): treat it as `false`.
@@ -107,6 +123,8 @@ Examples: `idle`, `running, needs attention`, `error, needs attention`. The head
 - **`internal/app`**, table-driven over `Overall`: each row of the §3 table; a failed run now needs attention; an error run with a busy run gives `running`, `needs_attention`, and `error`; a project problem (unreadable branch) with no runs gives `error` without `needs_attention`; an unreadable run log gives `error` and `needs_attention`; `error` true without a live daemon and false while a daemon lock is held, both draining and not draining.
 - **`ProjectHeads`**: every project's `Overall` equals `Status(project).Overall` for the same fixture, including an error run, a failed run, an unreadable run log, and an unreadable branch (red, no ring). A project whose run directory cannot be listed, so that `Status(project)` returns an error, gets the red-and-ringed fallback while the other projects keep their own `Overall`.
 - **JSON**: `overall` has the keys `running`, `needs_attention`, and `error`; `gm --json status` and `/status.json` stay byte-for-byte equal.
-- **Web lamp**: the bulb fill for each of the 8 combinations of `error`, `running`, and `needs_attention` (red outranks green, and the ring is independent); the lamp still sits directly before the name in the brand link; red and ringed when the config cannot be read.
-- **Switcher**: each row's lamp and its screen-reader text follow that project's `gm --json status <project>` overall: blue, green, red, each with and without the ring, and red and ringed for an unreadable run log.
+- **Palette**: the rendered lamps use exactly `#2c63e6`, `#2fbf5a`, `#d94040`, `#f08a24`, and `#F6F3F2`, and no other bulb, ring, or G color appears.
+- **Web lamp**: for each of the 8 combinations of `error`, `running`, and `needs_attention`, the brand lamp's bulb fill (red outranks green, and the ring is independent) and whether it carries the sheen: present exactly when the bulb is green, with or without the ring; absent when idle, and absent when red, including red while running. The bulb circle has no `stroke`; the ring is the only stroked circle and appears only with `needs_attention`. The lamp still sits directly before the name in the brand link; red, ringed, and without the sheen when the config cannot be read.
+- **Switcher**: each row's lamp and its screen-reader text follow that project's `gm --json status <project>` overall: blue, green, red, each with and without the ring, and red and ringed for an unreadable run log. Every row's lamp, including `All projects`, contains the G, and no row's lamp carries the sheen, including a green one.
+- **CSS**: `gm.css` defines the sheen animation with a 60 s duration and a `@media (prefers-reduced-motion: reduce)` rule that sets `animation: none` on it. Pages still send the unchanged CSP and contain no `<script>` and no `style` attribute.
 - Web tests that expect blue or green hold the daemon lock, because a fixture without a daemon is red under §3.
