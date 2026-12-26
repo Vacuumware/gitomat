@@ -1,7 +1,6 @@
 package web
 
 import (
-	"cmp"
 	"fmt"
 	"html/template"
 	"net/url"
@@ -265,9 +264,38 @@ var stepLeds = map[string]string{
 	runstate.Unvalidated: "sb-led--pending",
 }
 
+// ticketGroup is a group of a ticket list. A Folding group is a <details>
+// element whose summary counts its tickets, unfolded at first if Open; any
+// other group is always shown.
 type ticketGroup struct {
-	Title   string
-	Tickets []ticketRow
+	Title         string
+	Folding, Open bool
+	Tickets       []ticketRow
+}
+
+// newTicketGroup returns the Open tab group g with its title: Needs you is
+// always shown, Now starts unfolded, and Later and No milestone start folded.
+func newTicketGroup(g app.TicketGroup) ticketGroup {
+	group := ticketGroup{Folding: true, Tickets: ticketRows(g.Tickets)}
+	switch g.Kind {
+	case app.GroupNeedsYou:
+		group.Title, group.Folding = phaseTitles[runstate.NeedsYou], false
+	case app.GroupNow:
+		group.Title, group.Open = "Now · "+strings.Join(g.Milestones, ", "), true
+	case app.GroupLater:
+		group.Title = "Later · " + strings.Join(g.Milestones, ", ")
+	default:
+		group.Title = "No milestone"
+	}
+	return group
+}
+
+func ticketRows(tickets []app.TicketDetail) []ticketRow {
+	rows := make([]ticketRow, 0, len(tickets))
+	for _, t := range tickets {
+		rows = append(rows, newTicketRow(t))
+	}
+	return rows
 }
 
 // projectNav is the project switcher and the tabs below it.
@@ -292,8 +320,8 @@ type ticketListPage struct {
 }
 
 // newTicketListPage arranges the tickets of project, or of all projects if it
-// is empty, by what they need from the operator. projects holds every
-// registered project.
+// is empty: the Open tab in the groups of app.OpenGroups and the Closed tab in
+// one group. projects holds every registered project.
 func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.TicketListResult) ticketListPage {
 	p := ticketListPage{Title: "Tickets", Tab: tab}
 	if project != "" {
@@ -304,40 +332,23 @@ func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.
 		p.Problems = append(p.Problems, listed.Problems...)
 	}
 
-	tickets := slices.Clone(res.Tickets)
-	slices.SortFunc(tickets, func(a, b app.TicketDetail) int {
-		return cmp.Or(executingRank(a)-executingRank(b), b.UpdatedAt.Compare(a.UpdatedAt), strings.Compare(a.Project, b.Project), ids.CompareTickets(b.TicketID, a.TicketID))
-	})
-	closed := 0
-	byPhase := map[string][]ticketRow{}
-	for _, t := range tickets {
-		ticketTab := openTab
-		if t.Phase == runstate.Closed {
-			ticketTab = closedTab
-			closed++
+	closed := app.ClosedTickets(res)
+	p.Tabs = projectTabs(project, tab, fmt.Sprintf(" (%d)", len(res.Tickets)-len(closed)), fmt.Sprintf(" (%d)", len(closed)))
+	if tab == closedTab {
+		if len(closed) > 0 {
+			p.Groups = []ticketGroup{{Title: phaseTitles[runstate.Closed], Tickets: ticketRows(closed)}}
 		}
-		if ticketTab == tab {
-			p.Problems = append(p.Problems, t.Problems...)
-			byPhase[t.Phase] = append(byPhase[t.Phase], newTicketRow(t))
+	} else {
+		for _, g := range app.OpenGroups(res) {
+			p.Groups = append(p.Groups, newTicketGroup(g))
 		}
 	}
-	p.Tabs = projectTabs(project, tab, fmt.Sprintf(" (%d)", len(tickets)-closed), fmt.Sprintf(" (%d)", closed))
-	for _, phase := range []string{runstate.NeedsYou, runstate.InProgress, runstate.NotStarted, runstate.Closed} {
-		if rows := byPhase[phase]; len(rows) > 0 {
-			p.Groups = append(p.Groups, ticketGroup{Title: phaseTitles[phase], Tickets: rows})
+	for _, g := range p.Groups {
+		for _, row := range g.Tickets {
+			p.Problems = append(p.Problems, row.Problems...)
 		}
 	}
 	return p
-}
-
-// executingRank is 0 for a ticket with an open run that is working through its
-// steps and 1 otherwise, so that what runs right now tops the In progress group
-// above waiting work. Only an In progress ticket can have such a run.
-func executingRank(t app.TicketDetail) int {
-	if t.Executing() {
-		return 0
-	}
-	return 1
 }
 
 // projectChoices returns the rows of the project switcher and the text of the

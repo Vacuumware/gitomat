@@ -172,7 +172,7 @@ func TestLineage(t *testing.T) {
 	parentLink := `href="` + firstRunPath + `">← 001 (revise)</a>`
 	childLink := `href="` + childPath + `">→ 002</a>`
 	list := f.page("/")
-	wantContains(t, list, "In progress", "demo/001 · 2 runs", `href="`+childPath+`"`, "← 001 (revise)")
+	wantContains(t, list, "No milestone (1)", "demo/001 · 2 runs", `href="`+childPath+`"`, "← 001 (revise)")
 	wantMissing(t, list, "superseded", `href="`+firstRunPath+`"`)
 
 	ticket := f.page(firstTicketPath)
@@ -231,7 +231,7 @@ func TestTicketsWithoutRunsAndDeletedTickets(t *testing.T) {
 		path    = "/projects/demo/tickets/ticket-002"
 		command = "gm run new demo/002"
 	)
-	wantContains(t, f.page("/"), "Not started", `href="`+path+`"`, "demo/002 · 0 runs")
+	wantContains(t, f.page("/"), "No milestone (2)", `href="`+path+`"`, "demo/002 · 0 runs")
 	wantContains(t, f.page(path), "Not started", command, "<strong>Rendered</strong> &lt;b&gt;text&lt;/b&gt;")
 
 	counts := func(text string) string {

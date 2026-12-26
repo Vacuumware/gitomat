@@ -172,15 +172,18 @@ func listWorkflows(ctx context.Context, repo, rev string) ([]WorkflowRef, error)
 // the ticket was created. OpenRuns lists the runs that keep the ticket open,
 // including unreadable ones, which have no RunSummary. Progress is the step
 // progress of the latest run, or nil if there is no run or the latest one
-// cannot be read. Problems lists what could not be read.
+// cannot be read. Problems lists what could not be read. CurrentMilestone is
+// the current_milestone of the ticket's project; only TicketShow sets it, for
+// the ticket page, and it is not part of the JSON.
 type TicketDetail struct {
 	Ticket
-	Phase     string       `json:"phase"`
-	UpdatedAt time.Time    `json:"updated_at"`
-	Runs      []RunSummary `json:"runs"`
-	OpenRuns  []string     `json:"open_runs"`
-	Progress  *RunProgress `json:"progress,omitempty"`
-	Problems  []string     `json:"problems,omitempty"`
+	Phase            string       `json:"phase"`
+	UpdatedAt        time.Time    `json:"updated_at"`
+	Runs             []RunSummary `json:"runs"`
+	OpenRuns         []string     `json:"open_runs"`
+	Progress         *RunProgress `json:"progress,omitempty"`
+	Problems         []string     `json:"problems,omitempty"`
+	CurrentMilestone string       `json:"-"`
 }
 
 // RunProgress is where each step of a run stands, in workflow order.
@@ -359,6 +362,7 @@ func TicketShow(ctx context.Context, st *store.Store, getenv func(string) string
 	if err != nil {
 		return TicketDetail{}, err
 	}
+	t.CurrentMilestone = v.currentMilestone
 	if v.branchErr != nil {
 		t.Problems = append(t.Problems, v.branchErr.Error())
 	}

@@ -153,6 +153,17 @@ a.gm-entry__row:focus-visible{outline-offset:-2px}
 }
 .gm-ticket__link:focus-visible,.gm-run:focus-visible{outline-offset:-2px}
 .gm-ticket__title{width:100%;font-size:var(--type-body-lg-size);font-weight:700}
+.gm-ticket__milestone{color:var(--text-muted);font-size:var(--type-label-sm-size);font-weight:400;overflow-wrap:anywhere}
+
+/* Milestone groups of the Open tab. The summary is the card header, with a
+   drawn marker because a flex summary loses the native one. */
+.gm-group__summary{justify-content:flex-start;gap:var(--space-2);min-height:48px;cursor:pointer;list-style:none}
+.gm-group__summary::-webkit-details-marker{display:none}
+.gm-group__summary::before{content:"▸";color:var(--text-muted)}
+.gm-group[open] > .gm-group__summary::before{content:"▾"}
+.gm-group__summary:focus-visible{outline-offset:-2px}
+.gm-group__summary .sb-card__title{overflow-wrap:anywhere}
+.gm-group:not([open]) > .gm-group__summary{border-bottom:0}
 .gm-main .gm-nested{margin:0 0 var(--space-2) var(--space-3);border-left:4px solid var(--border-hairline)}
 .gm-run__id{font-weight:700}
 .gm-note,.gm-lineage,.gm-ago{color:var(--text-muted);font-size:var(--type-label-sm-size)}

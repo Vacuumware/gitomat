@@ -73,10 +73,10 @@ func (t TicketDetail) Executing() bool {
 	return false
 }
 
-// compareOpen orders tickets within an Open group: in_progress before
-// not_started, executing tickets first, then the most recently updated, then
-// by project and descending ticket ID.
-func compareOpen(a, b TicketDetail) int {
+// compareListed orders tickets within a group of the Open or Closed tab:
+// in_progress before not_started, executing tickets first, then the most
+// recently updated, then by project and descending ticket ID.
+func compareListed(a, b TicketDetail) int {
 	return cmp.Or(
 		openPhaseRank(a.Phase)-openPhaseRank(b.Phase),
 		executingRank(a)-executingRank(b),
@@ -128,7 +128,7 @@ func OpenGroups(list TicketListResult) []TicketGroup {
 	var groups []TicketGroup
 	add := func(kind string, milestones []string, tickets []TicketDetail) {
 		if len(tickets) > 0 {
-			slices.SortStableFunc(tickets, compareOpen)
+			slices.SortStableFunc(tickets, compareListed)
 			groups = append(groups, TicketGroup{Kind: kind, Milestones: milestones, Tickets: tickets})
 		}
 	}
@@ -149,4 +149,17 @@ func OpenGroups(list TicketListResult) []TicketGroup {
 	}
 	add(GroupNone, nil, none)
 	return groups
+}
+
+// ClosedTickets returns the closed tickets of a list for the Closed tab, the
+// most recently updated first.
+func ClosedTickets(list TicketListResult) []TicketDetail {
+	var closed []TicketDetail
+	for _, t := range list.Tickets {
+		if t.Phase == runstate.Closed {
+			closed = append(closed, t)
+		}
+	}
+	slices.SortStableFunc(closed, compareListed)
+	return closed
 }

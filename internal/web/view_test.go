@@ -233,38 +233,64 @@ func TestSwitcherLampsAndCounts(t *testing.T) {
 	}
 }
 
-func TestTicketListGroupsAndOrder(t *testing.T) {
+// milestoneList is a list of all projects in which a's current milestone is v1
+// and b has none, with tickets of every phase and several milestones.
+func milestoneList() app.TicketListResult {
 	early := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	late := early.Add(time.Hour)
-	var res app.TicketListResult
+	res := app.TicketListResult{Projects: []app.TicketProject{{Project: "a", CurrentMilestone: "v1"}, {Project: "b"}}}
 	for _, c := range []struct {
-		project, number, phase string
-		updated                time.Time
+		project, number, phase, milestone string
+		updated                           time.Time
 	}{
-		{"a", "001", runstate.NotStarted, late},
-		{"a", "002", runstate.NeedsYou, early},
-		{"a", "999", runstate.NeedsYou, early},
-		{"a", "1000", runstate.NeedsYou, early},
-		{"a", "004", runstate.Closed, early},
-		{"b", "001", runstate.NeedsYou, early},
-		{"b", "002", runstate.NeedsYou, late},
-		{"b", "003", runstate.InProgress, early},
-		{"b", "004", runstate.Closed, late},
+		{"a", "001", runstate.NotStarted, "", late},
+		{"a", "002", runstate.NeedsYou, "v1", early},
+		{"a", "999", runstate.NeedsYou, "", early},
+		{"a", "1000", runstate.NeedsYou, "", early},
+		{"a", "004", runstate.Closed, "v1", early},
+		{"a", "005", runstate.InProgress, "v1", early},
+		{"a", "006", runstate.NotStarted, "v1", late},
+		{"a", "007", runstate.NotStarted, "v0.10", early},
+		{"b", "001", runstate.NeedsYou, "", early},
+		{"b", "002", runstate.NeedsYou, "", late},
+		{"b", "003", runstate.InProgress, "v1", early},
+		{"b", "004", runstate.Closed, "", late},
+		{"b", "005", runstate.NotStarted, "v0.9", early},
 	} {
 		res.Tickets = append(res.Tickets, app.TicketDetail{
-			Ticket: app.Ticket{Project: c.project, TicketID: "ticket-" + c.number}, Phase: c.phase, UpdatedAt: c.updated,
+			Ticket: app.Ticket{Project: c.project, TicketID: "ticket-" + c.number, Title: "T" + c.project + c.number, Milestone: c.milestone},
+			Phase:  c.phase, UpdatedAt: c.updated,
 			Problems: []string{c.project + "/" + c.number},
 		})
 	}
+	return res
+}
+
+func TestTicketListGroupsAndOrder(t *testing.T) {
+	res := milestoneList()
 	for tab, want := range map[string][]string{
-		openTab:   {"Needs you: b/002 a/1000 a/999 a/002 b/001", "In progress: b/003", "Not started: a/001"},
+		openTab: {
+			"Needs you: b/002 a/1000 a/999 a/002 b/001",
+			"Now · v1 open: a/005 a/006",
+			"Later · v0.9 folded: b/005",
+			"Later · v0.10 folded: a/007",
+			"Later · v1 folded: b/003",
+			"No milestone folded: a/001",
+		},
 		closedTab: {"Closed: b/004 a/004"},
 	} {
 		page := newTicketListPage([]app.ProjectHead{{Project: "a"}, {Project: "b"}}, "", tab, res)
 		var got []string
 		listed := 0
 		for _, g := range page.Groups {
-			line := g.Title + ":"
+			line := g.Title
+			switch {
+			case g.Folding && g.Open:
+				line += " open"
+			case g.Folding:
+				line += " folded"
+			}
+			line += ":"
 			for _, row := range g.Tickets {
 				line += " " + row.Handle()
 				listed++
@@ -277,8 +303,101 @@ func TestTicketListGroupsAndOrder(t *testing.T) {
 		if len(page.Problems) != listed {
 			t.Errorf("%s tab: problems = %q, want those of its %d tickets", tab, page.Problems, listed)
 		}
-		if page.Tabs[0].Label != "Open (7)" || page.Tabs[1].Label != "Closed (2)" {
+		if page.Tabs[0].Label != "Open (11)" || page.Tabs[1].Label != "Closed (2)" {
 			t.Errorf("tabs = %+v", page.Tabs)
+		}
+	}
+}
+
+// TestMilestoneGroupsMarkup checks the HTML of the Open tab groups: Needs you
+// always shown outside any <details>, Now unfolded, Later and No milestone
+// folded, each summary with its count, and the milestone after the title of
+// every row that has one, on both tabs, without JavaScript.
+func TestMilestoneGroupsMarkup(t *testing.T) {
+	render := func(tab string) string {
+		var page strings.Builder
+		if err := templates[app.Overall{}].ExecuteTemplate(&page, "dashboard.html", newTicketListPage([]app.ProjectHead{{Project: "a"}, {Project: "b"}}, "", tab, milestoneList())); err != nil {
+			t.Fatal(err)
+		}
+		return page.String()
+	}
+	const summary = `<summary class="sb-card__header gm-group__summary"><h2 class="sb-card__title">`
+	body := render(openTab)
+	wants := []string{
+		`<section class="sb-card">` + "\n" + `<div class="sb-card__header"><h2 class="sb-card__title">Needs you</h2></div>`,
+		`<details class="gm-group" open>` + "\n" + summary + `Now · v1 (2)</h2></summary>`,
+		`<details class="gm-group">` + "\n" + summary + `Later · v0.9 (1)</h2></summary>`,
+		`<details class="gm-group">` + "\n" + summary + `Later · v0.10 (1)</h2></summary>`,
+		`<details class="gm-group">` + "\n" + summary + `Later · v1 (1)</h2></summary>`,
+		`<details class="gm-group">` + "\n" + summary + `No milestone (1)</h2></summary>`,
+	}
+	last := -1
+	for _, want := range wants {
+		i := strings.Index(body, want)
+		if i < 0 {
+			t.Errorf("missing %q in\n%s", want, body)
+			continue
+		}
+		if i < last {
+			t.Errorf("%q is out of order", want)
+		}
+		last = i
+	}
+	if n := strings.Count(body, `<details class="gm-group"`); n != 5 {
+		t.Errorf("%d milestone groups, want 5", n)
+	}
+	if n := strings.Count(body, `<details class="gm-group" open>`); n != 1 {
+		t.Errorf("%d unfolded groups, want only Now", n)
+	}
+	needsYou, _, _ := strings.Cut(body[strings.Index(body, ">Needs you<"):], "</section>")
+	if strings.Contains(needsYou, "<details class=\"gm-group\"") || strings.Contains(needsYou, "<summary") {
+		t.Errorf("Needs you is inside a group:\n%s", needsYou)
+	}
+	for _, want := range []string{
+		`<span class="gm-ticket__title">Ta002 <small class="gm-ticket__milestone">v1</small></span>`,
+		`<span class="gm-ticket__title">Ta005 <small class="gm-ticket__milestone">v1</small></span>`,
+		`<span class="gm-ticket__title">Tb005 <small class="gm-ticket__milestone">v0.9</small></span>`,
+		`<span class="gm-ticket__title">Ta001</span>`,
+		`<span class="gm-ticket__title">Ta999</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing row title %q", want)
+		}
+	}
+
+	closed := render(closedTab)
+	for _, want := range []string{
+		`<div class="sb-card__header"><h2 class="sb-card__title">Closed</h2></div>`,
+		`<span class="gm-ticket__title">Ta004 <small class="gm-ticket__milestone">v1</small></span>`,
+		`<span class="gm-ticket__title">Tb004</span>`,
+	} {
+		if !strings.Contains(closed, want) {
+			t.Errorf("closed tab lacks %q in\n%s", want, closed)
+		}
+	}
+	if strings.Contains(closed, `class="gm-group"`) {
+		t.Error("the closed tab has milestone groups")
+	}
+
+	jsAttr := regexp.MustCompile(`(?i)\son[a-z]+=|javascript:`)
+	for _, page := range []string{body, closed} {
+		if strings.Contains(page, "<script") || jsAttr.MatchString(page) {
+			t.Errorf("page has JavaScript:\n%s", page)
+		}
+	}
+}
+
+// TestGroupSummaryCSS checks that group summaries are at least 48 px high and
+// take their colours from the theme variables, so light and dark both apply.
+func TestGroupSummaryCSS(t *testing.T) {
+	css := string(gmCSS)
+	rule := regexp.MustCompile(`\.gm-group__summary\{([^}]*)\}`).FindStringSubmatch(css)
+	if rule == nil || !strings.Contains(rule[1], "min-height:48px") {
+		t.Errorf("gm.css lacks a 48 px group summary: %q", rule)
+	}
+	for _, m := range regexp.MustCompile(`(?m)^\.gm-(?:group|ticket__milestone)[^{]*\{([^}]*)\}`).FindAllStringSubmatch(css, -1) {
+		if regexp.MustCompile(`#[0-9a-fA-F]{3,6}|rgb|hsl`).MatchString(m[1]) {
+			t.Errorf("rule %q sets a colour without a theme variable", m[0])
 		}
 	}
 }
@@ -307,7 +426,7 @@ func TestInProgressPutsExecutingAheadOfQueued(t *testing.T) {
 		got = append(got, row.Handle())
 	}
 	want := []string{"a/004", "a/002", "a/001", "a/003", "a/005"}
-	if page.Groups[0].Title != "In progress" || !slices.Equal(got, want) {
+	if page.Groups[0].Title != "No milestone" || !slices.Equal(got, want) {
 		t.Errorf("%s = %q, want %q", page.Groups[0].Title, got, want)
 	}
 }
@@ -380,7 +499,8 @@ func TestStepProgressInTicketRows(t *testing.T) {
 	if n := strings.Count(body, `<details class="gm-steps"`); n != 1 {
 		t.Errorf("%d step blocks, want one for the ticket with a run", n)
 	}
-	if strings.Index(body, ">Later<") < strings.LastIndex(body, "</details>") {
+	_, laterRow, _ := strings.Cut(body, ">Later<")
+	if laterRow, _, _ = strings.Cut(laterRow, "</li>"); strings.Contains(laterRow, "gm-steps") {
 		t.Error("the ticket without runs has a step block")
 	}
 	led := func(class, label string) string {

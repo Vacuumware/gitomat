@@ -73,6 +73,24 @@ func groupsOf(groups []TicketGroup) []string {
 	return out
 }
 
+func TestClosedTickets(t *testing.T) {
+	list := TicketListResult{Tickets: []TicketDetail{
+		openTicket("a", "ticket-001", runstate.Closed, "", 5),
+		openTicket("a", "ticket-002", runstate.NotStarted, "", 0),
+		openTicket("b", "ticket-001", runstate.Closed, "v1", 1),
+		openTicket("a", "ticket-999", runstate.Closed, "", 1),
+		openTicket("a", "ticket-1000", runstate.Closed, "", 1),
+		openTicket("a", "ticket-003", runstate.NeedsYou, "", 0),
+	}}
+	var got []string
+	for _, t := range ClosedTickets(list) {
+		got = append(got, t.Project+"/"+strings.TrimPrefix(t.TicketID, "ticket-"))
+	}
+	if want := []string{"a/1000", "a/999", "b/001", "a/001"}; !slices.Equal(got, want) {
+		t.Errorf("ClosedTickets = %q, want %q", got, want)
+	}
+}
+
 func TestOpenGroups(t *testing.T) {
 	const (
 		ip = runstate.InProgress

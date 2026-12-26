@@ -4,10 +4,23 @@
 {{range .Problems}}<p class="gm-notice gm-notice--error">{{.}}</p>
 {{end}}
 {{range .Groups}}<section class="sb-card">
-<div class="sb-card__header"><h2 class="sb-card__title">{{.Title}}</h2></div>
-<ul class="gm-list">
-{{range .Tickets}}<li class="gm-ticket">
-<a class="gm-ticket__link" href="{{ticketPath .Project .TicketID}}"><span class="gm-ticket__title">{{.Title}}</span>
+{{if .Folding}}<details class="gm-group"{{if .Open}} open{{end}}>
+<summary class="sb-card__header gm-group__summary"><h2 class="sb-card__title">{{.Title}} ({{len .Tickets}})</h2></summary>
+{{template "ticketRows" .Tickets}}
+</details>
+{{else}}<div class="sb-card__header"><h2 class="sb-card__title">{{.Title}}</h2></div>
+{{template "ticketRows" .Tickets}}
+{{end}}</section>
+{{else}}<p>No {{.Tab}} tickets.</p>
+{{end}}
+{{with .WorkflowsPath}}<p><a class="gm-tap" href="{{.}}">Workflows</a></p>{{end}}
+{{else}}
+<p>No projects yet. Register one with <code>gm init</code>.</p>
+{{end}}
+{{template "foot"}}
+{{define "ticketRows"}}<ul class="gm-list">
+{{range .}}<li class="gm-ticket">
+<a class="gm-ticket__link" href="{{ticketPath .Project .TicketID}}"><span class="gm-ticket__title">{{.Title}}{{with .Milestone}} <small class="gm-ticket__milestone">{{.}}</small>{{end}}</span>
 <span class="gm-note">{{.Handle}} · {{.RunCount}} run{{if ne .RunCount 1}}s{{end}}</span></a>
 {{with .Nested}}<ul class="gm-list gm-nested">
 {{range .}}<li><a class="gm-run" href="{{runPath .Project .RunID}}"><span class="gm-run__id">{{runNumber .RunID}}</span> {{template "state" .Label}}
@@ -27,12 +40,4 @@
 <span class="gm-note">queued {{utc .QueuedAt}}</span></p>
 {{end}}</details>
 {{end}}{{end}}</li>
-{{end}}</ul>
-</section>
-{{else}}<p>No {{.Tab}} tickets.</p>
-{{end}}
-{{with .WorkflowsPath}}<p><a class="gm-tap" href="{{.}}">Workflows</a></p>{{end}}
-{{else}}
-<p>No projects yet. Register one with <code>gm init</code>.</p>
-{{end}}
-{{template "foot"}}
+{{end}}</ul>{{end}}
