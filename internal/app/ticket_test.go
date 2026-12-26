@@ -236,6 +236,59 @@ func TestTicketListEmpty(t *testing.T) {
 	}
 }
 
+func TestTicketBoardMatchesHeadsAndList(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	ctx := context.Background()
+	if _, err := Init(ctx, f.st, f.getenv, InitRequest{Path: gittest.NewRepo(t, "zzz", "main")}); err != nil {
+		t.Fatal(err)
+	}
+	f.runNew("ticket-001")
+
+	check := func(project string) {
+		t.Helper()
+		heads, err := ProjectHeads(ctx, f.st, f.getenv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, listErr := TicketList(ctx, f.st, f.getenv, project)
+		board, err := TicketBoard(ctx, f.st, f.getenv, project)
+		if listErr != nil {
+			if err == nil || AsError(err).Code != AsError(listErr).Code {
+				t.Fatalf("TicketBoard(%q) err = %v, want %v", project, err, listErr)
+			}
+			return
+		}
+		want := TicketBoardResult{ProjectHeadsResult: heads, Tickets: list}
+		if err != nil || !reflect.DeepEqual(board, want) {
+			t.Fatalf("TicketBoard(%q) = %+v, %v\nwant %+v", project, board, err, want)
+		}
+	}
+	for _, project := range []string{"", "demo", "zzz", "missing", "Invalid!"} {
+		check(project)
+	}
+
+	// A project whose runs cannot be listed fails the list of all and its
+	// own, but not that of another project.
+	runs := f.st.RunsDir("zzz")
+	if err := os.RemoveAll(runs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(runs, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"", "demo", "zzz"} {
+		check(project)
+	}
+	if _, err := TicketBoard(ctx, f.st, f.getenv, ""); err == nil {
+		t.Fatal("TicketBoard of all projects succeeded with unlistable runs")
+	}
+	b, err := TicketBoard(ctx, f.st, f.getenv, "demo")
+	if err != nil || b.Overall != unreadable || len(b.Tickets.Tickets) != 1 {
+		t.Fatalf("TicketBoard(demo) = %+v, %v", b, err)
+	}
+}
+
 func (f *runFixture) ticketList() TicketListResult {
 	f.t.Helper()
 	res, err := TicketList(context.Background(), f.st, f.getenv, "demo")

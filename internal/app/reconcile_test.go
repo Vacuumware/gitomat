@@ -178,7 +178,7 @@ exec "$real" "$@"
 }
 
 func TestUnverifiedLandingStaysPending(t *testing.T) {
-	for _, broken := range []string{"show-ref", "merge-base"} {
+	for _, broken := range []string{"for-each-ref", "merge-base"} {
 		for _, recovering := range []bool{false, true} {
 			name := broken + " fails during approve"
 			if recovering {

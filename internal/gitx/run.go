@@ -18,8 +18,8 @@ var (
 // ArchivedRef is the ref in the registered repo that archives a run's commits.
 func ArchivedRef(runID string) string { return "refs/gm/runs/" + runID }
 
-// RefSHA returns the object ref points to, or "" if ref does not exist. Like
-// BranchSHA it uses show-ref --verify so only the exact full ref name matches.
+// RefSHA returns the object ref points to, or "" if ref does not exist. It
+// uses show-ref --verify so only the exact full ref name matches.
 func RefSHA(ctx context.Context, repo, ref string) (string, error) {
 	if _, err := Run(ctx, repo, "show-ref", "--verify", "--quiet", "--", ref); err != nil {
 		if exitCode(err) == 1 {

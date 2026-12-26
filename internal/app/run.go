@@ -15,12 +15,15 @@ import (
 )
 
 // run is a run loaded from its event log. queued is its run_queued event.
+// derived belongs to exactly these events and the frozen workflow; nil means
+// nothing is derived yet.
 type run struct {
 	st      *store.Store
 	project string
 	id      string
 	events  []runstate.Event
 	state   runstate.State
+	derived *derivedRun
 }
 
 func (r *run) queued() runstate.Event { return r.events[0] }
@@ -45,7 +48,7 @@ func loadRun(st *store.Store, project, runID string) (*run, error) {
 	if err != nil {
 		return nil, runLogError(err)
 	}
-	return &run{st: st, project: project, id: runID, events: events, state: state}, nil
+	return &run{st: st, project: project, id: runID, events: events, state: state, derived: &derivedRun{}}, nil
 }
 
 // append writes one event for the run and advances its state. The caller
@@ -56,7 +59,7 @@ func (r *run) append(e runstate.Event) error {
 	if err != nil {
 		return runLogError(err)
 	}
-	r.events, r.state = append(r.events, e), state
+	r.events, r.state, r.derived = append(r.events, e), state, &derivedRun{}
 	return nil
 }
 

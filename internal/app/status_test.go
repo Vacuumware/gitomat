@@ -327,12 +327,24 @@ func TestProjectHeadsOverall(t *testing.T) {
 	})
 	check := func(want map[string]Overall) {
 		t.Helper()
-		heads, err := ProjectHeads(ctx, f.st, f.getenv)
+		res, err := ProjectHeads(ctx, f.st, f.getenv)
 		if err != nil {
 			t.Fatal(err)
 		}
+		heads := res.Projects
 		if len(heads) != 4 {
 			t.Fatalf("heads = %+v", heads)
+		}
+		// The overall of all heads is the status lamp, which is unreadable
+		// when gm status fails.
+		all, statusErr := Status(ctx, f.st, f.getenv, "", false)
+		lamp, lampErr := StatusOverall(ctx, f.st, f.getenv)
+		if statusErr != nil {
+			all.Overall = unreadable
+			lamp = unreadable
+		}
+		if (lampErr != nil) != (statusErr != nil) || res.Overall != all.Overall || lamp != all.Overall {
+			t.Errorf("heads overall = %+v, lamp = %+v, %v; status overall = %+v, %v", res.Overall, lamp, lampErr, all.Overall, statusErr)
 		}
 		for _, h := range heads {
 			own, err := Status(ctx, f.st, f.getenv, h.Project, false)

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/vacuumware/gitomat/internal/runstate"
@@ -117,6 +118,93 @@ func TestRunCacheReturnsIndependentCopies(t *testing.T) {
 	}
 	if got := c.entries["demo"][runID].run; len(got.events) != 1 || got.state.Status != runstate.Waiting {
 		t.Fatalf("cached run changed: %d events, status %s", len(got.events), got.state.Status)
+	}
+}
+
+// garbleKeepingStamp overwrites path with bytes that are no workflow, keeping
+// its size and modification time.
+func garbleKeepingStamp(t *testing.T, path string) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte("x"), int(fi.Size())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunCacheKeepsProgressUntilWorkflowChanges(t *testing.T) {
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	runID := f.runNew("ticket-001")
+	c := NewRunCache()
+	want := cacheLoad(t, c, f, runID).progress()
+	if len(want.Steps) == 0 {
+		t.Fatalf("progress = %+v, want the steps of the workflow", want)
+	}
+
+	// Without a valid snapshot the steps come from the events alone, of which
+	// a waiting run has none, so only the stored progress still has them.
+	wfPath := f.st.WorkflowSnapshotPath("demo", runID)
+	garbleKeepingStamp(t, wfPath)
+	r, err := loadRun(f.st, "demo", runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := r.progress(); len(p.Steps) != 0 {
+		t.Fatalf("uncached progress = %+v, want no steps", p)
+	}
+	got := cacheLoad(t, c, f, runID).progress()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("cached progress = %+v, want %+v", got, want)
+	}
+	got.Steps[0].Status = runstate.StepFail
+	if again := cacheLoad(t, c, f, runID).progress(); !reflect.DeepEqual(again, want) {
+		t.Fatalf("a caller's change reached the cache: %+v", again)
+	}
+
+	if err := os.WriteFile(wfPath, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p := cacheLoad(t, c, f, runID).progress(); len(p.Steps) != 0 {
+		t.Fatalf("progress after the workflow change = %+v, want no steps", p)
+	}
+}
+
+func TestRunCacheRecomputesUpdatedAtAfterAppend(t *testing.T) {
+	f := newRunFixture(t, workflowWithCmd(`["true"]`))
+	runID := f.runNew("ticket-001")
+	c := NewRunCache()
+	r := cacheLoad(t, c, f, runID)
+	queuedAt := r.queued().TS.UTC()
+	if got := r.updatedAt(); !got.Equal(queuedAt) {
+		t.Fatalf("updatedAt = %v, want the queue time %v", got, queuedAt)
+	}
+
+	// The copy shares its derived fields with the cache until it advances.
+	shared := c.entries["demo"][runID].run.derived
+	if r.derived != shared {
+		t.Fatal("a cached copy does not share the derived fields of its entry")
+	}
+	stop := runstate.Event{Event: runstate.RunStopped, Actor: "test", Reason: runstate.Stopped}
+	if err := withRunLock(r, func() error { return r.append(stop) }); err != nil {
+		t.Fatal(err)
+	}
+	stoppedAt := r.events[len(r.events)-1].TS.UTC()
+	if r.derived == shared || !r.updatedAt().Equal(stoppedAt) {
+		t.Fatalf("after append: updatedAt = %v, want %v from new derived fields", r.updatedAt(), stoppedAt)
+	}
+	entryRun := c.entries["demo"][runID].run
+	if got := entryRun.updatedAt(); !got.Equal(queuedAt) {
+		t.Fatalf("append changed the cached updatedAt to %v", got)
+	}
+
+	// The appended event changes events.jsonl, so the next load derives anew.
+	if got := cacheLoad(t, c, f, runID).updatedAt(); !got.Equal(stoppedAt) {
+		t.Fatalf("cached updatedAt after the append = %v, want %v", got, stoppedAt)
 	}
 }
 

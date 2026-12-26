@@ -69,6 +69,16 @@ func TestRunCacheParityOfReads(t *testing.T) {
 		if err != nil || wantErr != nil || !reflect.DeepEqual(tickets, wantTickets) {
 			t.Fatalf("TicketList cached = %+v, %v\nuncached = %+v, %v", tickets, err, wantTickets, wantErr)
 		}
+		wantBoard := TicketBoardResult{ProjectHeadsResult: wantHeads, Tickets: wantTickets}
+		board, err := TicketBoard(cached, f.st, f.getenv, "demo")
+		if err != nil || !reflect.DeepEqual(board, wantBoard) {
+			t.Fatalf("TicketBoard cached = %+v, %v\nwant %+v", board, err, wantBoard)
+		}
+		wantShow, wantErr := TicketShow(t.Context(), f.st, f.getenv, "demo/ticket-001")
+		show, err := TicketShow(cached, f.st, f.getenv, "demo/ticket-001")
+		if err != nil || wantErr != nil || !reflect.DeepEqual(show, wantShow) {
+			t.Fatalf("TicketShow cached = %+v, %v\nuncached = %+v, %v", show, err, wantShow, wantErr)
+		}
 		wantDiff, wantErr := RunDiff(t.Context(), f.st, f.getenv, "demo/"+runIDs[0])
 		diff, err := RunDiff(cached, f.st, f.getenv, "demo/"+runIDs[0])
 		if err != nil || wantErr != nil || !reflect.DeepEqual(diff, wantDiff) {

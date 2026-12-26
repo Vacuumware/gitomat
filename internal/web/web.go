@@ -199,17 +199,12 @@ func (s *server) ticketList(w http.ResponseWriter, r *http.Request, project stri
 		http.Error(w, "invalid state: must be open or closed", http.StatusBadRequest)
 		return
 	}
-	projects, err := app.ProjectHeads(r.Context(), s.st, s.getenv)
+	b, err := app.TicketBoard(r.Context(), s.st, s.getenv, project)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	res, err := app.TicketList(r.Context(), s.st, s.getenv, project)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	s.render(w, r, http.StatusOK, "dashboard.html", newTicketListPage(projects, project, tab, res))
+	s.renderWith(w, r, b.Overall, http.StatusOK, "dashboard.html", newTicketListPage(b.Projects, project, tab, b.Tickets))
 }
 
 func (s *server) runPage(w http.ResponseWriter, r *http.Request, ref ids.Ref) {
@@ -378,11 +373,17 @@ func redirectToRun(w http.ResponseWriter, r *http.Request, ref ids.Ref, code str
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
-// render executes a template completely before writing, so a failure never
-// leaves half a page behind.
+// render renders a page with the status lamp of all projects.
 func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
+	s.renderWith(w, r, s.overall(r.Context()), status, name, data)
+}
+
+// renderWith renders a page whose handler already knows the status lamp. It
+// executes the template completely before writing, so a failure never leaves
+// half a page behind.
+func (s *server) renderWith(w http.ResponseWriter, r *http.Request, overall app.Overall, status int, name string, data any) {
 	var buf bytes.Buffer
-	if err := s.templates[s.overall(r.Context())].ExecuteTemplate(&buf, name, data); err != nil {
+	if err := s.templates[overall].ExecuteTemplate(&buf, name, data); err != nil {
 		s.log.Printf("render %s: %v", name, err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -394,12 +395,12 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 // status that cannot be read is an error that needs attention, like a run that
 // cannot be read.
 func (s *server) overall(ctx context.Context) app.Overall {
-	res, err := app.Status(ctx, s.st, s.getenv, "", false)
+	o, err := app.StatusOverall(ctx, s.st, s.getenv)
 	if err != nil {
 		s.log.Printf("status lamp: %v", err)
 		return app.Overall{Error: true, NeedsAttention: true}
 	}
-	return res.Overall
+	return o
 }
 
 // fail renders the error page of a read that failed.

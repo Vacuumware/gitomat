@@ -39,9 +39,31 @@ func runCacheOf(ctx context.Context) *RunCache {
 	return c
 }
 
+// cachedRun is a run as of the stamped versions of its events.jsonl and
+// workflow.md. Its derived fields are shared with every copy handed out, so
+// they are computed at most once per version of those files.
 type cachedRun struct {
 	events, workflow fileStamp
 	run              run
+}
+
+// derivedRun holds what is computed from a run's events and frozen workflow
+// alone, each part once on first use. Copies of a run share it, which is safe
+// because their events are equal; append gives the advanced run a new one.
+type derivedRun struct {
+	activityOnce sync.Once
+	activity     time.Time
+	progressOnce sync.Once
+	progress     RunProgress
+}
+
+// derivedFields returns r's derived fields, starting them for a run that has
+// none yet.
+func (r *run) derivedFields() *derivedRun {
+	if r.derived == nil {
+		r.derived = &derivedRun{}
+	}
+	return r.derived
 }
 
 // fileStamp identifies a version of a file. The zero value stands for a

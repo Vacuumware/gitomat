@@ -192,6 +192,20 @@ func (o *Overall) addFaults(projects []ProjectStatus, d DaemonStatus) {
 	o.Error = o.Error || !d.Running || slices.ContainsFunc(projects, func(p ProjectStatus) bool { return len(p.Problems) > 0 })
 }
 
+// addProject folds every run of a loaded project into o, and its branch if it
+// cannot be read. Of the problems ProjectStatus lists, this leaves out only a
+// failure to list the workflows of a readable branch tip, which takes a
+// broken repo, so the lamp needs no git ls-tree.
+func (o *Overall) addProject(p projectView) {
+	for _, r := range p.runs {
+		o.add(r)
+	}
+	o.Error = o.Error || p.branchErr != nil
+}
+
+// unreadable is the Overall of something that could not be read at all.
+var unreadable = Overall{NeedsAttention: true, Error: true}
+
 // lampBusy and lampSettled are the status lamp rules. They judge a run by its
 // listed fields, so a client reading those fields comes to the same result.
 func lampBusy(state string) bool {
@@ -658,35 +672,137 @@ type ProjectHead struct {
 	Counted                    bool
 }
 
+// ProjectHeadsResult is every registered project in name order with the
+// Overall of `gm status` for all of them, which is an error that needs
+// attention if one of them cannot be loaded, as `gm status` then fails.
+type ProjectHeadsResult struct {
+	Projects []ProjectHead
+	Overall  Overall
+}
+
 // ProjectHeads returns every registered project in name order.
-func ProjectHeads(ctx context.Context, st *store.Store, getenv func(string) string) ([]ProjectHead, error) {
+func ProjectHeads(ctx context.Context, st *store.Store, getenv func(string) string) (ProjectHeadsResult, error) {
+	b, err := loadBoard(ctx, st, getenv)
+	if err != nil {
+		return ProjectHeadsResult{}, err
+	}
+	return b.heads(), nil
+}
+
+// TicketBoardResult is ProjectHeads together with the TicketList of one
+// project, or of every project if the project is "".
+type TicketBoardResult struct {
+	ProjectHeadsResult
+	Tickets TicketListResult
+}
+
+// TicketBoard returns what ProjectHeads and TicketList return, loading each
+// project only once for both.
+func TicketBoard(ctx context.Context, st *store.Store, getenv func(string) string, project string) (TicketBoardResult, error) {
+	b, err := loadBoard(ctx, st, getenv)
+	if err != nil {
+		return TicketBoardResult{}, err
+	}
+	scope, err := projectNames(st, project)
+	if err != nil {
+		return TicketBoardResult{}, err
+	}
+	res := TicketBoardResult{
+		ProjectHeadsResult: b.heads(),
+		Tickets:            TicketListResult{Projects: []TicketProject{}, Tickets: []TicketDetail{}},
+	}
+	for _, p := range b.projects {
+		if !slices.Contains(scope, p.name) {
+			continue
+		}
+		if p.err != nil {
+			return TicketBoardResult{}, p.err
+		}
+		if p.ticketsErr != nil {
+			return TicketBoardResult{}, p.ticketsErr
+		}
+		res.Tickets.Projects = append(res.Tickets.Projects, ticketProject(p.name, p.view))
+		res.Tickets.Tickets = append(res.Tickets.Tickets, p.tickets...)
+	}
+	return res, nil
+}
+
+// StatusOverall returns the Overall of `gm status` for all projects, without
+// listing their workflows.
+func StatusOverall(ctx context.Context, st *store.Store, getenv func(string) string) (Overall, error) {
 	names, err := projectNames(st, "")
 	if err != nil {
-		return nil, err
+		return Overall{}, err
 	}
 	cache := runCacheOf(ctx)
 	cache.retainProjects(names)
-	daemon := daemonStatus(cache, st)
-	var heads []ProjectHead
+	var o Overall
+	for _, name := range names {
+		v, err := loadProject(ctx, st, getenv, name, "")
+		if err != nil {
+			return Overall{}, err
+		}
+		o.addProject(v)
+	}
+	o.addFaults(nil, daemonStatus(cache, st))
+	return o, nil
+}
+
+// board is every registered project loaded once, with its tickets. err is
+// the error of loading a project, and ticketsErr that of loading its tickets,
+// so one broken repo, run, or ticket does not hide the other projects.
+type board struct {
+	projects []boardProject
+	daemon   DaemonStatus
+}
+
+type boardProject struct {
+	name, branch string
+	view         projectView
+	err          error
+	tickets      []TicketDetail
+	ticketsErr   error
+}
+
+func loadBoard(ctx context.Context, st *store.Store, getenv func(string) string) (board, error) {
+	names, err := projectNames(st, "")
+	if err != nil {
+		return board{}, err
+	}
+	cache := runCacheOf(ctx)
+	cache.retainProjects(names)
+	b := board{daemon: daemonStatus(cache, st)}
 	for _, name := range names {
 		p, _, err := projectRepo(st, getenv, name)
 		if err != nil {
-			return nil, err
+			return board{}, err
 		}
-		head := ProjectHead{Project: name, Branch: p.Branch}
-		// One broken repo, run, or ticket must not hide the other projects.
-		v, err := loadProject(ctx, st, getenv, name, "")
-		if err != nil {
-			head.Overall = Overall{NeedsAttention: true, Error: true}
-			heads = append(heads, head)
+		bp := boardProject{name: name, branch: p.Branch}
+		if bp.view, bp.err = loadProject(ctx, st, getenv, name, ""); bp.err == nil {
+			bp.tickets, bp.ticketsErr = loadTickets(st, name, bp.view.runs)
+		}
+		b.projects = append(b.projects, bp)
+	}
+	return b, nil
+}
+
+func (b board) heads() ProjectHeadsResult {
+	var res ProjectHeadsResult
+	loaded := true
+	for _, p := range b.projects {
+		head := ProjectHead{Project: p.name, Branch: p.branch}
+		if p.err != nil {
+			head.Overall, loaded = unreadable, false
+			res.Projects = append(res.Projects, head)
 			continue
 		}
-		head.BranchSHA = v.branchSHA
-		status := projectStatusOf(ctx, name, v, false, &head.Overall)
-		head.Overall.addFaults([]ProjectStatus{status}, daemon)
-		if tickets, err := loadTickets(st, name, v.runs); err == nil {
+		head.BranchSHA = p.view.branchSHA
+		head.Overall.addProject(p.view)
+		head.Overall.addFaults(nil, b.daemon)
+		res.Overall.addProject(p.view)
+		if p.ticketsErr == nil {
 			head.Counted = true
-			for _, t := range tickets {
+			for _, t := range p.tickets {
 				if t.Phase == runstate.Closed {
 					head.Closed++
 				} else {
@@ -694,9 +810,13 @@ func ProjectHeads(ctx context.Context, st *store.Store, getenv func(string) stri
 				}
 			}
 		}
-		heads = append(heads, head)
+		res.Projects = append(res.Projects, head)
 	}
-	return heads, nil
+	res.Overall.addFaults(nil, b.daemon)
+	if !loaded {
+		res.Overall = unreadable
+	}
+	return res
 }
 
 // projectNames returns project if it is registered, or the names of every

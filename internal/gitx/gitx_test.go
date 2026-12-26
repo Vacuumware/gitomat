@@ -107,6 +107,49 @@ func TestBranchSHAIgnoresTagNamedLikeBranchRef(t *testing.T) {
 	}
 }
 
+func TestBranchSHAExactRef(t *testing.T) {
+	repo := gittest.NewRepo(t, "demo", "main")
+	head := gittest.Git(t, repo, "rev-parse", "HEAD")
+	gittest.Git(t, repo, "branch", "feature/a")
+	gittest.Git(t, repo, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+
+	if _, err := gitx.BranchSHA(ctx, repo, "feature"); !errors.Is(err, gitx.ErrBranchNotFound) {
+		t.Fatalf("parent of a branch: err = %v, want ErrBranchNotFound", err)
+	}
+	if _, err := gitx.BranchSHA(ctx, repo, "mai"); !errors.Is(err, gitx.ErrBranchNotFound) {
+		t.Fatalf("prefix of a branch: err = %v, want ErrBranchNotFound", err)
+	}
+	for _, branch := range []string{"feature/a", "alias"} {
+		if got, err := gitx.BranchSHA(ctx, repo, branch); err != nil || got != head {
+			t.Fatalf("BranchSHA(%s) = %q, %v; want %q", branch, got, err, head)
+		}
+	}
+}
+
+func TestBranchSHARejectsNonCommit(t *testing.T) {
+	repo := gittest.NewRepo(t, "demo", "main")
+	blob := gittest.Git(t, repo, "hash-object", "-w", "--", "README.md")
+	writeRef(t, repo, "blob", blob)
+	_, err := gitx.BranchSHA(ctx, repo, "blob")
+	if err == nil || errors.Is(err, gitx.ErrBranchNotFound) || !strings.Contains(err.Error(), "does not point to a commit") {
+		t.Fatalf("err = %v, want a non-commit error", err)
+	}
+
+	writeRef(t, repo, "dangling", strings.Repeat("1", 40))
+	if _, err := gitx.BranchSHA(ctx, repo, "dangling"); err == nil || errors.Is(err, gitx.ErrBranchNotFound) {
+		t.Fatalf("ref to a missing object: err = %v, want an error other than ErrBranchNotFound", err)
+	}
+}
+
+// writeRef writes a loose branch ref directly, as Git refuses to point a
+// branch at anything but a commit.
+func writeRef(t *testing.T, repo, branch, sha string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(repo, ".git", "refs", "heads", branch), []byte(sha+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWorkflowFiles(t *testing.T) {
 	repo := gittest.NewRepo(t, "demo", "main")
 	files, err := gitx.WorkflowFiles(ctx, repo, "main")

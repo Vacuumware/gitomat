@@ -229,7 +229,7 @@ func (s *server) runFilePage(w http.ResponseWriter, r *http.Request, ref ids.Ref
 // invalid project name, which app.ProjectFile rejects.
 func (s *server) projectFilesPage(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
-	projects, err := app.ProjectHeads(r.Context(), s.st, s.getenv)
+	heads, err := app.ProjectHeads(r.Context(), s.st, s.getenv)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -237,7 +237,7 @@ func (s *server) projectFilesPage(w http.ResponseWriter, r *http.Request) {
 	file, mode, c, err := readFile(r, func(file string) (app.FileContent, error) {
 		return app.ProjectFile(r.Context(), s.st, s.getenv, project, file)
 	})
-	s.render(w, r, s.readStatus(err), "file.html", newProjectFilePage(projects, project, file, mode, c, err))
+	s.renderWith(w, r, heads.Overall, s.readStatus(err), "file.html", newProjectFilePage(heads.Projects, project, file, mode, c, err))
 }
 
 // previewRedirect keeps links to the former preview page working. Only the

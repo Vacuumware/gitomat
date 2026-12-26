@@ -63,6 +63,13 @@ func Env(base []string) []string {
 
 // Run executes git -C dir args... in the isolated environment and returns stdout.
 func Run(ctx context.Context, dir string, args ...string) (string, error) {
+	stdout, _, err := runWithStderr(ctx, dir, args...)
+	return stdout, err
+}
+
+// runWithStderr is Run that also returns what a successful command wrote to
+// stderr.
+func runWithStderr(ctx context.Context, dir string, args ...string) (string, string, error) {
 	full := append(append([]string{"-C", dir}, isolationArgs...), args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Env = Env(os.Environ())
@@ -72,11 +79,11 @@ func Run(ctx context.Context, dir string, args ...string) (string, error) {
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return stdout.String(), &Error{Args: args, ExitCode: exitErr.ExitCode(), Stderr: stderr.String()}
+			return stdout.String(), "", &Error{Args: args, ExitCode: exitErr.ExitCode(), Stderr: stderr.String()}
 		}
-		return "", err
+		return "", "", err
 	}
-	return stdout.String(), nil
+	return stdout.String(), stderr.String(), nil
 }
 
 func exitCode(err error) int {
@@ -147,26 +154,33 @@ func CurrentBranch(ctx context.Context, repo string) (string, error) {
 
 // BranchSHA returns the commit refs/heads/<branch> points to, or
 // ErrBranchNotFound if the branch does not exist. The ref is looked up with
-// show-ref --verify because rev-parse would apply revision-name
-// disambiguation, letting a tag named refs/heads/<branch> stand in for a
-// missing branch.
+// for-each-ref because rev-parse would apply revision-name disambiguation,
+// letting a tag named refs/heads/<branch> stand in for a missing branch. Its
+// pattern also matches refs below refs/heads/<branch>/, so only the line of
+// the exact ref counts. for-each-ref skips a ref that is unreadable or points
+// to a missing object, saying so only on stderr, so such a ref is an error
+// rather than a missing branch.
 func BranchSHA(ctx context.Context, repo, branch string) (string, error) {
 	ref := "refs/heads/" + branch
-	if _, err := Run(ctx, repo, "show-ref", "--verify", "--quiet", "--", ref); err != nil {
-		if exitCode(err) == 1 {
-			return "", fmt.Errorf("%s: %w", ref, ErrBranchNotFound)
-		}
-		return "", err
-	}
-	out, err := Run(ctx, repo, "show-ref", "--verify", "--hash", "--", ref)
+	out, stderr, err := runWithStderr(ctx, repo, "for-each-ref", "--format=%(objectname) %(objecttype) %(refname)", ref)
 	if err != nil {
 		return "", err
 	}
-	sha := strings.TrimSpace(out)
-	if _, err := Run(ctx, repo, "rev-parse", "--verify", "--quiet", "--end-of-options", sha+"^{commit}"); err != nil {
-		return "", fmt.Errorf("%s does not point to a commit: %w", ref, err)
+	for _, line := range strings.Split(out, "\n") {
+		sha, rest, _ := strings.Cut(line, " ")
+		kind, name, _ := strings.Cut(rest, " ")
+		if name != ref {
+			continue
+		}
+		if kind != "commit" {
+			return "", fmt.Errorf("%s does not point to a commit but to a %s", ref, kind)
+		}
+		return sha, nil
 	}
-	return sha, nil
+	if msg := strings.TrimSpace(stderr); msg != "" {
+		return "", fmt.Errorf("%s cannot be read: %s", ref, msg)
+	}
+	return "", fmt.Errorf("%s: %w", ref, ErrBranchNotFound)
 }
 
 // ListFiles returns the paths of blobs directly inside dir in the tree of rev.

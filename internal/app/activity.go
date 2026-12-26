@@ -10,10 +10,15 @@ import (
 // updatedAt is the last change of the run's status or stage, or else when it
 // was queued.
 func (r *run) updatedAt() time.Time {
-	if t := runstate.LastActivity(r.events); !t.IsZero() {
-		return t.UTC()
-	}
-	return r.queued().TS.UTC()
+	d := r.derivedFields()
+	d.activityOnce.Do(func() {
+		d.activity = runstate.LastActivity(r.events)
+		if d.activity.IsZero() {
+			d.activity = r.queued().TS
+		}
+		d.activity = d.activity.UTC()
+	})
+	return d.activity
 }
 
 // TimeAgo says how long before now t was, such as "just now", "3m ago",

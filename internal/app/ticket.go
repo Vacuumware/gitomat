@@ -182,15 +182,19 @@ type RunProgress struct {
 
 // progress derives the step progress of the run from its events and the steps
 // of its frozen workflow. Without a valid snapshot the steps come from the
-// events alone.
+// events alone. The result is the caller's own copy.
 func (r *run) progress() *RunProgress {
-	var steps []string
-	if wf, _ := r.st.FrozenWorkflow(r.project, r.id, r.events); wf != nil {
-		for _, s := range wf.Steps {
-			steps = append(steps, s.Name)
+	d := r.derivedFields()
+	d.progressOnce.Do(func() {
+		var steps []string
+		if wf, _ := r.st.FrozenWorkflow(r.project, r.id, r.events); wf != nil {
+			for _, s := range wf.Steps {
+				steps = append(steps, s.Name)
+			}
 		}
-	}
-	return &RunProgress{RunID: r.id, Steps: runstate.Progress(r.events, steps)}
+		d.progress = RunProgress{RunID: r.id, Steps: runstate.Progress(r.events, steps)}
+	})
+	return &RunProgress{RunID: d.progress.RunID, Steps: slices.Clone(d.progress.Steps)}
 }
 
 // loadTicket builds a ticket from its file and its runs, given in ascending
@@ -267,12 +271,7 @@ func TicketList(ctx context.Context, st *store.Store, getenv func(string) string
 		if err != nil {
 			return TicketListResult{}, err
 		}
-		p := TicketProject{Project: name, Branch: v.branch, BranchSHA: v.branchSHA, FailedWorktrees: v.failedWorktrees()}
-		if v.branchErr != nil {
-			p.Problems = append(p.Problems, v.branchErr.Error())
-		}
-		res.Projects = append(res.Projects, p)
-
+		res.Projects = append(res.Projects, ticketProject(name, v))
 		tickets, err := loadTickets(st, name, v.runs)
 		if err != nil {
 			return TicketListResult{}, err
@@ -280,6 +279,14 @@ func TicketList(ctx context.Context, st *store.Store, getenv func(string) string
 		res.Tickets = append(res.Tickets, tickets...)
 	}
 	return res, nil
+}
+
+func ticketProject(name string, v projectView) TicketProject {
+	p := TicketProject{Project: name, Branch: v.branch, BranchSHA: v.branchSHA, FailedWorktrees: v.failedWorktrees()}
+	if v.branchErr != nil {
+		p.Problems = append(p.Problems, v.branchErr.Error())
+	}
+	return p
 }
 
 // loadTickets returns the non-deleted tickets of a project in ascending order,
