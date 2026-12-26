@@ -87,7 +87,6 @@ projects:
     repo_path: ~/repos/demo         # "~/" is expanded at use; validated at gm init
     branch: main                    # target branch for runs and landing
     default_workflow: default       # optional, default "default" (matches the .gitomat/workflows/default.md scaffolded by `gm init`)
-    current_milestone: v0.3         # optional; groups the web UI's Open tab (0004 §3)
     protected_paths:                # optional; .gitomat/ is always included
       - VISION.md
       - AGENTS.md

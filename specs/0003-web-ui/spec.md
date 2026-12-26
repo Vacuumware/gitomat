@@ -137,7 +137,7 @@ From top to bottom:
 2. **Tabs**: `Open (n) | Closed (n)`, counting the tickets of the current choice. A single project also has a `Files` tab (`specs/0006-file-viewer/spec.md` §4).
 3. **Problems** of the listed projects and tickets.
 4. **Tickets**:
-   - **Open** has **Needs you** on top, then the other open tickets grouped by milestone (**Now**, **Later**, **No milestone**), as specified in `specs/0004-milestones/spec.md` §6. Empty groups are left out.
+   - **Open** has **Needs you** on top, then the other open tickets: one flat **Open** list on `/`, and one expanded group per milestone plus **No milestone** on `/projects/<p>`, as specified in `specs/0004-milestones/spec.md` §6. Empty groups are left out.
    - **Closed** is one list.
    - Among `in_progress` tickets, those with an executing open run (`working`, `validating`) come before the rest, such as `waiting` ones, so what runs right now is on top.
    - Within a group, and within those two tiers of `in_progress`, the most recently updated ticket comes first. Equal times sort by project name, then by higher ticket number.
@@ -296,7 +296,7 @@ All tests use temporary state directories, local repositories, and fake runners,
 None of these blocks the work. They are built as written unless HC objects when approving this spec:
 1. Short handles are accepted as CLI input; raw output such as `--log` keeps stored IDs (§1).
 2. A superseded run links forward to its replacement (§4).
-3. The Open tab has three groups (§5). Replaced by the milestone groups of 0004 §6.
+3. The Open tab has three groups (§5). Replaced by the groups of 0004 §6.
 
 HC asked for the open/closed rule to be defined here, so §2 also deserves a look: a ticket closes only when every run is settled, and stopping it (**Cancel** in the web UI) is how a leftover run is settled.
 
