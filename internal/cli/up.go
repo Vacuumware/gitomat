@@ -47,9 +47,11 @@ func runUp(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
+	runs := app.NewRunCache()
 	d, err := app.StartDaemon(forced, st, inv.getenv, app.DaemonOptions{
-		Runners: map[string]runner.Runner{"claude": runner.Claude{}, "codex": runner.Codex{}},
-		Log:     inv.stderr,
+		Runners:  map[string]runner.Runner{"claude": runner.Claude{}, "codex": runner.Codex{}},
+		Log:      inv.stderr,
+		RunCache: runs,
 	})
 	if err != nil {
 		return output{}, err
@@ -69,6 +71,7 @@ func runUp(inv *invocation) (output, error) {
 			GmarkScriptURL: settings.GmarkScriptURL,
 			Wake:           d.Wake,
 			Log:            inv.stderr,
+			RunCache:       runs,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,

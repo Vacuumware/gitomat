@@ -85,13 +85,16 @@ func policy(gmarkScriptURL string) string {
 // from any other origin are refused. Wake, if set, is called after an action
 // so the daemon notices it at once. Log receives errors whose details the page
 // does not show. GmarkScriptURL, if set, is a validated gmark_script_url that
-// every page loads.
+// every page loads. RunCache, if set, serves the runs that did not change
+// since an earlier read, typically the cache the daemon also uses; otherwise
+// the handler keeps its own.
 type Options struct {
 	Listen         []string
 	AllowedOrigin  string
 	GmarkScriptURL string
 	Wake           func()
 	Log            io.Writer
+	RunCache       *app.RunCache
 }
 
 type server struct {
@@ -122,6 +125,9 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 		opts.Log = io.Discard
 	}
 	s.log = log.New(opts.Log, "gm: web: ", 0)
+	if opts.RunCache == nil {
+		opts.RunCache = app.NewRunCache()
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.allTickets)
@@ -148,7 +154,7 @@ func Handler(st *store.Store, getenv func(string) string, opts Options) http.Han
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		mux.ServeHTTP(w, r)
+		mux.ServeHTTP(w, r.WithContext(app.WithRunCache(r.Context(), opts.RunCache)))
 	})
 }
 

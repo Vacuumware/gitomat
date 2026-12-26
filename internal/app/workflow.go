@@ -97,7 +97,7 @@ func WorkflowShow(ctx context.Context, st *store.Store, getenv func(string) stri
 // RunWorkflow reads the workflow a run was frozen with, so a past run shows
 // exactly what it executed even after the branch has changed.
 func RunWorkflow(st *store.Store, getenv func(string) string, ref string) (WorkflowDefinition, error) {
-	r, err := openRun(st, ref)
+	r, err := openRun(nil, st, ref)
 	if err != nil {
 		return WorkflowDefinition{}, err
 	}

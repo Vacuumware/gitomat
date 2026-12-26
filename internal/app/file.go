@@ -86,7 +86,7 @@ func ProjectFile(ctx context.Context, st *store.Store, getenv func(string) strin
 // symlinks, and submodules are not files, and a run without a head_sha has
 // none.
 func RunFile(ctx context.Context, st *store.Store, getenv func(string) string, ref, p string) (FileContent, error) {
-	r, err := openRun(st, ref)
+	r, err := openRun(runCacheOf(ctx), st, ref)
 	if err != nil {
 		return FileContent{}, err
 	}

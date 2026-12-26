@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/vacuumware/gitomat/internal/runstate"
-	"github.com/vacuumware/gitomat/internal/store"
 )
 
 // corruptKeepingStamp rewrites the first event's seq in place, so the log no
@@ -33,7 +32,7 @@ func corruptKeepingStamp(t *testing.T, path string) {
 	}
 }
 
-func cacheLoad(t *testing.T, c *runCache, f *runFixture, runID string) *run {
+func cacheLoad(t *testing.T, c *RunCache, f *runFixture, runID string) *run {
 	t.Helper()
 	r, err := c.load(f.st, "demo", runID)
 	if err != nil {
@@ -48,7 +47,7 @@ func cacheLoad(t *testing.T, c *runCache, f *runFixture, runID string) *run {
 func TestRunCacheHitWhenFilesUnchanged(t *testing.T) {
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
 	runID := f.runNew("ticket-001")
-	c := newRunCache()
+	c := NewRunCache()
 	first := cacheLoad(t, c, f, runID)
 
 	corruptKeepingStamp(t, f.st.EventsPath("demo", runID))
@@ -64,7 +63,7 @@ func TestRunCacheHitWhenFilesUnchanged(t *testing.T) {
 func TestRunCacheInvalidatedByAppendedEvent(t *testing.T) {
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
 	runID := f.runNew("ticket-001")
-	c := newRunCache()
+	c := NewRunCache()
 	if r := cacheLoad(t, c, f, runID); r.state.Status != runstate.Waiting {
 		t.Fatalf("status %s, want waiting", r.state.Status)
 	}
@@ -82,7 +81,7 @@ func TestRunCacheInvalidatedByAppendedEvent(t *testing.T) {
 func TestRunCacheInvalidatedByWorkflowChange(t *testing.T) {
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
 	runID := f.runNew("ticket-001")
-	c := newRunCache()
+	c := NewRunCache()
 	cacheLoad(t, c, f, runID)
 
 	// The unchanged-looking events.jsonl is read again only if the workflow
@@ -107,7 +106,7 @@ func TestRunCacheInvalidatedByWorkflowChange(t *testing.T) {
 func TestRunCacheReturnsIndependentCopies(t *testing.T) {
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
 	runID := f.runNew("ticket-001")
-	c := newRunCache()
+	c := NewRunCache()
 	a := cacheLoad(t, c, f, runID)
 	b := cacheLoad(t, c, f, runID)
 
@@ -124,7 +123,7 @@ func TestRunCacheReturnsIndependentCopies(t *testing.T) {
 func TestRunCacheDropsRemovedRunsAndProjects(t *testing.T) {
 	f := newRunFixture(t, workflowWithCmd(`["true"]`))
 	runID := f.runNew("ticket-001")
-	c := newRunCache()
+	c := NewRunCache()
 	runs, problems := reconcile(t.Context(), f.st, f.getenv, "demo", reconcileOptions{
 		childAlive: func(string) bool { return false }, cache: c,
 	})
@@ -149,7 +148,7 @@ func TestRunCacheDropsRemovedRunsAndProjects(t *testing.T) {
 	}
 
 	cacheLoad(t, c, f, f.runNew("ticket-001"))
-	c.retainProjects(map[string]store.Project{})
+	c.retainProjects(nil)
 	if len(c.entries) != 0 {
 		t.Fatalf("entries of an unregistered project remain: %v", c.entries)
 	}

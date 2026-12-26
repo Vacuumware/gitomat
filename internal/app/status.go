@@ -121,7 +121,7 @@ type DaemonStatus struct {
 // daemonStatus reads the daemon's liveness and drain marker. While a daemon
 // lives, every executing run on disk is one of its executing runs, because
 // its startup reconciliation ended any left over from an earlier process.
-func daemonStatus(st *store.Store) DaemonStatus {
+func daemonStatus(c *RunCache, st *store.Store) DaemonStatus {
 	var s DaemonStatus
 	// Without its lock file no daemon has ever run here; checking first keeps
 	// TryLock from creating the state directory.
@@ -135,14 +135,14 @@ func daemonStatus(st *store.Store) DaemonStatus {
 		return s
 	}
 	s.Draining = true
-	s.ExecutingRuns = executingRuns(st)
+	s.ExecutingRuns = executingRuns(c, st)
 	return s
 }
 
 // executingRuns counts the working and validating runs of every registered
 // project. What cannot be read is not counted; Status reports it as a
 // problem of its project.
-func executingRuns(st *store.Store) int {
+func executingRuns(c *RunCache, st *store.Store) int {
 	names, err := projectNames(st, "")
 	if err != nil {
 		return 0
@@ -154,7 +154,7 @@ func executingRuns(st *store.Store) int {
 			continue
 		}
 		for _, id := range runIDs {
-			if r, err := loadRun(st, name, id); err == nil && r != nil && r.state.Executing() {
+			if r, err := c.load(st, name, id); err == nil && r != nil && r.state.Executing() {
 				n++
 			}
 		}
@@ -224,6 +224,9 @@ func Status(ctx context.Context, st *store.Store, getenv func(string) string, pr
 	if err != nil {
 		return StatusResult{}, err
 	}
+	if project == "" {
+		runCacheOf(ctx).retainProjects(names)
+	}
 	res := StatusResult{Projects: []ProjectStatus{}}
 	for _, name := range names {
 		p, err := projectStatus(ctx, st, getenv, name, all, &res.Overall)
@@ -232,7 +235,7 @@ func Status(ctx context.Context, st *store.Store, getenv func(string) string, pr
 		}
 		res.Projects = append(res.Projects, p)
 	}
-	res.Daemon = daemonStatus(st)
+	res.Daemon = daemonStatus(runCacheOf(ctx), st)
 	res.Overall.addFaults(res.Projects, res.Daemon)
 	return res, nil
 }
@@ -306,11 +309,15 @@ func loadProject(ctx context.Context, st *store.Store, getenv func(string) strin
 	if err != nil {
 		return projectView{}, Errorf(CodeIO, "%v", err)
 	}
+	cache := runCacheOf(ctx)
+	if ticketID == "" {
+		cache.retainRuns(name, runIDs)
+	}
 	for _, id := range runIDs {
 		if ticketID != "" && store.TicketOfRun(id) != ticketID {
 			continue
 		}
-		r, err := loadRun(st, name, id)
+		r, err := cache.load(st, name, id)
 		if err != nil {
 			v.runs = append(v.runs, runView{id: id, err: err})
 			continue
@@ -436,7 +443,7 @@ func (d RunDetail) EvaluatorCount() int {
 
 // RunStatus reports one run in detail.
 func RunStatus(ctx context.Context, st *store.Store, getenv func(string) string, ref string) (RunDetail, error) {
-	r, err := openRun(st, ref)
+	r, err := openRun(runCacheOf(ctx), st, ref)
 	if err != nil {
 		return RunDetail{}, err
 	}
@@ -581,7 +588,7 @@ type RunDiffResult struct {
 
 // RunDiff returns the per-file patches of base_sha..head_sha.
 func RunDiff(ctx context.Context, st *store.Store, getenv func(string) string, ref string) (RunDiffResult, error) {
-	r, err := openRun(st, ref)
+	r, err := openRun(runCacheOf(ctx), st, ref)
 	if err != nil {
 		return RunDiffResult{}, err
 	}
@@ -604,7 +611,7 @@ type RunLogResult struct {
 
 // RunLog returns every event of the run.
 func RunLog(st *store.Store, ref string) (RunLogResult, error) {
-	r, err := openRun(st, ref)
+	r, err := openRun(nil, st, ref)
 	if err != nil {
 		return RunLogResult{}, err
 	}
@@ -621,13 +628,14 @@ func staleVerdict(e runstate.Event, head string) bool {
 	return e.Event == runstate.EvaluatorFinished && e.CommitSHA != head
 }
 
-// openRun loads the run named by a qualified <project>/<run-id>.
-func openRun(st *store.Store, ref string) (*run, error) {
+// openRun loads the run named by a qualified <project>/<run-id>, through c
+// unless it is nil.
+func openRun(c *RunCache, st *store.Store, ref string) (*run, error) {
 	runRef, err := parseRunRef(st, ref)
 	if err != nil {
 		return nil, err
 	}
-	r, err := loadRun(st, runRef.Project, runRef.ID)
+	r, err := c.load(st, runRef.Project, runRef.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -656,7 +664,9 @@ func ProjectHeads(ctx context.Context, st *store.Store, getenv func(string) stri
 	if err != nil {
 		return nil, err
 	}
-	daemon := daemonStatus(st)
+	cache := runCacheOf(ctx)
+	cache.retainProjects(names)
+	daemon := daemonStatus(cache, st)
 	var heads []ProjectHead
 	for _, name := range names {
 		p, _, err := projectRepo(st, getenv, name)

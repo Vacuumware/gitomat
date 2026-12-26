@@ -16,7 +16,7 @@ import (
 type reconcileOptions struct {
 	startup    bool
 	childAlive func(runID string) bool
-	cache      *runCache
+	cache      *RunCache
 }
 
 // cliReconcile is used outside the daemon's scheduler, where live runs may be

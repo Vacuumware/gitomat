@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -22,11 +23,14 @@ const defaultPollInterval = time.Second
 
 // DaemonOptions configures StartDaemon. Runners maps the runner names used in
 // workflows to implementations. A zero PollInterval means one second; it
-// paces both the scheduler and the stop check of running steps.
+// paces both the scheduler and the stop check of running steps. RunCache, if
+// set, is the cache the daemon shares with other readers of the same state
+// directory, such as the web handler; otherwise the daemon keeps its own.
 type DaemonOptions struct {
 	Runners      map[string]runner.Runner
 	PollInterval time.Duration
 	Log          io.Writer
+	RunCache     *RunCache
 }
 
 // Daemon is the only component that executes steps. It holds daemon.lock
@@ -41,7 +45,7 @@ type Daemon struct {
 	slots chan struct{}
 	wake  chan struct{}
 	// runs spares each poll from re-reading the runs that did not change.
-	runs *runCache
+	runs *RunCache
 
 	mu sync.Mutex
 	// active holds the runs a goroutine of this daemon is executing.
@@ -67,6 +71,9 @@ func StartDaemon(ctx context.Context, st *store.Store, getenv func(string) strin
 	if opts.Log == nil {
 		opts.Log = io.Discard
 	}
+	if opts.RunCache == nil {
+		opts.RunCache = NewRunCache()
+	}
 	cfg, settings, err := LoadSettings(st, getenv)
 	if err != nil {
 		return nil, err
@@ -87,7 +94,7 @@ func StartDaemon(ctx context.Context, st *store.Store, getenv func(string) strin
 		st: st, getenv: getenv, opts: opts, lock: lock,
 		slots:    make(chan struct{}, settings.MaxConcurrentSteps),
 		wake:     make(chan struct{}, 1),
-		runs:     newRunCache(),
+		runs:     opts.RunCache,
 		active:   map[string]bool{},
 		problems: map[string]string{},
 	}
@@ -293,7 +300,7 @@ func (d *Daemon) schedule(ctx context.Context, wg *sync.WaitGroup) {
 // call for, and returns the schedulable runs of all of them, oldest first.
 func (d *Daemon) reconcileAll(ctx context.Context, cfg *store.Config, startup bool) []*run {
 	var queued []*run
-	d.runs.retainProjects(cfg.Projects)
+	d.runs.retainProjects(slices.Collect(maps.Keys(cfg.Projects)))
 	for name := range cfg.Projects {
 		l, err := d.st.LockProject(name)
 		d.report("lock "+name, err)

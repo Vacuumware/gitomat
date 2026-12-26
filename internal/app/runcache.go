@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -11,13 +12,31 @@ import (
 	"github.com/vacuumware/gitomat/internal/store"
 )
 
-// runCache keeps the replayed state of runs across daemon polls, so that a
-// poll re-reads only the runs whose events.jsonl or workflow.md changed. A
-// file is taken as unchanged while its size and modification time are.
-type runCache struct {
+// RunCache keeps the replayed state of runs across daemon polls and web
+// requests, so that each re-reads only the runs whose events.jsonl or
+// workflow.md changed. A file is taken as unchanged while its size and
+// modification time are. A RunCache serves the runs of one state directory
+// and is safe for concurrent use.
+type RunCache struct {
 	mu sync.Mutex
 	// entries maps project → run ID → cached run.
 	entries map[string]map[string]cachedRun
+}
+
+type runCacheKey struct{}
+
+// WithRunCache returns ctx carrying c, which the run reads of this package
+// called with that context then use. The cache rides on the context rather
+// than on every read function's parameters because it never changes what a
+// read returns, only how fast; the one-shot CLI simply goes without.
+func WithRunCache(ctx context.Context, c *RunCache) context.Context {
+	return context.WithValue(ctx, runCacheKey{}, c)
+}
+
+// runCacheOf returns the cache ctx carries, or nil, which reads from disk.
+func runCacheOf(ctx context.Context) *RunCache {
+	c, _ := ctx.Value(runCacheKey{}).(*RunCache)
+	return c
 }
 
 type cachedRun struct {
@@ -33,8 +52,9 @@ type fileStamp struct {
 	modTime time.Time
 }
 
-func newRunCache() *runCache {
-	return &runCache{entries: map[string]map[string]cachedRun{}}
+// NewRunCache returns an empty cache.
+func NewRunCache() *RunCache {
+	return &RunCache{entries: map[string]map[string]cachedRun{}}
 }
 
 func stampFile(path string) (fileStamp, error) {
@@ -52,7 +72,7 @@ func stampFile(path string) (fileStamp, error) {
 // cache always reads from disk. Errors and runs without events are not
 // cached. The files are stamped before they are read, so a write racing the
 // read leaves a stamp that the next load sees as changed.
-func (c *runCache) load(st *store.Store, project, runID string) (*run, error) {
+func (c *RunCache) load(st *store.Store, project, runID string) (*run, error) {
 	if c == nil {
 		return loadRun(st, project, runID)
 	}
@@ -87,7 +107,7 @@ func (c *runCache) load(st *store.Store, project, runID string) (*run, error) {
 }
 
 // retainRuns drops the cached runs of project that are not in runIDs.
-func (c *runCache) retainRuns(project string, runIDs []string) {
+func (c *RunCache) retainRuns(project string, runIDs []string) {
 	if c == nil {
 		return
 	}
@@ -104,15 +124,15 @@ func (c *runCache) retainRuns(project string, runIDs []string) {
 	}
 }
 
-// retainProjects drops the cached runs of projects not in projects.
-func (c *runCache) retainProjects(projects map[string]store.Project) {
+// retainProjects drops the cached runs of projects not in names.
+func (c *RunCache) retainProjects(names []string) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for name := range c.entries {
-		if _, ok := projects[name]; !ok {
+		if !slices.Contains(names, name) {
 			delete(c.entries, name)
 		}
 	}
