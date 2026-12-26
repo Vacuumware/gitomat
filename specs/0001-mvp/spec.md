@@ -12,7 +12,7 @@ This spec owns the state layout, IDs, config, locks, crash recovery, Git safety,
 - Dependencies: Go standard library (Go ≥ 1.24 for `os.OpenInRoot`) plus `go.yaml.in/yaml/v3` and `github.com/yuin/goldmark`. All YAML is decoded with `decoder.KnownFields(true)`. goldmark is used only for safe server-side Markdown rendering with raw HTML disabled (0003 §6). Direct and transitive dependencies must be MIT, BSD, Apache-2.0, or ISC.
 - Plain `flake.nix` dev shell (Go, golangci-lint). `gm` itself must build with plain `go build` and needs no Nix at runtime.
 - Runtime tools on the VM: `git` ≥ 2.40 (for `git merge-tree --write-tree`), `claude`, `codex`, `bubblewrap` (for the Codex sandbox).
-- Target: Linux, 1 vCPU / 1 GB RAM + swap. `gm up` runs as a `systemd --user` service with default cgroup cleanup (`KillMode=control-group`). `contrib/systemd/gitomat.service` is the reference unit (`Type=simple`, `Restart=always`, `RestartSec=1`, `ExecReload` sending `SIGUSR1` for a graceful drain (0005), `TimeoutStopSec=30`, explicit `PATH`); `contrib/README.md` covers lingering, logs, binary upgrades (`systemctl --user reload gitomat`), and notifications.
+- Target: Linux, 1 vCPU / 1 GB RAM + swap. `gm up` runs as a `systemd --user` service with cgroup cleanup after it exits (`KillMode=mixed`). `contrib/systemd/gitomat.service` is the reference unit (`Type=simple`, `Restart=on-failure`, `RestartSec=1`, `TimeoutStopSec=infinity` so a stop can drain (0005), explicit `PATH`); `contrib/README.md` covers lingering, logs, binary upgrades (`systemctl --user restart gitomat`, which drains), force-stop, and notifications.
 - Code style (`AGENTS.md`): clean, idiomatic, self-explanatory Go prioritizing readability; comments explain only current state and non-obvious "why" — never restate obvious code or include chat/history.
 - Single data path: CLI (`--json`) and web UI call the same internal Go functions and structs for reads, actions, diffs, and eligibility checks. Ports & Adapters boundaries follow `AGENTS.md`.
 
@@ -252,7 +252,7 @@ All crash repairs live in one deterministic, idempotent reconciliation function 
 3. At the start of every mutating CLI/web path (under `project.lock`), excluding step 1 below since live runs may be executing under `gm up`.
 
 Deterministic checks (locks in the order of §3.4):
-1. **Interrupted runs** (daemon startup only): any run that is `working` or `validating` gets `run_ended` with outcome `error` and reason `interrupted`, so it can be resumed (`gm run resume`). It is never replayed automatically, and `waiting` runs simply stay queued. **Never kill saved PIDs/PGIDs from disk** (PID reuse risk); rely on `systemd` cgroup cleanup (`KillMode=control-group`) when `gm up` stops or restarts. Its worktree is kept.
+1. **Interrupted runs** (daemon startup only): any run that is `working` or `validating` gets `run_ended` with outcome `error` and reason `interrupted`, so it can be resumed (`gm run resume`). It is never replayed automatically, and `waiting` runs simply stay queued. **Never kill saved PIDs/PGIDs from disk** (PID reuse risk); rely on `systemd` cgroup cleanup (`KillMode=mixed`, 0005 §6) when `gm up` stops or restarts. Its worktree is kept.
 2. **Half-finished supersede**: a committed child `run_queued` logically supersedes its parent. If a child run's `run_queued` names `parent_run_id: P` and `P` is neither busy nor final, append `run_superseded` (`superseded_by: child`) to `P`. This repair runs before either run can be acted on or scheduled.
 3. **Unresolved landing**: for each `merging` run, take the last `land_requested` (`expected_branch_sha`, `squash_sha`), acquire `branch.lock`, and inspect `refs/heads/<branch>`:
    - If `squash_sha` equals `refs/heads/<branch>` **or** is an ancestor of it: the squash commit already landed; append `merged` (`merged_sha: squash_sha`).
@@ -525,7 +525,7 @@ Evaluators never receive sibling verdicts, prior-round verdicts, or prior conver
 **6. `gm up [--listen <addr>]`**
 - Listen address: `--listen`, else `GM_LISTEN`, else `config.listen`.
 - Startup: acquire `daemon.lock`, run reconciliation (§3.5), start the HTTP server.
-- Foreground loop: poll `runs/` every 1 s, execute waiting runs under the shared semaphore, send notifications (§2.3), serve the web UI. Stopped cleanly by `SIGINT`/`SIGTERM` (Ctrl+C or `systemd`): running steps are killed and their runs end in `error` (`interrupted`) at the next start. `SIGUSR1` (`systemctl --user reload`) drains instead: no new claims, executing runs finish, then exit `0` (0005 §2–§3).
+- Foreground loop: poll `runs/` every 1 s, execute waiting runs under the shared semaphore, send notifications (§2.3), serve the web UI. The first `SIGINT` or `SIGTERM` (Ctrl+C or `systemctl --user stop`/`restart`) drains: no new claims, executing runs and in-flight web merges finish, a final pass runs, then exit `0`. A second `SIGINT` or `SIGTERM` force-stops at once: running steps are killed and their runs end in `error` (`interrupted`) at the next start (0005 §2–§3).
 
 Web UI → CLI mapping (1-to-1): **Merge** → `gm run merge`; **Comment & revise** → `gm run revise`; **Update & re-check** → `gm run update`; **Resume** → `gm run resume`; **Cancel** → `gm run stop`.
 
@@ -599,7 +599,7 @@ Coverage mapped to `intent.md` success criteria:
 6. **Parity**: same Go functions; compare JSON status vs rendered data for identical fixtures.
 7. **Recovery, interleaving & bounds**:
    - Daemon restart with working/validating/waiting runs (interrupted run ends `error` (`interrupted`) without killing PIDs, worktree kept, resumable; waiting runs survive).
-   - Graceful drain on `SIGUSR1` (0005 §8).
+   - Graceful drain on the first `SIGINT`/`SIGTERM`, force-stop on the second (0005 §8).
    - Partial non-`\n`-terminated JSONL tail truncated cleanly under lock; event lines > 64 KiB read correctly.
    - Concurrent scheduler claim vs `gm run stop`; concurrent duplicate `gm run new` on same ticket.
    - Crash after child `run_queued` before parent `run_superseded` (interrupted supersession) → repaired on reconciliation; crash after archived-ref creation before `run_queued` → run ignored, ID not reused.
