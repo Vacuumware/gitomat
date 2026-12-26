@@ -172,7 +172,7 @@ func checkUpdatedTicket(t *testing.T, h *harness, merged string) {
 			"run              demo/001-001\n", "state            superseded\n", "superseded_by    → 002\n", "ticket           demo/001\n",
 		}},
 		{[]string{"status", "demo/001-002"}, []string{"parent_run       ← 001 (update)\n"}},
-		{[]string{"ticket", "list"}, []string{"demo/001  closed  quick "}},
+		{[]string{"ticket", "list"}, []string{"demo/001  closed             quick "}},
 		{[]string{"ticket", "show", "demo/001"}, []string{
 			"phase       closed\nsteps       002: implement passed, test passed, review passed\n", "\n\nRUN  STATE ", "\n002  merged      quick ", "\n001  superseded  quick ", "  ← 001 (update); merged as " + merged + "\n",
 		}},

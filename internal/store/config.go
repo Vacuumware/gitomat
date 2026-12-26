@@ -103,11 +103,14 @@ func (n Notify) EffectiveTimeout() time.Duration {
 	return time.Duration(n.Timeout)
 }
 
+// Project is a registered project. CurrentMilestone is set only by editing
+// config.yaml and only affects how the web UI groups open tickets.
 type Project struct {
-	RepoPath        string   `yaml:"repo_path"`
-	Branch          string   `yaml:"branch"`
-	DefaultWorkflow string   `yaml:"default_workflow,omitempty"`
-	ProtectedPaths  []string `yaml:"protected_paths,omitempty"`
+	RepoPath         string   `yaml:"repo_path"`
+	Branch           string   `yaml:"branch"`
+	DefaultWorkflow  string   `yaml:"default_workflow,omitempty"`
+	ProtectedPaths   []string `yaml:"protected_paths,omitempty"`
+	CurrentMilestone string   `yaml:"current_milestone,omitempty"`
 }
 
 // Workflow returns the project's default workflow name, "default" if unset.
@@ -251,6 +254,11 @@ func validateProject(name string, p Project) error {
 			return configErrorf("projects.%s.protected_paths: %v", name, err)
 		}
 	}
+	if p.CurrentMilestone != "" {
+		if err := CheckMilestone(p.CurrentMilestone); err != nil {
+			return configErrorf("projects.%s.current_milestone: %v", name, err)
+		}
+	}
 	return nil
 }
 
@@ -351,7 +359,7 @@ func validOriginPort(port string) bool {
 
 // DecodeConfig strictly decodes config.yaml: unknown keys, wrong types,
 // non-integer scalars in integer fields, explicitly empty default_workflow,
-// notify.command, notify.on, and notify.timeout values, non-string elements in
+// current_milestone, notify.command, notify.on, and notify.timeout values, non-string elements in
 // those notify lists, merge keys that supply notify values, and multiple YAML
 // documents are rejected. It does not run Validate.
 func DecodeConfig(data []byte) (*Config, error) {
@@ -384,7 +392,7 @@ func DecodeConfig(data []byte) (*Config, error) {
 // checkConfigScalars enforces what struct decoding cannot see: the YAML
 // decoder truncates floats such as 1.5 into int fields, turns numbers and
 // booleans in string lists into strings and drops nulls from them, and an
-// explicitly empty default_workflow or notify value passes for an omitted one
+// explicitly empty default_workflow, current_milestone, or notify value passes for an omitted one
 // once decoded.
 func checkConfigScalars(doc *yaml.Node) error {
 	root := resolveNode(doc)
@@ -413,6 +421,10 @@ func checkConfigScalars(doc *yaml.Node) error {
 		n := mappingValue(projects.Content[i+1], "default_workflow")
 		if n != nil && (n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" || n.Value == "") {
 			return fmt.Errorf("line %d: projects.%s.default_workflow must be a non-empty workflow name when set", n.Line, name)
+		}
+		n = mappingValue(projects.Content[i+1], "current_milestone")
+		if n != nil && (n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" || n.Value == "") {
+			return fmt.Errorf("line %d: projects.%s.current_milestone must be a non-empty milestone when set", n.Line, name)
 		}
 	}
 	return nil

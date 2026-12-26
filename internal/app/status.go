@@ -293,6 +293,7 @@ func projectStatusOf(ctx context.Context, name string, p projectView, all bool, 
 // branch and its runs in ascending order. branchSHA is "" if branchErr is set.
 type projectView struct {
 	repo, branch, branchSHA string
+	currentMilestone        string
 	branchErr               error
 	runs                    []runView
 }
@@ -316,7 +317,7 @@ func loadProject(ctx context.Context, st *store.Store, getenv func(string) strin
 	if err != nil {
 		return projectView{}, err
 	}
-	v := projectView{repo: repo, branch: p.Branch}
+	v := projectView{repo: repo, branch: p.Branch, currentMilestone: p.CurrentMilestone}
 	v.branchSHA, v.branchErr = branchTip(ctx, repo, name, p)
 
 	runIDs, err := st.ListRunIDs(name)

@@ -140,14 +140,14 @@ func TestTicketListShowDelete(t *testing.T) {
 		t.Fatalf("repeat delete = %+v, %v", res, err)
 	}
 
-	list, err := TicketList(ctx, st, getenv, "demo")
+	list, err := TicketList(ctx, st, getenv, "demo", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(list.Tickets) != 2 || list.Tickets[0].TicketID != "ticket-001" || list.Tickets[1].TicketID != "ticket-003" {
 		t.Fatalf("list = %+v", list)
 	}
-	all, err := TicketList(ctx, st, getenv, "")
+	all, err := TicketList(ctx, st, getenv, "", nil)
 	if err != nil || len(all.Tickets) != 2 {
 		t.Fatalf("list all = %+v, %v", all, err)
 	}
@@ -219,15 +219,15 @@ func TestTicketRefErrors(t *testing.T) {
 		_, err = TicketDelete(context.Background(), st, getenv, ref)
 		wantCode(t, err, code)
 	}
-	_, err := TicketList(context.Background(), st, getenv, "nope")
+	_, err := TicketList(context.Background(), st, getenv, "nope", nil)
 	wantCode(t, err, CodeNotFound)
-	_, err = TicketList(context.Background(), st, getenv, "Bad!")
+	_, err = TicketList(context.Background(), st, getenv, "Bad!", nil)
 	wantCode(t, err, CodeUsage)
 }
 
 func TestTicketListEmpty(t *testing.T) {
 	st, getenv := newStore(t)
-	res, err := TicketList(context.Background(), st, getenv, "")
+	res, err := TicketList(context.Background(), st, getenv, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestTicketBoardMatchesHeadsAndList(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		list, listErr := TicketList(ctx, f.st, f.getenv, project)
+		list, listErr := TicketList(ctx, f.st, f.getenv, project, nil)
 		board, err := TicketBoard(ctx, f.st, f.getenv, project)
 		if listErr != nil {
 			if err == nil || AsError(err).Code != AsError(listErr).Code {
@@ -291,7 +291,7 @@ func TestTicketBoardMatchesHeadsAndList(t *testing.T) {
 
 func (f *runFixture) ticketList() TicketListResult {
 	f.t.Helper()
-	res, err := TicketList(context.Background(), f.st, f.getenv, "demo")
+	res, err := TicketList(context.Background(), f.st, f.getenv, "demo", nil)
 	if err != nil {
 		f.t.Fatal(err)
 	}

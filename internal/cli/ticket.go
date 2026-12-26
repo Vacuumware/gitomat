@@ -72,12 +72,14 @@ func runTicketNew(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
+	milestone, _ := inv.args.value("milestone")
 	t, err := app.TicketNew(inv.ctx, st, inv.getenv, app.TicketNewRequest{
-		Project:  inv.args.positional[0],
-		Title:    title,
-		Body:     body,
-		Workflow: workflow,
-		Actor:    actor,
+		Project:   inv.args.positional[0],
+		Title:     title,
+		Body:      body,
+		Workflow:  workflow,
+		Milestone: milestone,
+		Actor:     actor,
 	})
 	if err != nil {
 		return output{}, err
@@ -94,7 +96,13 @@ func runTicketList(inv *invocation) (output, error) {
 	if len(inv.args.positional) == 1 {
 		project = inv.args.positional[0]
 	}
-	res, err := app.TicketList(inv.ctx, st, inv.getenv, project)
+	// A given --milestone filters even when empty, which selects the tickets
+	// without a milestone.
+	var milestone *string
+	if m, ok := inv.args.value("milestone"); ok {
+		milestone = &m
+	}
+	res, err := app.TicketList(inv.ctx, st, inv.getenv, project, milestone)
 	if err != nil {
 		return output{}, err
 	}
@@ -107,9 +115,9 @@ func ticketListText(res app.TicketListResult) string {
 		b.WriteString("(no tickets)\n")
 	} else {
 		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "TICKET\tPHASE\tWORKFLOW\tCREATED_BY\tTITLE")
+		fmt.Fprintln(w, "TICKET\tPHASE\tMILESTONE\tWORKFLOW\tCREATED_BY\tTITLE")
 		for _, t := range res.Tickets {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", t.Handle(), t.Phase, orNone(t.Workflow), orNone(t.CreatedBy), t.Title)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", t.Handle(), t.Phase, t.Milestone, orNone(t.Workflow), orNone(t.CreatedBy), t.Title)
 		}
 		w.Flush()
 	}
@@ -152,6 +160,9 @@ func ticketText(t app.TicketDetail) string {
 	fmt.Fprintf(&b, "ticket      %s%s\n", t.Handle(), marker)
 	fmt.Fprintf(&b, "title       %s\n", t.Title)
 	fmt.Fprintf(&b, "phase       %s\n", t.Phase)
+	if t.Milestone != "" {
+		fmt.Fprintf(&b, "milestone   %s\n", t.Milestone)
+	}
 	if p := t.Progress; p != nil {
 		steps := make([]string, len(p.Steps))
 		for i, s := range p.Steps {
@@ -193,4 +204,28 @@ func runTicketDelete(inv *invocation) (output, error) {
 		text += " (already deleted)"
 	}
 	return output{data: res, text: text + "\n"}, nil
+}
+
+func runTicketEdit(inv *invocation) (output, error) {
+	milestone, ok := inv.args.value("milestone")
+	if !ok {
+		return output{}, usageErrorf("gm ticket edit: --milestone is required (--milestone \"\" clears it)")
+	}
+	actor, err := resolveActor(inv)
+	if err != nil {
+		return output{}, err
+	}
+	st, err := openStore(inv)
+	if err != nil {
+		return output{}, err
+	}
+	res, err := app.TicketEdit(inv.ctx, st, inv.getenv, inv.args.positional[0], milestone, actor)
+	if err != nil {
+		return output{}, err
+	}
+	shown := res.Milestone
+	if shown == "" {
+		shown = "cleared"
+	}
+	return output{data: res, text: "milestone " + handle(res.Project, res.TicketID) + " " + shown + "\n"}, nil
 }

@@ -285,9 +285,9 @@ func TestTicketLifecyclePlain(t *testing.T) {
 	h.run("ticket", "new", "demo", "--title", "Second", "--workflow", "feature")
 
 	r = h.run("ticket", "list", "demo")
-	want := "TICKET    PHASE        WORKFLOW  CREATED_BY  TITLE\n" +
-		"demo/001  not_started  default   op          First ticket\n" +
-		"demo/002  not_started  feature   op          Second\n"
+	want := "TICKET    PHASE        MILESTONE  WORKFLOW  CREATED_BY  TITLE\n" +
+		"demo/001  not_started             default   op          First ticket\n" +
+		"demo/002  not_started             feature   op          Second\n"
 	if r.code != 0 || r.stdout != want {
 		t.Fatalf("list:\n%s\nwant:\n%s", r.stdout, want)
 	}
@@ -334,9 +334,9 @@ func TestInvalidTicketFileCLI(t *testing.T) {
 	}
 
 	r := h.run("ticket", "list")
-	want := "TICKET    PHASE        WORKFLOW  CREATED_BY  TITLE\n" +
-		"demo/001  not_started  -         -           ticket-001\n" +
-		"demo/002  not_started  default   op          Fine\n" +
+	want := "TICKET    PHASE        MILESTONE  WORKFLOW  CREATED_BY  TITLE\n" +
+		"demo/001  not_started             -         -           ticket-001\n" +
+		"demo/002  not_started             default   op          Fine\n" +
 		"problem     invalid ticket " + path + ": "
 	if r.code != 0 || !strings.HasPrefix(r.stdout, want) {
 		t.Fatalf("list: exit %d\n%s\nwant:\n%s", r.code, r.stdout, want)
@@ -407,6 +407,10 @@ func TestTicketWorkerGuard(t *testing.T) {
 	if r.code != 2 || r.errorCode(t) != "worker_forbidden" {
 		t.Fatalf("delete: exit %d %s", r.code, r.stdout)
 	}
+	r = h.run("ticket", "edit", "demo/ticket-001", "--milestone", "v0.3", "--actor", "op", "--json")
+	if r.code != 2 || r.errorCode(t) != "worker_forbidden" {
+		t.Fatalf("edit: exit %d %s", r.code, r.stdout)
+	}
 	// Read-only ticket commands still work inside a worker.
 	r = h.run("ticket", "list", "demo", "--json")
 	if tickets := r.data(t)["tickets"].([]any); len(tickets) != 1 {
@@ -415,5 +419,8 @@ func TestTicketWorkerGuard(t *testing.T) {
 	r = h.run("ticket", "show", "demo/ticket-001", "--json")
 	if _, deleted := r.data(t)["deleted"]; deleted {
 		t.Fatalf("guarded delete must not have deleted the ticket: %s", r.stdout)
+	}
+	if _, edited := r.data(t)["milestone"]; edited {
+		t.Fatalf("guarded edit must not have set a milestone: %s", r.stdout)
 	}
 }

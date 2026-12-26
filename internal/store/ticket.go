@@ -29,13 +29,14 @@ type TicketError struct {
 func (e *TicketError) Error() string { return fmt.Sprintf("invalid ticket %s: %s", e.Path, e.Msg) }
 
 // Ticket is a ticket file: strict YAML frontmatter plus a free-form Markdown
-// body. Deleted is written only when true.
+// body. Milestone is written only when set and Deleted only when true.
 type Ticket struct {
 	ID        string    `yaml:"id"`
 	Title     string    `yaml:"title"`
 	Workflow  string    `yaml:"workflow"`
 	CreatedAt time.Time `yaml:"created_at"`
 	CreatedBy string    `yaml:"created_by"`
+	Milestone string    `yaml:"milestone,omitempty"`
 	Deleted   bool      `yaml:"deleted,omitempty"`
 	Body      string    `yaml:"-"`
 }
@@ -53,6 +54,9 @@ func (t Ticket) Validate() error {
 		return errors.New("created_at is required")
 	case !ids.ValidActor(t.CreatedBy):
 		return fmt.Errorf("created_by %q must match ^[A-Za-z0-9._-]{1,64}$", t.CreatedBy)
+	}
+	if t.Milestone != "" {
+		return CheckMilestone(t.Milestone)
 	}
 	return nil
 }
@@ -106,6 +110,9 @@ func DecodeTicket(path string, data []byte) (Ticket, error) {
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return fail("frontmatter must contain exactly one YAML document")
 	}
+	if err := checkMilestoneScalar(front); err != nil {
+		return fail("%v", err)
+	}
 	if err := t.Validate(); err != nil {
 		return fail("%v", err)
 	}
@@ -114,6 +121,21 @@ func DecodeTicket(path string, data []byte) (Ticket, error) {
 	}
 	t.Body = body
 	return t, nil
+}
+
+// checkMilestoneScalar requires a milestone key, when present, to hold a
+// non-empty string, because an empty or null value decodes the same as an
+// omitted key and numbers would silently become strings.
+func checkMilestoneScalar(front string) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(front), &doc); err != nil || len(doc.Content) != 1 {
+		return err
+	}
+	n := mappingValue(doc.Content[0], "milestone")
+	if n != nil && (n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" || n.Value == "") {
+		return fmt.Errorf("line %d: milestone must be a non-empty string when set; omit the key for a ticket without one", n.Line)
+	}
+	return nil
 }
 
 // splitFrontmatter separates "---\n<yaml>---\n[\n]<body>". The single blank

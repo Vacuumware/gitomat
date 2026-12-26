@@ -334,10 +334,8 @@ func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.
 // steps and 1 otherwise, so that what runs right now tops the In progress group
 // above waiting work. Only an In progress ticket can have such a run.
 func executingRank(t app.TicketDetail) int {
-	for _, r := range t.Runs {
-		if slices.Contains(t.OpenRuns, r.RunID) && (runstate.State{Status: r.State}).Executing() {
-			return 0
-		}
+	if t.Executing() {
+		return 0
 	}
 	return 1
 }

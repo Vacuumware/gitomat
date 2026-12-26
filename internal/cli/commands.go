@@ -19,7 +19,7 @@ type command struct {
 
 // groups lists the subcommands of top-level commands that have them.
 var groups = map[string][]string{
-	"ticket":   {"new", "list", "show", "delete"},
+	"ticket":   {"new", "list", "show", "edit", "delete"},
 	"workflow": {"list", "show", "explain"},
 	"run":      {"new", "merge", "resume", "revise", "update", "approve", "stop"},
 }
@@ -34,17 +34,23 @@ var commands = map[string]*command{
 		maxArgs:  1, mutating: true, run: runInit,
 	},
 	"ticket new": {
-		synopsis: "gm ticket new <project> --title <text> [--body <md> | --body -] [--workflow <name>] [--actor <name>]",
-		flags:    flagSpec{"title": true, "body": true, "workflow": true, "actor": true},
+		synopsis: "gm ticket new <project> --title <text> [--body <md> | --body -] [--workflow <name>] [--milestone <m>] [--actor <name>]",
+		flags:    flagSpec{"title": true, "body": true, "workflow": true, "milestone": true, "actor": true},
 		minArgs:  1, maxArgs: 1, mutating: true, run: runTicketNew,
 	},
 	"ticket list": {
-		synopsis: "gm ticket list [<project>]",
+		synopsis: "gm ticket list [<project>] [--milestone <m>]",
+		flags:    flagSpec{"milestone": true},
 		maxArgs:  1, run: runTicketList,
 	},
 	"ticket show": {
 		synopsis: "gm ticket show <project>/<ticket-id>",
 		minArgs:  1, maxArgs: 1, run: runTicketShow,
+	},
+	"ticket edit": {
+		synopsis: "gm ticket edit <project>/<ticket-id> --milestone <m> [--actor <name>]",
+		flags:    flagSpec{"milestone": true, "actor": true},
+		minArgs:  1, maxArgs: 1, mutating: true, run: runTicketEdit,
 	},
 	"ticket delete": {
 		synopsis: "gm ticket delete <project>/<ticket-id>",

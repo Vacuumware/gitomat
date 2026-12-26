@@ -17,7 +17,8 @@ import (
 )
 
 // Ticket is the shared read model of a ticket for the CLI and web adapters
-// (spec §6.1). Deleted appears in JSON only for soft-deleted tickets.
+// (spec §6.1). Milestone appears in JSON only when set, and Deleted only for
+// soft-deleted tickets.
 type Ticket struct {
 	Project   string    `json:"project"`
 	TicketID  string    `json:"ticket_id"`
@@ -25,6 +26,7 @@ type Ticket struct {
 	Workflow  string    `json:"workflow"`
 	CreatedAt time.Time `json:"created_at"`
 	CreatedBy string    `json:"created_by"`
+	Milestone string    `json:"milestone,omitempty"`
 	Body      string    `json:"body"`
 	Deleted   bool      `json:"deleted,omitempty"`
 }
@@ -35,18 +37,19 @@ func (t Ticket) Handle() string { return ids.Ref{Project: t.Project, ID: t.Ticke
 func ticketView(project string, t store.Ticket) Ticket {
 	return Ticket{
 		Project: project, TicketID: t.ID, Title: t.Title, Workflow: t.Workflow,
-		CreatedAt: t.CreatedAt.UTC(), CreatedBy: t.CreatedBy, Body: t.Body, Deleted: t.Deleted,
+		CreatedAt: t.CreatedAt.UTC(), CreatedBy: t.CreatedBy, Milestone: t.Milestone, Body: t.Body, Deleted: t.Deleted,
 	}
 }
 
 // TicketNewRequest creates a ticket. Empty Workflow means the project's
-// default_workflow.
+// default_workflow, and empty Milestone means none.
 type TicketNewRequest struct {
-	Project  string
-	Title    string
-	Body     string
-	Workflow string
-	Actor    string
+	Project   string
+	Title     string
+	Body      string
+	Workflow  string
+	Milestone string
+	Actor     string
 }
 
 // TicketNew validates the request, checks that the workflow is committed on
@@ -62,6 +65,11 @@ func TicketNew(ctx context.Context, st *store.Store, getenv func(string) string,
 	}
 	if strings.IndexFunc(title, unicode.IsControl) >= 0 {
 		return Ticket{}, Errorf(CodeValidation, "ticket title must be a single line without control characters")
+	}
+	if req.Milestone != "" {
+		if err := store.CheckMilestone(req.Milestone); err != nil {
+			return Ticket{}, Errorf(CodeValidation, "%v", err)
+		}
 	}
 	if !ids.ValidProject(req.Project) {
 		return Ticket{}, Errorf(CodeUsage, "invalid project name %q", req.Project)
@@ -94,6 +102,7 @@ func TicketNew(ctx context.Context, st *store.Store, getenv func(string) string,
 		Workflow:  workflow,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 		CreatedBy: req.Actor,
+		Milestone: req.Milestone,
 		Body:      req.Body,
 	})
 	if err != nil {
@@ -245,11 +254,12 @@ func loadTicket(st *store.Store, ref ids.Ref, runs []runView) (TicketDetail, err
 // TicketProject is a project whose tickets are listed. FailedWorktrees counts
 // all its runs, including those of deleted tickets.
 type TicketProject struct {
-	Project         string   `json:"project"`
-	Branch          string   `json:"branch"`
-	BranchSHA       string   `json:"branch_sha"`
-	FailedWorktrees int      `json:"failed_worktrees"`
-	Problems        []string `json:"problems,omitempty"`
+	Project          string   `json:"project"`
+	Branch           string   `json:"branch"`
+	BranchSHA        string   `json:"branch_sha"`
+	CurrentMilestone string   `json:"current_milestone,omitempty"`
+	FailedWorktrees  int      `json:"failed_worktrees"`
+	Problems         []string `json:"problems,omitempty"`
 }
 
 // TicketListResult is the payload of `gm ticket list`.
@@ -259,8 +269,15 @@ type TicketListResult struct {
 }
 
 // TicketList returns the non-deleted tickets of one project, or of every
-// registered project in name order when project is empty.
-func TicketList(ctx context.Context, st *store.Store, getenv func(string) string, project string) (TicketListResult, error) {
+// registered project in name order when project is empty. A non-nil milestone
+// keeps only the tickets with exactly that milestone, or those without one if
+// it is empty; it filters tickets only, never projects or their problems.
+func TicketList(ctx context.Context, st *store.Store, getenv func(string) string, project string, milestone *string) (TicketListResult, error) {
+	if milestone != nil && *milestone != "" {
+		if err := store.CheckMilestone(*milestone); err != nil {
+			return TicketListResult{}, Errorf(CodeValidation, "%v", err)
+		}
+	}
 	names, err := projectNames(st, project)
 	if err != nil {
 		return TicketListResult{}, err
@@ -276,13 +293,20 @@ func TicketList(ctx context.Context, st *store.Store, getenv func(string) string
 		if err != nil {
 			return TicketListResult{}, err
 		}
-		res.Tickets = append(res.Tickets, tickets...)
+		for _, t := range tickets {
+			if milestone == nil || t.Milestone == *milestone {
+				res.Tickets = append(res.Tickets, t)
+			}
+		}
 	}
 	return res, nil
 }
 
 func ticketProject(name string, v projectView) TicketProject {
-	p := TicketProject{Project: name, Branch: v.branch, BranchSHA: v.branchSHA, FailedWorktrees: v.failedWorktrees()}
+	p := TicketProject{
+		Project: name, Branch: v.branch, BranchSHA: v.branchSHA,
+		CurrentMilestone: v.currentMilestone, FailedWorktrees: v.failedWorktrees(),
+	}
 	if v.branchErr != nil {
 		p.Problems = append(p.Problems, v.branchErr.Error())
 	}
@@ -378,6 +402,57 @@ func TicketDelete(ctx context.Context, st *store.Store, getenv func(string) stri
 	t.Deleted = true
 	if err := st.WriteTicket(r.Project, t); err != nil {
 		return TicketDeleteResult{}, Errorf(CodeIO, "write ticket: %v", err)
+	}
+	return res, nil
+}
+
+// TicketEditResult is the payload of `gm ticket edit`. Milestone is "" when
+// the ticket has none.
+type TicketEditResult struct {
+	Project    string `json:"project"`
+	TicketID   string `json:"ticket_id"`
+	Milestone  string `json:"milestone"`
+	Idempotent bool   `json:"idempotent"`
+}
+
+// TicketEdit sets a ticket's milestone, or clears it when milestone is empty,
+// by rewriting its frontmatter atomically under project.lock. Runs freeze a
+// copy of the ticket when queued, so busy runs neither block an edit nor see
+// it. Setting the milestone the ticket already has succeeds as idempotent
+// without writing. It touches no Git refs, worktrees, or runs.
+func TicketEdit(ctx context.Context, st *store.Store, getenv func(string) string, ref, milestone, actor string) (TicketEditResult, error) {
+	if !ids.ValidActor(actor) {
+		return TicketEditResult{}, actorRequired(actor)
+	}
+	if milestone != "" {
+		if err := store.CheckMilestone(milestone); err != nil {
+			return TicketEditResult{}, Errorf(CodeValidation, "%v", err)
+		}
+	}
+	r, err := parseTicketRef(st, ref)
+	if err != nil {
+		return TicketEditResult{}, err
+	}
+	l, err := st.LockProject(r.Project)
+	if err != nil {
+		return TicketEditResult{}, Errorf(CodeIO, "%v", err)
+	}
+	defer l.Release()
+
+	t, err := st.ReadTicket(r.Project, r.ID)
+	if err != nil {
+		return TicketEditResult{}, ticketStoreError(err)
+	}
+	if t.Deleted {
+		return TicketEditResult{}, Errorf(CodeTicketDeleted, "%s is deleted", r.Handle())
+	}
+	res := TicketEditResult{Project: r.Project, TicketID: r.ID, Milestone: milestone, Idempotent: t.Milestone == milestone}
+	if res.Idempotent {
+		return res, nil
+	}
+	t.Milestone = milestone
+	if err := st.WriteTicket(r.Project, t); err != nil {
+		return TicketEditResult{}, Errorf(CodeIO, "write ticket: %v", err)
 	}
 	return res, nil
 }

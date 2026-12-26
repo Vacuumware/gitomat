@@ -273,6 +273,7 @@ func testWorkerGuard(t *testing.T, value string) {
 		{"up"},
 		{"ticket", "new", "demo", "--title", "x"},
 		{"ticket", "delete", "demo/ticket-001"},
+		{"ticket", "edit", "demo/ticket-001", "--milestone", "v0.3", "--actor", "op"},
 		{"run", "new", "demo/ticket-001"},
 		{"run", "revise", "demo/ticket-001-run-001", "--sha", "abcdef1", "--comment", "x"},
 		{"run", "update", "demo/ticket-001-run-001", "--sha", "abcdef1"},
