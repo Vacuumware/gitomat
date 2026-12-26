@@ -151,11 +151,10 @@ Empty lists say so: `No open tickets.`, `No closed tickets.`, or, without any pr
 The `Gitomat` link in the header leads to the ticket list, and its project switcher leads to each project. The run page links to its ticket.
 
 ### Breadcrumbs
-The project, ticket, and run pages start their content with one line of breadcrumbs. Other pages have none.
+The ticket and run pages start their content with one line of breadcrumbs. Other pages have none: the project page (`/projects/<p>`) already names its project in the project switcher.
 
 | Page | Breadcrumbs |
 |---|---|
-| `/projects/<p>` | `<project>` |
 | `/projects/<p>/tickets/<t>` | `<project> / <ticket-num>` |
 | `/projects/<p>/runs/<r>` | `<project> / <ticket-num> / <run-num>` |
 
@@ -276,7 +275,7 @@ All tests use temporary state directories, local repositories, and fake runners,
 - **CLI output**: handles in tables, confirmations, and errors; `superseded` versus `cancelled`; lineage note; `PHASE` column; runs in `gm ticket show`; short and long arguments give the same result; existing `--json` fields keep their values.
 - **Web routes** (`httptest`): lists for all and one project, both tabs, project rows keeping the tab, 400 for a bad `state`, 404 for an unknown project, existing run and ticket URLs, and no route for creating tickets or starting new runs.
 - **Web pages**: runs nested under the right ticket, groups and their order, closed tickets, tickets without runs, deleted tickets missing from lists but reachable, lineage and forward links, `superseded` label, exactly the allowed action forms, the `Cancel` label and no `Stop` button.
-- **Breadcrumbs**: the project, ticket, and run pages show exactly the items of §5 in a labelled `<nav>`, with the project and ticket as links to their pages and the last item as plain text marked `aria-current="page"`; the all-projects list has none.
+- **Breadcrumbs**: the ticket and run pages show exactly the items of §5 in a labelled `<nav>`, with the project and ticket as links to their pages and the last item as plain text marked `aria-current="page"`; the project page and the all-projects list have none.
 - **Project switcher**: closed text for all and one project, still one line; `All projects` first, branch and SHA of each project, current choice marked, an unreadable repo, and no pills or footer. Each project row has its own lamp (colours superseded by `specs/0007-status-lamp-colors/spec.md` §9): green for a busy run, red without one, the ring for a run that needs attention, both together, and red and ringed for an unreadable run log, each with its screen-reader text; and its `open · closed` counts matching the tabs for that project, without deleted tickets. The `All projects` row shows the header's lamp and the totals.
 - **Run page**: section order with actions last and no jump link, ticket link in the header, and no frozen ticket, decision trace, or worktree path, even if the recorded message contains one.
 - **Notices**: failure text by reason and offered actions, and stale text with and without Update.

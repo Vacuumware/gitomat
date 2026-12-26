@@ -48,7 +48,7 @@ A path is a repository-relative path in the `path` query parameter. The empty pa
 
 ### Files tab
 - The project page's tabs become `Open (n) | Closed (n) | Files`. `Files` links to `/projects/<p>/files` and is marked `aria-current="page"` on every Files page. `/` keeps only `Open` and `Closed`.
-- The page keeps the project page's breadcrumbs (`<project>`) and project switcher. On a Files page, each project row of the switcher leads to that project's `/files`; `All projects` leads to `/`.
+- The page keeps the project page's project switcher and, like the project page, has no page breadcrumbs. On a Files page, each project row of the switcher leads to that project's `/files`; `All projects` leads to `/`.
 - Below the tabs, one **path breadcrumb** line: `<branch> @ <short-sha> / specs / 0003-web-ui / spec.md`. Every item but the last links to its folder listing (the first to the root); the last is plain text with `aria-current="page"`. It uses the same markup and styles as the page breadcrumbs (`<nav aria-label="Path">`, an ordered list), but wraps instead of being cut, so a long path stays readable.
 - **Folder**: one row per entry, folders first, then the other entries, each group in Git's tree order. A folder shows `name/`. Rows are at least 48 px high. An empty root says `This branch has no files.`
 - **File**: the file view (§5).
@@ -106,7 +106,7 @@ All tests use temporary state directories, local repositories, and fake runners,
 - **Binary rule** (pure): NUL inside and after the first 8000 bytes (after: text, with the NUL shown as `U+FFFD`), invalid UTF-8, empty text.
 - **Tree listing** (`internal/gitx`): the `-` size of folders and submodules is not a parse error.
 - **Reader** (`internal/app`): folder listing order and kinds, including a symlink and a submodule; file at branch tip and at `head_sha`; 404 for missing paths, folders as files, symlinks, submodules, and a run without `head_sha`; a file over 1 MiB is not read; a file under a symlinked folder is a 404; a worktree file that is not committed is never shown.
-- **Web routes** (`httptest`): `Files` tab on `/projects/<p>` only; tab marked current; switcher rows lead to each project's `/files`; path breadcrumb items and links; `mode` 400 and 404 cases; 400 for invalid paths; old `/preview` redirect.
+- **Web routes** (`httptest`): `Files` tab on `/projects/<p>` only; tab marked current; switcher rows lead to each project's `/files`; no page breadcrumbs on Files pages; path breadcrumb items and links; `mode` 400 and 404 cases; 400 for invalid paths; old `/preview` redirect.
 - **Run page**: **View** on added and changed regular files, **Preview** and **View** on `.md` files, no link on deleted files, symlinks, and submodules.
 - **Run file page**: an added, a changed, and an unchanged file at `head_sha` all open; 404 for a deleted file, a symlink, and a path under a file or symlink; 400 for `../` and the other invalid paths; Preview of a non-Markdown file is a 404; a binary `.md` file shows the binary sentence in Preview.
 - **Old route**: `/preview?path=<file>` is a `302` to `…/files?path=<file>&mode=preview` without checking the path; the checks happen on the destination. An invalid run name is still a 400 and an unknown run a 404. The existing case in `internal/web/web_test.go` that expects `…/preview` with no `path` to be a 404 changes to expect the `302` (to `…/files?path=&mode=preview`, which then answers 404).
