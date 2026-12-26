@@ -54,7 +54,7 @@ A path is a repository-relative path in the `path` query parameter. The empty pa
 - **File**: the file view (§5).
 
 ### Run file page
-- Breadcrumbs: `<project> / <ticket-num> / <run-num>`, all three links, followed by the file view (§5) under its path and `at <short head_sha>`.
+- Breadcrumb: `<project> / <ticket-num> / <run-num>` above the file path title, all three items linked to the project, ticket, and run, with the markup and styles of the page breadcrumbs (`specs/0003-web-ui/spec.md` §5). Then the file path title with `at <short head_sha>`, and the file view (§5).
 - Any file that exists at `head_sha` can be shown, not only changed ones; the diff links only to changed ones.
 
 ### Diff links

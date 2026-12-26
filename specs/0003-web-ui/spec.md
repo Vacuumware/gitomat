@@ -151,24 +151,28 @@ Empty lists say so: `No open tickets.`, `No closed tickets.`, or, without any pr
 The `Gitomat` link in the header leads to the ticket list, and its project switcher leads to each project. The run page links to its ticket.
 
 ### Breadcrumbs
-The ticket and run pages start their content with one line of breadcrumbs. Other pages have none: the project page (`/projects/<p>`) already names its project in the project switcher.
+The ticket and run pages each show exactly one breadcrumb, in the meta row (`gm-meta`) directly underneath the `<h1>` title. The main content starts directly with the `<h1>`, with no breadcrumb above it. The project page (`/projects/<p>`) and the all-projects list (`/`) have no breadcrumbs: the project switcher already names the project.
 
-| Page | Breadcrumbs |
-|---|---|
-| `/projects/<p>/tickets/<t>` | `<project> / <ticket-num>` |
-| `/projects/<p>/runs/<r>` | `<project> / <ticket-num> / <run-num>` |
+| Page | Breadcrumb | Rest of the meta row |
+|---|---|---|
+| `/projects/<p>/tickets/<t>` | `<project> / <ticket-num>` | phase badge, and the `deleted` badge if deleted |
+| `/projects/<p>/runs/<r>` | `<project> / <ticket-num> / <run-num>` | state badge, lineage or forward link if any, and relative time |
 
-- `<project>` links to `/projects/<p>`, and `<ticket-num>` links to `/projects/<p>/tickets/<t>`. The last item is the current page and is plain text with `aria-current="page"`, not a link.
+- Examples: `gitomat / 098` `NEEDS YOU` on a ticket page, `gitomat / 098 / 002` `MERGED` on a run page.
+- The breadcrumb is the only identifier in the meta row. The ticket handle `<project>/<ticket-num>` and the run handle `<project>/<ticket-num>-<run-num>` are not shown there.
+- Items are separated by ` / `, a slash with a space on each side. `<project>` links to `/projects/<p>`. On the run page, `<ticket-num>` links to `/projects/<p>/tickets/<t>`. The last item is the current page and is plain text with `aria-current="page"`, not a link.
 - `<ticket-num>` and `<run-num>` are the digits of the stored IDs, as in handles (§1), for example `gitomat / 020 / 003`.
-- The line is an ordered list inside `<nav aria-label="Breadcrumb">`, styled with the existing `s-bahn.css` and `gm.css` styles and colour variables, with no JavaScript. It is shortened with an ellipsis rather than wrapping.
+- The breadcrumb is an ordered list inside `<nav aria-label="Breadcrumb">`, in valid HTML, styled with the existing `s-bahn.css` and `gm.css` styles and colour variables for light and dark mode, with no JavaScript. It sits on the same line as the badge beside it, also on a phone, and is shortened with an ellipsis rather than wrapping.
+- The file pages of `specs/0006-file-viewer/spec.md` share this markup and these styles. A run file page shows `<project> / <ticket-num> / <run-num>` above its file path title, with all three items linked to the project, ticket, and run. A project Files page has no page breadcrumb; its path breadcrumb below the tabs wraps instead of being shortened.
+- Handles stay as they are everywhere else: in CLI output, browser tab titles, URLs, and CLI commands shown on pages.
 
 ### Ticket page
-1. Title, handle, phase, and a `deleted` badge if deleted. Problems, if any.
+1. The `<h1>` ticket title, then the meta row: the breadcrumb `<project> / <ticket-num>`, the phase badge, and a `deleted` badge if deleted (see **Breadcrumbs**). Problems, if any.
 2. **Runs**, newest first. Each links to its page and shows its number, state label, lineage or forward link, `base → head`, queued time, and the short merge commit if merged. A ticket without runs shows the command `gm run new gitomat/020`, unless it is deleted.
 3. **Description**: workflow, creator, creation time, and the body.
 
 ### Run page
-1. **Header**: ticket title, ticket handle as a link to the ticket page, run handle, state badge, and lineage or forward link.
+1. **Header**: the `<h1>` title, then the meta row: the breadcrumb `<project> / <ticket-num> / <run-num>`, whose `<ticket-num>` links to the ticket page, the state badge, lineage or forward link if any, and relative time (see **Breadcrumbs**).
 2. **Notices**: error, stale, and update conflict (see below). A `failed` run still leads calmly with its evaluator and finding counts.
 3. **Facts**, including the raw reason code. The message of a run in state `error` is in its notice instead.
    Below them, a **Timeline** card shows the run's stages (§10) with the overall total in its header. The waiting before the first step comes first, and the stages after the last step, such as the final wait on people in `passed`, come last, each with its duration. Steps are grouped by round, Round 1 first; a stage between two steps, such as an `error` the run was resumed from, stays in the round of the step before it. Each round is one `<details>` line, collapsed at first: `Round N`, one small square per stage, and the round's total. Opened, it lists its stages, each with its square and duration, and hides its own row of squares. A run that stopped early shows only the stages that ran.
@@ -275,9 +279,9 @@ All tests use temporary state directories, local repositories, and fake runners,
 - **CLI output**: handles in tables, confirmations, and errors; `superseded` versus `cancelled`; lineage note; `PHASE` column; runs in `gm ticket show`; short and long arguments give the same result; existing `--json` fields keep their values.
 - **Web routes** (`httptest`): lists for all and one project, both tabs, project rows keeping the tab, 400 for a bad `state`, 404 for an unknown project, existing run and ticket URLs, and no route for creating tickets or starting new runs.
 - **Web pages**: runs nested under the right ticket, groups and their order, closed tickets, tickets without runs, deleted tickets missing from lists but reachable, lineage and forward links, `superseded` label, exactly the allowed action forms, the `Cancel` label and no `Stop` button.
-- **Breadcrumbs**: the ticket and run pages show exactly the items of §5 in a labelled `<nav>`, with the project and ticket as links to their pages and the last item as plain text marked `aria-current="page"`; the project page and the all-projects list have none.
+- **Breadcrumbs**: the ticket and run pages each show exactly one breadcrumb with the items of §5, as an ordered list in `<nav aria-label="Breadcrumb">`, inside the meta row directly after the `<h1>` and before the status badge, with no breadcrumb above the `<h1>`; the project and, on the run page, the ticket are links to their pages, and the last item is plain text marked `aria-current="page"`; the meta row shows no ticket or run handle; the project page and the all-projects list have none.
 - **Project switcher**: closed text for all and one project, still one line; `All projects` first, branch and SHA of each project, current choice marked, an unreadable repo, and no pills or footer. Each project row has its own lamp (colours superseded by `specs/0007-status-lamp-colors/spec.md` §9): green for a busy run, red without one, the ring for a run that needs attention, both together, and red and ringed for an unreadable run log, each with its screen-reader text; and its `open · closed` counts matching the tabs for that project, without deleted tickets. The `All projects` row shows the header's lamp and the totals.
-- **Run page**: section order with actions last and no jump link, ticket link in the header, and no frozen ticket, decision trace, or worktree path, even if the recorded message contains one.
+- **Run page**: section order with actions last and no jump link, ticket link in the header breadcrumb, and no frozen ticket, decision trace, or worktree path, even if the recorded message contains one.
 - **Notices**: failure text by reason and offered actions, and stale text with and without Update.
 - **State badges**: colour of every state, with the same label as the CLI and `--json`.
 - **Status lamp** (superseded by `specs/0007-status-lamp-colors/spec.md` §9): green, red, and the ring for each combination of `overall`, with the lamp directly before the name in the brand link; served pages follow `gm --json status` for a waiting run, a cancelled run, and an unreadable config.
