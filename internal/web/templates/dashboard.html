@@ -37,7 +37,7 @@
 <span class="sb-led {{stepLed .Status}}"><span class="sb-led__dot" aria-hidden="true"></span><span class="sb-led__label">{{.Status}}</span></span></li>
 {{end}}</ol>
 {{with $row.Latest}}<p class="gm-steps__run"><a class="gm-tap" href="{{runPath .Project .RunID}}">Run {{runNumber .RunID}}</a> {{template "state" .Label}}
-<span class="gm-note">queued {{utc .QueuedAt}}</span></p>
+{{if not .QueuedAt.IsZero}}<span class="gm-note">queued {{template "ago" .QueuedAt}}</span>{{end}}</p>
 {{end}}</details>
 {{end}}{{end}}</li>
 {{end}}</ul>{{end}}

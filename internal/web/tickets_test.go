@@ -265,8 +265,8 @@ func TestStepProgressOnTicketList(t *testing.T) {
 
 	body := f.page("/")
 	wantContains(t, body, `<details class="gm-steps">`, "run 001 · 0 of 3 passed",
-		`<span class="sb-mono">implement</span>`, `<span class="sb-mono">test</span>`, `<span class="sb-mono">review</span>`,
-		`<a class="gm-tap" href="`+firstRunPath+`">Run 001</a>`)
+		`<span class="sb-mono">implement</span>`, `<span class="sb-mono">test</span>`, `<span class="sb-mono">review</span>`)
+	wantMissing(t, body, `<a class="gm-tap" href="`+firstRunPath+`">Run 001</a>`)
 	if n := strings.Count(body, waiting); n != 3 {
 		t.Errorf("%d waiting steps, want 3", n)
 	}

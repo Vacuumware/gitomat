@@ -514,8 +514,6 @@ func TestStepProgressInTicketRows(t *testing.T) {
 		`<span class="sb-mono">&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;</span>`, led("sb-led--running", "running"),
 		`<span class="sb-mono">review</span>`, led("sb-led--inactive", "waiting"),
 		`<span class="sb-mono">docs</span>`, led("sb-led--inactive", "skipped"),
-		`<a class="gm-tap" href="/projects/demo/runs/` + runID + `">Run 002</a> <span class="sb-badge sb-badge--info">validating</span>`,
-		"queued 2026-12-22 09:30 UTC",
 	}
 	last := -1
 	for _, want := range wants {
@@ -532,6 +530,9 @@ func TestStepProgressInTicketRows(t *testing.T) {
 	if n := strings.Count(block, "<time "); n != 1 {
 		t.Errorf("%d step times, want one for the only step with a change", n)
 	}
+	if strings.Contains(block, "gm-steps__run") {
+		t.Errorf("the nested run is repeated below its steps in\n%s", block)
+	}
 	if !strings.Contains(body, `<span class="gm-note">· <time class="gm-ago" datetime="`) || !strings.Contains(body, `">3m ago</time></span>`) {
 		t.Errorf("no relative time on the nested run in\n%s", body)
 	}
@@ -539,6 +540,46 @@ func TestStepProgressInTicketRows(t *testing.T) {
 		if strings.Contains(body, banned) {
 			t.Errorf("page contains %q", banned)
 		}
+	}
+}
+
+// TestStepProgressNamesUnlistedRun checks that the steps block names its run
+// only when no nested run row shows it.
+func TestStepProgressNamesUnlistedRun(t *testing.T) {
+	const runID = "ticket-001-run-001"
+	queuedAt := time.Now().Add(-2 * time.Hour)
+	failed := app.TicketDetail{
+		Ticket:   app.Ticket{Project: "demo", TicketID: "ticket-001", Title: "Failed"},
+		Phase:    runstate.InProgress,
+		Runs:     []app.RunSummary{{Project: "demo", TicketID: "ticket-001", RunID: runID, State: runstate.Failed, QueuedAt: queuedAt}},
+		Progress: &app.RunProgress{RunID: runID, Steps: []runstate.StepProgress{{Step: "implement", Status: runstate.StepFail, Round: 1}}},
+	}
+	row := newTicketRow(failed)
+	if len(row.Nested) != 0 || row.Latest == nil || row.Latest.RunID != runID {
+		t.Fatalf("row nests %v with latest %v, want no nested runs and latest %s", row.Nested, row.Latest, runID)
+	}
+	var page strings.Builder
+	res := app.TicketListResult{Tickets: []app.TicketDetail{failed}}
+	if err := templates[app.Overall{}].ExecuteTemplate(&page, "dashboard.html", newTicketListPage([]app.ProjectHead{{Project: "demo"}}, "demo", openTab, res)); err != nil {
+		t.Fatal(err)
+	}
+	_, block, _ := strings.Cut(page.String(), `<details class="gm-steps">`)
+	block, _, _ = strings.Cut(block, `</details>`)
+	for _, want := range []string{
+		`<a class="gm-tap" href="/projects/demo/runs/` + runID + `">Run 001</a>`,
+		`queued <time class="gm-ago" datetime="` + queuedAt.UTC().Format(time.RFC3339) + `" title="` + queuedAt.UTC().Format("2006-01-02 15:04 UTC") + `">2h ago</time>`,
+	} {
+		if !strings.Contains(block, want) {
+			t.Errorf("missing %q in\n%s", want, block)
+		}
+	}
+	if strings.Contains(block, " UTC</span>") {
+		t.Errorf("raw UTC queued time in\n%s", block)
+	}
+
+	failed.Phase = runstate.Closed
+	if row := newTicketRow(failed); len(row.Nested) != 1 || row.Latest != nil {
+		t.Errorf("closed row nests %v with latest %v, want the run nested and no latest", row.Nested, row.Latest)
 	}
 }
 

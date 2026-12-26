@@ -272,6 +272,10 @@ func TestAssistantLoop(t *testing.T) {
 	ticket := h.run("ticket", "new", "demo", "--title", "Loop", "--workflow", "quick", "--actor", "assistant", "--json").data(t)["ticket_id"].(string)
 	first := h.run("run", "new", "demo/"+ticket, "--actor", "assistant", "--json").data(t)["run_id"].(string)
 	d := h.waitRun(first, "passed")
+	// The worker removes the worktree after it records the passed state.
+	for deadline := time.Now().Add(10 * time.Second); d["worktree_present"] != false && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		d = h.run("status", "demo/"+first, "--json").data(t)
+	}
 	head, _ := d["head_sha"].(string)
 	if len(head) != 40 || len(d["findings"].([]any)) != 1 || d["update_conflict"] != nil || d["worktree_present"] != false {
 		t.Fatalf("status = %v", d)

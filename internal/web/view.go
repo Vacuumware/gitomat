@@ -230,7 +230,8 @@ func ticketCounts(open, closed int) string {
 }
 
 // ticketRow is a ticket as listed, with the runs that are nested below it.
-// Latest is the run whose steps Progress shows, or nil without a summary.
+// Latest is the run whose steps Progress shows, or nil without a summary or
+// when a nested run row already shows it.
 type ticketRow struct {
 	app.TicketDetail
 	RunCount int
@@ -421,18 +422,18 @@ func listPath(project, tab string) string {
 func newTicketRow(t app.TicketDetail) ticketRow {
 	runs := allRuns(t)
 	row := ticketRow{TicketDetail: t, RunCount: len(runs)}
-	if t.Progress != nil {
-		if i := slices.IndexFunc(t.Runs, func(r app.RunSummary) bool { return r.RunID == t.Progress.RunID }); i >= 0 {
-			row.Latest = &t.Runs[i]
-		}
-	}
 	if t.Phase == runstate.Closed {
 		row.Nested = runs[:min(1, len(runs))]
-		return row
+	} else {
+		for _, r := range runs {
+			if slices.Contains(t.OpenRuns, r.RunID) {
+				row.Nested = append(row.Nested, r)
+			}
+		}
 	}
-	for _, r := range runs {
-		if slices.Contains(t.OpenRuns, r.RunID) {
-			row.Nested = append(row.Nested, r)
+	if t.Progress != nil && !slices.ContainsFunc(row.Nested, func(r app.RunSummary) bool { return r.RunID == t.Progress.RunID }) {
+		if i := slices.IndexFunc(t.Runs, func(r app.RunSummary) bool { return r.RunID == t.Progress.RunID }); i >= 0 {
+			row.Latest = &t.Runs[i]
 		}
 	}
 	return row
