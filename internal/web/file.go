@@ -23,7 +23,9 @@ const (
 // filePage shows one file, or on the Files tab one folder, read from a
 // commit. Notice says why it cannot be shown, or is "".
 type filePage struct {
-	File        app.FileContent
+	File app.FileContent
+	// Breadcrumbs lead back to the run on a run file page, or are nil on the
+	// Files tab, whose project switcher already names the project.
 	Breadcrumbs []crumb
 	// Nav and PathCrumbs are the project switcher, tabs, and path breadcrumb
 	// of the Files tab, or nil on a run file page.
@@ -61,7 +63,7 @@ func newProjectFilePage(projects []app.ProjectHead, project, file, mode string, 
 	}
 	nav := projectNav{Tabs: projectTabs(project, filesTab, openCount, closedCount)}
 	nav.Selected, nav.Projects = projectChoices(projects, project, filesTab)
-	p := filePage{File: c, Breadcrumbs: projectCrumbs(project), Nav: &nav, Base: projectFilesPath(project), Mode: mode}
+	p := filePage{File: c, Nav: &nav, Base: projectFilesPath(project), Mode: mode}
 	if err != nil {
 		p.File = app.FileContent{Project: project, Branch: head.Branch, Commit: head.BranchSHA, Path: file}
 		p.Notice = err.Error()

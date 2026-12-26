@@ -145,6 +145,16 @@ func TestSheenCSS(t *testing.T) {
 	}
 }
 
+// TestCrumbSeparatorCSS checks that breadcrumb items are separated by a
+// muted slash with space on both sides, as in "demo / 001 / 001".
+func TestCrumbSeparatorCSS(t *testing.T) {
+	css := strings.Join(strings.Fields(string(gmCSS)), " ")
+	want := `.gm-crumbs__item + .gm-crumbs__item::before{content:"/";padding:0 var(--space-2);color:var(--text-muted)}`
+	if !strings.Contains(css, want) {
+		t.Errorf("gm.css lacks %q", want)
+	}
+}
+
 // TestSwitcherLampsAndCounts checks the lamp, its screen-reader text, and the
 // ticket counts of every project switcher row. The All projects row has the
 // header's lamp and no totals while a project cannot be counted, and the

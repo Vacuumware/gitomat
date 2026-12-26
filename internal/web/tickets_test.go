@@ -62,13 +62,10 @@ func TestTicketListNavigation(t *testing.T) {
 	} {
 		body := f.page(target)
 		wantContains(t, body, want...)
-		// A project page also marks its breadcrumb as the current page.
-		wantCurrent := 2
-		if strings.HasPrefix(target, "/projects/") {
-			wantCurrent = 3
-		}
-		if n := strings.Count(body, current); n != wantCurrent {
-			t.Errorf("GET %s marks %d items as current, want %d", target, n, wantCurrent)
+		// Only the switcher row and the tab are current: a project page has no
+		// breadcrumbs.
+		if n := strings.Count(body, current); n != 2 {
+			t.Errorf("GET %s marks %d items as current, want 2", target, n)
 		}
 		wantEqual(t, target+" rows", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, body), []string{
 			"running All projects 1 open · 0 closed",
@@ -101,8 +98,9 @@ func TestSwitcherWithUnreadableRepo(t *testing.T) {
 		})
 }
 
-// TestBreadcrumbs checks the one line of breadcrumbs that starts the project,
-// ticket, and run pages, and that other pages have none.
+// TestBreadcrumbs checks the one line of breadcrumbs that starts the ticket
+// and run pages, and that other pages, including the project page whose
+// switcher already names the project, have none.
 func TestBreadcrumbs(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -113,9 +111,9 @@ func TestBreadcrumbs(t *testing.T) {
 		main    = `<main class="gm-main">`
 	)
 	for _, c := range []struct{ target, want string }{
-		{"/projects/demo", item + current + `demo</span></li>`},
-		{"/projects/demo?state=closed", item + current + `demo</span></li>`},
-		{"/projects/demo/files", item + current + `demo</span></li>`},
+		{"/projects/demo", ""},
+		{"/projects/demo?state=closed", ""},
+		{"/projects/demo/files", ""},
 		{firstTicketPath, project + item + current + `001</span></li>`},
 		{firstRunPath, project + item + `<a href="` + firstTicketPath + `">001</a></li>` + item + current + `001</span></li>`},
 		{"/projects/demo/workflows", ""},
@@ -124,7 +122,7 @@ func TestBreadcrumbs(t *testing.T) {
 	} {
 		body := f.page(c.target)
 		if c.want == "" {
-			wantMissing(t, body, "gm-crumbs", "Breadcrumb")
+			wantMissing(t, body, `<nav class="gm-crumbs"`, "Breadcrumb")
 			continue
 		}
 		wantContains(t, body, main+"\n\n"+`<nav class="gm-crumbs" aria-label="Breadcrumb"><ol class="gm-crumbs__list">`+c.want+`</ol></nav>`)
@@ -223,7 +221,9 @@ func TestTicketsWithoutRunsAndDeletedTickets(t *testing.T) {
 	wantContains(t, f.page("/"), "Not started", `href="`+path+`"`, "demo/002 · 0 runs")
 	wantContains(t, f.page(path), "Not started", command, "<strong>Rendered</strong> &lt;b&gt;text&lt;/b&gt;")
 
-	counts := func(text string) string { return `<span class="gm-switcher__text gm-switcher__counts">` + text + `</span>` }
+	counts := func(text string) string {
+		return `<span class="gm-switcher__text gm-switcher__counts">` + text + `</span>`
+	}
 	if n := strings.Count(f.page("/"), counts("2 open · 0 closed")); n != 2 {
 		t.Errorf("%d switcher rows count both tickets, want all projects and demo", n)
 	}

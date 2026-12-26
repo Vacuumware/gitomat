@@ -65,10 +65,6 @@ type crumb struct {
 	Label, Path string
 }
 
-func projectCrumbs(project string) []crumb {
-	return []crumb{{Label: project}}
-}
-
 func ticketCrumbs(project, ticketID string) []crumb {
 	return []crumb{{Label: project, Path: projectPath(project)}, {Label: ids.TicketNumber(ticketID)}}
 }
@@ -293,8 +289,6 @@ type ticketListPage struct {
 	// WorkflowsPath lists the workflows of the selected project, or is "" for
 	// all projects.
 	WorkflowsPath string
-	// Breadcrumbs names the selected project, or is nil for all projects.
-	Breadcrumbs []crumb
 }
 
 // newTicketListPage arranges the tickets of project, or of all projects if it
@@ -303,7 +297,7 @@ type ticketListPage struct {
 func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.TicketListResult) ticketListPage {
 	p := ticketListPage{Title: "Tickets", Tab: tab}
 	if project != "" {
-		p.Title, p.WorkflowsPath, p.Breadcrumbs = project, workflowsPath(project), projectCrumbs(project)
+		p.Title, p.WorkflowsPath = project, workflowsPath(project)
 	}
 	p.Selected, p.Projects = projectChoices(projects, project, tab)
 	for _, listed := range res.Projects {

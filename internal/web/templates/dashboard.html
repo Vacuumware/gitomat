@@ -1,5 +1,4 @@
 {{template "head" .Title}}
-{{with .Breadcrumbs}}{{template "breadcrumbs" .}}{{end}}
 {{if .Projects}}
 {{template "projectNav" .}}
 {{range .Problems}}<p class="gm-notice gm-notice--error">{{.}}</p>

@@ -79,8 +79,9 @@ func TestFilesTab(t *testing.T) {
 			// The switcher leads to the Files tab of each project, and back to /.
 			`<a class="gm-switcher__row" href="/">`,
 			`<a class="gm-switcher__row" href="/projects/demo/files"`+current+`>`,
-			`<a class="gm-switcher__row" href="/projects/other/files">`,
-			`<nav class="gm-crumbs" aria-label="Breadcrumb"><ol class="gm-crumbs__list"><li class="gm-crumbs__item"><span aria-current="page">demo</span></li></ol></nav>`)
+			`<a class="gm-switcher__row" href="/projects/other/files">`)
+		// The switcher names the project, so the page has no page breadcrumbs.
+		wantMissing(t, body, `aria-label="Breadcrumb"`)
 		if switcher, tabs, path := strings.Index(body, `<details class="gm-switcher">`), strings.Index(body, `<nav class="gm-tabs"`), strings.Index(body, `aria-label="Path"`); switcher < 0 || switcher > tabs || tabs > path {
 			t.Errorf("GET %s does not have the switcher, tabs, and path breadcrumb in that order", target)
 		}

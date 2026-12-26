@@ -1,5 +1,5 @@
 {{template "head" .Title}}
-{{template "breadcrumbs" .Breadcrumbs}}
+{{with .Breadcrumbs}}{{template "breadcrumbs" .}}{{end}}
 {{with .Nav}}{{template "projectNav" .}}
 {{template "pathCrumbs" $.PathCrumbs}}{{else}}<h1 class="sb-headline-md">{{or .File.Path "File"}}</h1>
 {{end}}{{if .Notice}}<p class="gm-notice gm-notice--error" role="alert">{{.Notice}}</p>
