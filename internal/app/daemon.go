@@ -40,6 +40,8 @@ type Daemon struct {
 	// steps and evaluators, since a run executes one step at a time.
 	slots chan struct{}
 	wake  chan struct{}
+	// runs spares each poll from re-reading the runs that did not change.
+	runs *runCache
 
 	mu sync.Mutex
 	// active holds the runs a goroutine of this daemon is executing.
@@ -85,6 +87,7 @@ func StartDaemon(ctx context.Context, st *store.Store, getenv func(string) strin
 		st: st, getenv: getenv, opts: opts, lock: lock,
 		slots:    make(chan struct{}, settings.MaxConcurrentSteps),
 		wake:     make(chan struct{}, 1),
+		runs:     newRunCache(),
 		active:   map[string]bool{},
 		problems: map[string]string{},
 	}
@@ -290,6 +293,7 @@ func (d *Daemon) schedule(ctx context.Context, wg *sync.WaitGroup) {
 // call for, and returns the schedulable runs of all of them, oldest first.
 func (d *Daemon) reconcileAll(ctx context.Context, cfg *store.Config, startup bool) []*run {
 	var queued []*run
+	d.runs.retainProjects(cfg.Projects)
 	for name := range cfg.Projects {
 		l, err := d.st.LockProject(name)
 		d.report("lock "+name, err)
@@ -322,6 +326,7 @@ func (d *Daemon) reconcileProject(ctx context.Context, project string, startup b
 	runs, problems := reconcile(ctx, d.st, d.getenv, project, reconcileOptions{
 		startup:    startup,
 		childAlive: func(runID string) bool { return d.isActive(project, runID) },
+		cache:      d.runs,
 	})
 	if ctx.Err() != nil {
 		return nil, nil, nil

@@ -11,10 +11,12 @@ import (
 
 // reconcileOptions adapts reconciliation to its caller. startup marks runs
 // left running by a previous daemon as interrupted. childAlive reports
-// whether a step process of a run may still be using its worktree.
+// whether a step process of a run may still be using its worktree. cache, if
+// set, serves unchanged runs without reading them again.
 type reconcileOptions struct {
 	startup    bool
 	childAlive func(runID string) bool
+	cache      *runCache
 }
 
 // cliReconcile is used outside the daemon's scheduler, where live runs may be
@@ -53,8 +55,9 @@ func reconcile(ctx context.Context, st *store.Store, getenv func(string) string,
 	var runs []*run
 	var problems []runProblem
 	byID := map[string]*run{}
+	opts.cache.retainRuns(project, runIDs)
 	for _, id := range runIDs {
-		r, err := loadRun(st, project, id)
+		r, err := opts.cache.load(st, project, id)
 		if err != nil {
 			problems = append(problems, runProblem{id, err})
 		} else if r != nil {
