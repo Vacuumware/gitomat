@@ -37,3 +37,4 @@ Implement the ticket cleanly, follow AGENTS.md, and add or update tests.
 Review the diff against the ticket and AGENTS.md.
 The `test` step has already run and passed; do not re-run the test suite.
 Fail only on genuine blockers: spec or contract violations, broken behavior, security issues, or missing tests for new logic. Do not fail on style nits or optional refactors.
+When the diff touches requests, files, auth, secrets, dependencies, or outbound calls, check it against the owasp-security-check skill (diff-scoped only; do not run full-repo scans).
