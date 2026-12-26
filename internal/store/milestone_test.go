@@ -106,65 +106,16 @@ func TestDecodeTicketRejectsInvalidMilestone(t *testing.T) {
 	}
 }
 
-func TestConfigCurrentMilestone(t *testing.T) {
+func TestConfigRejectsCurrentMilestone(t *testing.T) {
 	const project = "schema_version: 1\nprojects:\n  demo:\n    repo_path: /r\n    branch: main\n"
-	c, err := DecodeConfig([]byte(project + "    current_milestone: v0.3\n"))
-	if err != nil {
+	if _, err := DecodeConfig([]byte(project)); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Validate(env()); err != nil {
-		t.Fatal(err)
-	}
-	if got := c.Projects["demo"].CurrentMilestone; got != "v0.3" {
-		t.Fatalf("current_milestone = %q", got)
-	}
-	data, err := EncodeConfig(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "current_milestone: v0.3\n") {
-		t.Fatalf("encoded config lacks current_milestone:\n%s", data)
-	}
-
-	c, err = DecodeConfig([]byte(project))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Validate(env()); err != nil {
-		t.Fatal(err)
-	}
-	if got := c.Projects["demo"].CurrentMilestone; got != "" {
-		t.Fatalf("absent current_milestone = %q", got)
-	}
-	if data, _ := EncodeConfig(c); strings.Contains(string(data), "current_milestone") {
-		t.Fatalf("absent current_milestone is encoded:\n%s", data)
-	}
-
-	for name, line := range map[string]string{
-		"empty": "    current_milestone: \"\"\n",
-		"null":  "    current_milestone:\n",
-		"int":   "    current_milestone: 3\n",
-	} {
+	for _, line := range []string{"    current_milestone: v0.3\n", "    current_milestone: \"\"\n"} {
 		_, err := DecodeConfig([]byte(project + line))
 		var cErr *ConfigError
-		if !errors.As(err, &cErr) || !strings.Contains(err.Error(), "current_milestone") {
-			t.Errorf("%s: got %v, want a current_milestone ConfigError", name, err)
-		}
-	}
-	for name, line := range map[string]string{
-		"trailing space": "    current_milestone: \"v0.3 \"\n",
-		"control":        "    current_milestone: \"v0\\t3\"\n",
-		"too long":       "    current_milestone: " + strings.Repeat("a", 65) + "\n",
-	} {
-		c, err := DecodeConfig([]byte(project + line))
-		if err != nil {
-			t.Errorf("%s: unexpected decode error %v", name, err)
-			continue
-		}
-		err = c.Validate(env())
-		var cErr *ConfigError
-		if !errors.As(err, &cErr) || !strings.Contains(err.Error(), "current_milestone") {
-			t.Errorf("%s: got %v, want a current_milestone ConfigError", name, err)
+		if !errors.As(err, &cErr) || !strings.Contains(err.Error(), "current_milestone") || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("%q: got %v, want an unknown-key ConfigError", line, err)
 		}
 	}
 }

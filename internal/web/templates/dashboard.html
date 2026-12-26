@@ -4,7 +4,7 @@
 {{range .Problems}}<p class="gm-notice gm-notice--error">{{.}}</p>
 {{end}}
 {{range .Groups}}<section class="sb-card">
-{{if .Folding}}<details class="gm-group"{{if .Open}} open{{end}}>
+{{if .Folding}}<details class="gm-group" open>
 <summary class="sb-card__header gm-group__summary"><h2 class="sb-card__title">{{.Title}} ({{len .Tickets}})</h2></summary>
 {{template "ticketRows" .Tickets}}
 </details>

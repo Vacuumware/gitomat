@@ -47,19 +47,18 @@ func compareRuns(a, b string) int {
 
 // Kinds of the groups of the Open tab.
 const (
-	GroupNeedsYou = "needs_you"
-	GroupNow      = "now"
-	GroupLater    = "later"
-	GroupNone     = "none"
+	GroupNeedsYou  = "needs_you"
+	GroupOpen      = "open"
+	GroupMilestone = "milestone"
+	GroupNone      = "none"
 )
 
-// TicketGroup is one group of the Open tab. Milestones are the milestone names
-// in its heading, in natural order: every milestone of a Now group, the one of
-// a Later group, and none for Needs you and No milestone.
+// TicketGroup is one group of the Open tab. Milestone is set only for a
+// GroupMilestone group.
 type TicketGroup struct {
-	Kind       string         `json:"kind"`
-	Milestones []string       `json:"milestones,omitempty"`
-	Tickets    []TicketDetail `json:"tickets"`
+	Kind      string         `json:"kind"`
+	Milestone string         `json:"milestone,omitempty"`
+	Tickets   []TicketDetail `json:"tickets"`
 }
 
 // Executing reports whether one of the ticket's open runs is working through
@@ -101,53 +100,45 @@ func executingRank(t TicketDetail) int {
 }
 
 // OpenGroups arranges the open tickets of a list for the Open tab: Needs you
-// first, then Now (tickets whose milestone is their own project's
-// current_milestone), one Later group per other milestone in natural order,
-// and No milestone last. Closed tickets and empty groups are left out.
-func OpenGroups(list TicketListResult) []TicketGroup {
-	current := map[string]string{}
-	for _, p := range list.Projects {
-		current[p.Project] = p.CurrentMilestone
-	}
-	var needsYou, now, none []TicketDetail
-	later := map[string][]TicketDetail{}
+// first, then either one Open group or, if byMilestone, one group per
+// milestone in natural order followed by No milestone. Closed tickets and
+// empty groups are left out.
+func OpenGroups(list TicketListResult, byMilestone bool) []TicketGroup {
+	var needsYou, rest []TicketDetail
+	byName := map[string][]TicketDetail{}
 	for _, t := range list.Tickets {
 		switch {
 		case t.Phase == runstate.NeedsYou:
 			needsYou = append(needsYou, t)
 		case t.Phase != runstate.InProgress && t.Phase != runstate.NotStarted:
-		case t.Milestone == "":
-			none = append(none, t)
-		case t.Milestone == current[t.Project]:
-			now = append(now, t)
+		case !byMilestone || t.Milestone == "":
+			rest = append(rest, t)
 		default:
-			later[t.Milestone] = append(later[t.Milestone], t)
+			byName[t.Milestone] = append(byName[t.Milestone], t)
 		}
 	}
 
 	var groups []TicketGroup
-	add := func(kind string, milestones []string, tickets []TicketDetail) {
+	add := func(kind, milestone string, tickets []TicketDetail) {
 		if len(tickets) > 0 {
 			slices.SortStableFunc(tickets, compareListed)
-			groups = append(groups, TicketGroup{Kind: kind, Milestones: milestones, Tickets: tickets})
+			groups = append(groups, TicketGroup{Kind: kind, Milestone: milestone, Tickets: tickets})
 		}
 	}
-	add(GroupNeedsYou, nil, needsYou)
-	var nowMilestones []string
-	for _, t := range now {
-		nowMilestones = append(nowMilestones, t.Milestone)
+	add(GroupNeedsYou, "", needsYou)
+	if !byMilestone {
+		add(GroupOpen, "", rest)
+		return groups
 	}
-	slices.SortFunc(nowMilestones, CompareMilestones)
-	add(GroupNow, slices.Compact(nowMilestones), now)
-	laterMilestones := make([]string, 0, len(later))
-	for m := range later {
-		laterMilestones = append(laterMilestones, m)
+	milestones := make([]string, 0, len(byName))
+	for m := range byName {
+		milestones = append(milestones, m)
 	}
-	slices.SortFunc(laterMilestones, CompareMilestones)
-	for _, m := range laterMilestones {
-		add(GroupLater, []string{m}, later[m])
+	slices.SortFunc(milestones, CompareMilestones)
+	for _, m := range milestones {
+		add(GroupMilestone, m, byName[m])
 	}
-	add(GroupNone, nil, none)
+	add(GroupNone, "", rest)
 	return groups
 }
 

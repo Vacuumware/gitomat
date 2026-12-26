@@ -172,18 +172,15 @@ func listWorkflows(ctx context.Context, repo, rev string) ([]WorkflowRef, error)
 // the ticket was created. OpenRuns lists the runs that keep the ticket open,
 // including unreadable ones, which have no RunSummary. Progress is the step
 // progress of the latest run, or nil if there is no run or the latest one
-// cannot be read. Problems lists what could not be read. CurrentMilestone is
-// the current_milestone of the ticket's project; only TicketShow sets it, for
-// the ticket page, and it is not part of the JSON.
+// cannot be read. Problems lists what could not be read.
 type TicketDetail struct {
 	Ticket
-	Phase            string       `json:"phase"`
-	UpdatedAt        time.Time    `json:"updated_at"`
-	Runs             []RunSummary `json:"runs"`
-	OpenRuns         []string     `json:"open_runs"`
-	Progress         *RunProgress `json:"progress,omitempty"`
-	Problems         []string     `json:"problems,omitempty"`
-	CurrentMilestone string       `json:"-"`
+	Phase     string       `json:"phase"`
+	UpdatedAt time.Time    `json:"updated_at"`
+	Runs      []RunSummary `json:"runs"`
+	OpenRuns  []string     `json:"open_runs"`
+	Progress  *RunProgress `json:"progress,omitempty"`
+	Problems  []string     `json:"problems,omitempty"`
 }
 
 // RunProgress is where each step of a run stands, in workflow order.
@@ -257,12 +254,11 @@ func loadTicket(st *store.Store, ref ids.Ref, runs []runView) (TicketDetail, err
 // TicketProject is a project whose tickets are listed. FailedWorktrees counts
 // all its runs, including those of deleted tickets.
 type TicketProject struct {
-	Project          string   `json:"project"`
-	Branch           string   `json:"branch"`
-	BranchSHA        string   `json:"branch_sha"`
-	CurrentMilestone string   `json:"current_milestone,omitempty"`
-	FailedWorktrees  int      `json:"failed_worktrees"`
-	Problems         []string `json:"problems,omitempty"`
+	Project         string   `json:"project"`
+	Branch          string   `json:"branch"`
+	BranchSHA       string   `json:"branch_sha"`
+	FailedWorktrees int      `json:"failed_worktrees"`
+	Problems        []string `json:"problems,omitempty"`
 }
 
 // TicketListResult is the payload of `gm ticket list`.
@@ -308,7 +304,7 @@ func TicketList(ctx context.Context, st *store.Store, getenv func(string) string
 func ticketProject(name string, v projectView) TicketProject {
 	p := TicketProject{
 		Project: name, Branch: v.branch, BranchSHA: v.branchSHA,
-		CurrentMilestone: v.currentMilestone, FailedWorktrees: v.failedWorktrees(),
+		FailedWorktrees: v.failedWorktrees(),
 	}
 	if v.branchErr != nil {
 		p.Problems = append(p.Problems, v.branchErr.Error())
@@ -362,7 +358,6 @@ func TicketShow(ctx context.Context, st *store.Store, getenv func(string) string
 	if err != nil {
 		return TicketDetail{}, err
 	}
-	t.CurrentMilestone = v.currentMilestone
 	if v.branchErr != nil {
 		t.Problems = append(t.Problems, v.branchErr.Error())
 	}

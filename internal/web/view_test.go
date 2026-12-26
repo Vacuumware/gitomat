@@ -233,12 +233,12 @@ func TestSwitcherLampsAndCounts(t *testing.T) {
 	}
 }
 
-// milestoneList is a list of all projects in which a's current milestone is v1
-// and b has none, with tickets of every phase and several milestones.
+// milestoneList is a list of all projects with tickets of every phase and
+// several milestones.
 func milestoneList() app.TicketListResult {
 	early := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	late := early.Add(time.Hour)
-	res := app.TicketListResult{Projects: []app.TicketProject{{Project: "a", CurrentMilestone: "v1"}, {Project: "b"}}}
+	res := app.TicketListResult{Projects: []app.TicketProject{{Project: "a"}, {Project: "b"}}}
 	for _, c := range []struct {
 		project, number, phase, milestone string
 		updated                           time.Time
@@ -266,29 +266,55 @@ func milestoneList() app.TicketListResult {
 	return res
 }
 
+// projectList keeps the tickets of one project of list, as gm ticket list
+// <project> returns them.
+func projectList(list app.TicketListResult, project string) app.TicketListResult {
+	res := app.TicketListResult{Projects: []app.TicketProject{{Project: project}}}
+	for _, t := range list.Tickets {
+		if t.Project == project {
+			res.Tickets = append(res.Tickets, t)
+		}
+	}
+	return res
+}
+
 func TestTicketListGroupsAndOrder(t *testing.T) {
-	res := milestoneList()
-	for tab, want := range map[string][]string{
-		openTab: {
+	all := milestoneList()
+	heads := []app.ProjectHead{{Project: "a"}, {Project: "b"}}
+	cases := []struct {
+		project, tab string
+		tabs         [2]string
+		want         []string
+	}{
+		{"", openTab, [2]string{"Open (11)", "Closed (2)"}, []string{
 			"Needs you: b/002 a/1000 a/999 a/002 b/001",
-			"Now · v1 open: a/005 a/006",
-			"Later · v0.9 folded: b/005",
-			"Later · v0.10 folded: a/007",
-			"Later · v1 folded: b/003",
-			"No milestone folded: a/001",
-		},
-		closedTab: {"Closed: b/004 a/004"},
-	} {
-		page := newTicketListPage([]app.ProjectHead{{Project: "a"}, {Project: "b"}}, "", tab, res)
+			"Open: a/005 b/003 a/006 a/001 a/007 b/005",
+		}},
+		{"", closedTab, [2]string{"Open (11)", "Closed (2)"}, []string{"Closed: b/004 a/004"}},
+		{"a", openTab, [2]string{"Open (7)", "Closed (1)"}, []string{
+			"Needs you: a/1000 a/999 a/002",
+			"v0.10 folding: a/007",
+			"v1 folding: a/005 a/006",
+			"No milestone folding: a/001",
+		}},
+		{"b", openTab, [2]string{"Open (4)", "Closed (1)"}, []string{
+			"Needs you: b/002 b/001",
+			"v0.9 folding: b/005",
+			"v1 folding: b/003",
+		}},
+	}
+	for _, c := range cases {
+		res := all
+		if c.project != "" {
+			res = projectList(all, c.project)
+		}
+		page := newTicketListPage(heads, c.project, c.tab, res)
 		var got []string
 		listed := 0
 		for _, g := range page.Groups {
 			line := g.Title
-			switch {
-			case g.Folding && g.Open:
-				line += " open"
-			case g.Folding:
-				line += " folded"
+			if g.Folding {
+				line += " folding"
 			}
 			line += ":"
 			for _, row := range g.Tickets {
@@ -297,59 +323,74 @@ func TestTicketListGroupsAndOrder(t *testing.T) {
 			}
 			got = append(got, line)
 		}
-		if !slices.Equal(got, want) {
-			t.Errorf("%s tab = %q, want %q", tab, got, want)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%q %s tab = %q, want %q", c.project, c.tab, got, c.want)
 		}
 		if len(page.Problems) != listed {
-			t.Errorf("%s tab: problems = %q, want those of its %d tickets", tab, page.Problems, listed)
+			t.Errorf("%q %s tab: problems = %q, want those of its %d tickets", c.project, c.tab, page.Problems, listed)
 		}
-		if page.Tabs[0].Label != "Open (11)" || page.Tabs[1].Label != "Closed (2)" {
-			t.Errorf("tabs = %+v", page.Tabs)
+		if page.Tabs[0].Label != c.tabs[0] || page.Tabs[1].Label != c.tabs[1] {
+			t.Errorf("%q tabs = %+v", c.project, page.Tabs)
 		}
 	}
 }
 
-// TestMilestoneGroupsMarkup checks the HTML of the Open tab groups: Needs you
-// always shown outside any <details>, Now unfolded, Later and No milestone
-// folded, each summary with its count, and the milestone after the title of
-// every row that has one, on both tabs, without JavaScript.
+// TestMilestoneGroupsMarkup checks the HTML of the Open tab: on all projects,
+// Needs you and one flat Open list with no <details>; on a project page,
+// Needs you outside any <details>, then every milestone group and No milestone
+// as <details open> with its count; the milestone after the title of every row
+// that has one, on both tabs; and no JavaScript.
 func TestMilestoneGroupsMarkup(t *testing.T) {
-	render := func(tab string) string {
+	heads := []app.ProjectHead{{Project: "a"}, {Project: "b"}}
+	render := func(project, tab string) string {
+		res := milestoneList()
+		if project != "" {
+			res = projectList(res, project)
+		}
 		var page strings.Builder
-		if err := templates[app.Overall{}].ExecuteTemplate(&page, "dashboard.html", newTicketListPage([]app.ProjectHead{{Project: "a"}, {Project: "b"}}, "", tab, milestoneList())); err != nil {
+		if err := templates[app.Overall{}].ExecuteTemplate(&page, "dashboard.html", newTicketListPage(heads, project, tab, res)); err != nil {
 			t.Fatal(err)
 		}
 		return page.String()
 	}
+	inOrder := func(name, body string, wants []string) {
+		t.Helper()
+		last := -1
+		for _, want := range wants {
+			i := strings.Index(body, want)
+			if i < 0 {
+				t.Errorf("%s: missing %q in\n%s", name, want, body)
+				continue
+			}
+			if i < last {
+				t.Errorf("%s: %q is out of order", name, want)
+			}
+			last = i
+		}
+	}
+	const header = `<div class="sb-card__header"><h2 class="sb-card__title">`
 	const summary = `<summary class="sb-card__header gm-group__summary"><h2 class="sb-card__title">`
-	body := render(openTab)
-	wants := []string{
-		`<section class="sb-card">` + "\n" + `<div class="sb-card__header"><h2 class="sb-card__title">Needs you</h2></div>`,
-		`<details class="gm-group" open>` + "\n" + summary + `Now · v1 (2)</h2></summary>`,
-		`<details class="gm-group">` + "\n" + summary + `Later · v0.9 (1)</h2></summary>`,
-		`<details class="gm-group">` + "\n" + summary + `Later · v0.10 (1)</h2></summary>`,
-		`<details class="gm-group">` + "\n" + summary + `Later · v1 (1)</h2></summary>`,
-		`<details class="gm-group">` + "\n" + summary + `No milestone (1)</h2></summary>`,
+
+	body := render("", openTab)
+	inOrder("/", body, []string{
+		`<section class="sb-card">` + "\n" + header + `Needs you</h2></div>`,
+		`<section class="sb-card">` + "\n" + header + `Open</h2></div>`,
+	})
+	if strings.Contains(body, "<details class=\"gm-group\"") {
+		t.Errorf("/ has milestone groups:\n%s", body)
 	}
-	last := -1
-	for _, want := range wants {
-		i := strings.Index(body, want)
-		if i < 0 {
-			t.Errorf("missing %q in\n%s", want, body)
-			continue
-		}
-		if i < last {
-			t.Errorf("%q is out of order", want)
-		}
-		last = i
+
+	project := render("a", openTab)
+	inOrder("/projects/a", project, []string{
+		`<section class="sb-card">` + "\n" + header + `Needs you</h2></div>`,
+		`<details class="gm-group" open>` + "\n" + summary + `v0.10 (1)</h2></summary>`,
+		`<details class="gm-group" open>` + "\n" + summary + `v1 (2)</h2></summary>`,
+		`<details class="gm-group" open>` + "\n" + summary + `No milestone (1)</h2></summary>`,
+	})
+	if n, open := strings.Count(project, `<details class="gm-group"`), strings.Count(project, `<details class="gm-group" open>`); n != 3 || open != 3 {
+		t.Errorf("/projects/a: %d groups, %d open; want 3 open", n, open)
 	}
-	if n := strings.Count(body, `<details class="gm-group"`); n != 5 {
-		t.Errorf("%d milestone groups, want 5", n)
-	}
-	if n := strings.Count(body, `<details class="gm-group" open>`); n != 1 {
-		t.Errorf("%d unfolded groups, want only Now", n)
-	}
-	needsYou, _, _ := strings.Cut(body[strings.Index(body, ">Needs you<"):], "</section>")
+	needsYou, _, _ := strings.Cut(project[strings.Index(project, ">Needs you<"):], "</section>")
 	if strings.Contains(needsYou, "<details class=\"gm-group\"") || strings.Contains(needsYou, "<summary") {
 		t.Errorf("Needs you is inside a group:\n%s", needsYou)
 	}
@@ -365,7 +406,7 @@ func TestMilestoneGroupsMarkup(t *testing.T) {
 		}
 	}
 
-	closed := render(closedTab)
+	closed := render("", closedTab)
 	for _, want := range []string{
 		`<div class="sb-card__header"><h2 class="sb-card__title">Closed</h2></div>`,
 		`<span class="gm-ticket__title">Ta004 <small class="gm-ticket__milestone">v1</small></span>`,
@@ -380,7 +421,7 @@ func TestMilestoneGroupsMarkup(t *testing.T) {
 	}
 
 	jsAttr := regexp.MustCompile(`(?i)\son[a-z]+=|javascript:`)
-	for _, page := range []string{body, closed} {
+	for _, page := range []string{body, project, closed} {
 		if strings.Contains(page, "<script") || jsAttr.MatchString(page) {
 			t.Errorf("page has JavaScript:\n%s", page)
 		}

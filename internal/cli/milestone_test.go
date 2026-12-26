@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/vacuumware/gitomat/internal/store"
 )
 
 func TestTicketNewMilestoneCLI(t *testing.T) {
@@ -213,20 +211,7 @@ func TestTicketListAndShowMilestoneCLI(t *testing.T) {
 
 	project := h.run("ticket", "list", "--json").data(t)["projects"].([]any)[0].(map[string]any)
 	if _, ok := project["current_milestone"]; ok {
-		t.Fatalf("unset current_milestone in payload: %v", project)
-	}
-	err := h.store().UpdateConfig(func(c *store.Config) error {
-		p := c.Projects["demo"]
-		p.CurrentMilestone = "v0.3"
-		c.Projects["demo"] = p
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	project = h.run("ticket", "list", "--milestone", "", "--json").data(t)["projects"].([]any)[0].(map[string]any)
-	if project["current_milestone"] != "v0.3" {
-		t.Fatalf("current_milestone: %v", project)
+		t.Fatalf("current_milestone in payload: %v", project)
 	}
 
 	r = h.run("ticket", "show", "demo/001")

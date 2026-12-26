@@ -7,22 +7,7 @@ import (
 
 	"github.com/vacuumware/gitomat/internal/app"
 	"github.com/vacuumware/gitomat/internal/gittest"
-	"github.com/vacuumware/gitomat/internal/store"
 )
-
-// setCurrentMilestone edits current_milestone of project in config.yaml, as
-// the operator does by hand.
-func (f *fixture) setCurrentMilestone(project, milestone string) {
-	f.t.Helper()
-	if err := f.st.UpdateConfig(func(c *store.Config) error {
-		p := c.Projects[project]
-		p.CurrentMilestone = milestone
-		c.Projects[project] = p
-		return nil
-	}); err != nil {
-		f.t.Fatal(err)
-	}
-}
 
 // groupSummaries returns the visible summary of each milestone group of a page
 // and whether it starts unfolded.
@@ -36,7 +21,8 @@ func groupSummaries(body string) []string {
 
 // TestMilestoneParity compares the milestone groups of the Open tab and the
 // milestones of ticket rows and ticket pages with gm ticket list --json and gm
-// ticket show --json, across two projects with different current milestones.
+// ticket show --json, across two projects: one flat Open list on /, and every
+// milestone of a project expanded on its page.
 func TestMilestoneParity(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -58,28 +44,23 @@ func TestMilestoneParity(t *testing.T) {
 	}
 
 	f.checkTicketLists()
-	wantEqual(t, "/ groups without current milestones", groupSummaries(f.page("/")),
-		[]string{"Later · v0.3 (2)", "Later · v0.4 (1)", "Later · v0.10 (1)", "Later · v1.2 (2)", "No milestone (1)"})
-
-	f.setCurrentMilestone("demo", "v0.3")
-	f.checkTicketLists()
-	wantEqual(t, "/projects/other groups", groupSummaries(f.page("/projects/other")),
-		[]string{"Later · v0.3 (1)", "Later · v1.2 (1)"})
-
-	f.setCurrentMilestone("other", "v1.2")
-	list := f.checkTicketLists()
-	if len(list.Projects) != 2 || list.Projects[0].CurrentMilestone != "v0.3" || list.Projects[1].CurrentMilestone != "v1.2" {
-		t.Fatalf("projects = %+v", list.Projects)
+	if data, _ := f.cli("ticket", "list"); strings.Contains(string(data), "current_milestone") {
+		t.Fatalf("ticket list --json names a current milestone:\n%s", data)
 	}
-	wantEqual(t, "/ groups", groupSummaries(f.page("/")),
-		[]string{"Now · v0.3, v1.2 (2) open", "Later · v0.3 (1)", "Later · v0.4 (1)", "Later · v0.10 (1)", "Later · v1.2 (1)", "No milestone (1)"})
+
+	home := f.page("/")
+	wantEqual(t, "/ groups", groupSummaries(home), nil)
+	wantEqual(t, "/ headings", all(`<h2 class="sb-card__title">(.*?)</h2>`, home), []string{"Open"})
 	wantEqual(t, "/projects/demo groups", groupSummaries(f.page("/projects/demo")),
-		[]string{"Now · v0.3 (1) open", "Later · v0.4 (1)", "Later · v0.10 (1)", "Later · v1.2 (1)", "No milestone (1)"})
+		[]string{"v0.3 (1) open", "v0.4 (1) open", "v0.10 (1) open", "v1.2 (1) open", "No milestone (1) open"})
+	wantEqual(t, "/projects/other groups", groupSummaries(f.page("/projects/other")),
+		[]string{"v0.3 (1) open", "v1.2 (1) open"})
 
 	for _, ticket := range []string{"ticket-001", "ticket-002", "ticket-005"} {
 		f.checkTicketPage(ticket)
 	}
-	wantContains(t, f.page("/projects/demo/tickets/ticket-001"), `<dt>Milestone</dt><dd>v0.3 <span class="gm-note">(current)</span></dd>`)
+	wantContains(t, f.page("/projects/demo/tickets/ticket-001"), `<dt>Milestone</dt><dd>v0.3</dd>`)
+	wantMissing(t, f.page("/projects/demo/tickets/ticket-001"), "(current)")
 	wantContains(t, f.page("/projects/demo/tickets/ticket-002"), `<dt>Milestone</dt><dd>v0.4</dd>`)
 	wantMissing(t, f.page("/projects/demo/tickets/ticket-005"), "<dt>Milestone</dt>")
 

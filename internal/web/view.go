@@ -266,27 +266,27 @@ var stepLeds = map[string]string{
 }
 
 // ticketGroup is a group of a ticket list. A Folding group is a <details>
-// element whose summary counts its tickets, unfolded at first if Open; any
-// other group is always shown.
+// element, open at first, whose summary counts its tickets; any other group
+// is always shown.
 type ticketGroup struct {
-	Title         string
-	Folding, Open bool
-	Tickets       []ticketRow
+	Title   string
+	Folding bool
+	Tickets []ticketRow
 }
 
-// newTicketGroup returns the Open tab group g with its title: Needs you is
-// always shown, Now starts unfolded, and Later and No milestone start folded.
+// newTicketGroup returns the Open tab group g with its title: Needs you and
+// Open are always shown, and milestone groups and No milestone fold.
 func newTicketGroup(g app.TicketGroup) ticketGroup {
-	group := ticketGroup{Folding: true, Tickets: ticketRows(g.Tickets)}
+	group := ticketGroup{Tickets: ticketRows(g.Tickets)}
 	switch g.Kind {
 	case app.GroupNeedsYou:
-		group.Title, group.Folding = phaseTitles[runstate.NeedsYou], false
-	case app.GroupNow:
-		group.Title, group.Open = "Now · "+strings.Join(g.Milestones, ", "), true
-	case app.GroupLater:
-		group.Title = "Later · " + strings.Join(g.Milestones, ", ")
+		group.Title = phaseTitles[runstate.NeedsYou]
+	case app.GroupOpen:
+		group.Title = "Open"
+	case app.GroupMilestone:
+		group.Title, group.Folding = g.Milestone, true
 	default:
-		group.Title = "No milestone"
+		group.Title, group.Folding = "No milestone", true
 	}
 	return group
 }
@@ -321,8 +321,9 @@ type ticketListPage struct {
 }
 
 // newTicketListPage arranges the tickets of project, or of all projects if it
-// is empty: the Open tab in the groups of app.OpenGroups and the Closed tab in
-// one group. projects holds every registered project.
+// is empty: the Open tab in the groups of app.OpenGroups, by milestone only on
+// a project page, and the Closed tab in one group. projects holds every
+// registered project.
 func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.TicketListResult) ticketListPage {
 	p := ticketListPage{Title: "Tickets", Tab: tab}
 	if project != "" {
@@ -340,7 +341,7 @@ func newTicketListPage(projects []app.ProjectHead, project, tab string, res app.
 			p.Groups = []ticketGroup{{Title: phaseTitles[runstate.Closed], Tickets: ticketRows(closed)}}
 		}
 	} else {
-		for _, g := range app.OpenGroups(res) {
+		for _, g := range app.OpenGroups(res, project != "") {
 			p.Groups = append(p.Groups, newTicketGroup(g))
 		}
 	}

@@ -146,41 +146,29 @@ func listedTickets(body string) []string {
 }
 
 // groupTitles returns the heading of the group each ticket of list is shown
-// under, by handle. Needs you and Closed have no count; every milestone group
-// counts its tickets, and a Now group names every current milestone it holds.
-func groupTitles(list app.TicketListResult) map[string]string {
-	current := map[string]string{}
-	for _, p := range list.Projects {
-		current[p.Project] = p.CurrentMilestone
-	}
+// under, by handle. Needs you, Closed, and the flat Open list have no count;
+// with byMilestone, every milestone group and No milestone count their tickets.
+func groupTitles(list app.TicketListResult, byMilestone bool) map[string]string {
 	kinds := map[string]string{}
 	counts := map[string]int{}
-	var now []string
 	for _, t := range list.Tickets {
 		kind := phaseTitles[t.Phase]
 		switch {
 		case t.Phase == runstate.NeedsYou || t.Phase == runstate.Closed:
+		case !byMilestone:
+			kind = "Open"
 		case t.Milestone == "":
 			kind = "No milestone"
-		case t.Milestone == current[t.Project]:
-			kind = "Now"
-			if !slices.Contains(now, t.Milestone) {
-				now = append(now, t.Milestone)
-			}
 		default:
-			kind = "Later · " + t.Milestone
+			kind = t.Milestone
 		}
 		kinds[t.Handle()] = kind
 		counts[kind]++
 	}
-	slices.SortFunc(now, app.CompareMilestones)
 	titles := map[string]string{}
 	for handle, kind := range kinds {
 		title := kind
-		if kind == "Now" {
-			title += " · " + strings.Join(now, ", ")
-		}
-		if kind != phaseTitles[runstate.NeedsYou] && kind != phaseTitles[runstate.Closed] {
+		if byMilestone && kind != phaseTitles[runstate.NeedsYou] && kind != phaseTitles[runstate.Closed] {
 			title += fmt.Sprintf(" (%d)", counts[kind])
 		}
 		titles[handle] = title
@@ -189,9 +177,10 @@ func groupTitles(list app.TicketListResult) map[string]string {
 }
 
 // wantListedTickets returns what listedTickets must find for tickets, all of
-// whose runs are readable, with the group headings of list.
-func wantListedTickets(list app.TicketListResult, tickets []app.TicketDetail) []string {
-	titles := groupTitles(list)
+// whose runs are readable, with the group headings of list, by milestone only
+// on a project page.
+func wantListedTickets(list app.TicketListResult, tickets []app.TicketDetail, byMilestone bool) []string {
+	titles := groupTitles(list, byMilestone)
 	var rows []string
 	for _, t := range tickets {
 		path := "/projects/" + t.Project + "/tickets/" + t.TicketID
@@ -309,7 +298,7 @@ func (f *fixture) checkTicketLists() app.TicketListResult {
 		for target, tickets := range map[string][]app.TicketDetail{path: open, path + "?state=closed": closed} {
 			body := f.page(target)
 			wantEqual(f.t, target+" tabs", all(`<a class="gm-tab"[^>]*>(.*?)</a>`, body), tabs)
-			wantEqual(f.t, target+" tickets", listedTickets(body), wantListedTickets(list, tickets))
+			wantEqual(f.t, target+" tickets", listedTickets(body), wantListedTickets(list, tickets, path != "/"))
 			if got, want := listedSteps(body), wantListedSteps(tickets); !maps.EqualFunc(got, want, slices.Equal[[]string]) {
 				f.t.Errorf("%s steps:\npage %q\nJSON %q", target, got, want)
 			}
@@ -391,11 +380,7 @@ func (f *fixture) checkTicketPage(ticketID string) {
 
 	facts := []string{"Workflow " + d.Workflow}
 	if d.Milestone != "" {
-		milestone := "Milestone " + d.Milestone
-		if current := cliData[app.TicketListResult](f, "ticket", "list", "demo").Projects[0].CurrentMilestone; d.Milestone == current {
-			milestone += " (current)"
-		}
-		facts = append(facts, milestone)
+		facts = append(facts, "Milestone "+d.Milestone)
 	}
 	facts = append(facts, "Created "+utc(d.CreatedAt)+" by "+d.CreatedBy)
 	wantEqual(f.t, ticketID+" facts", all(`(<dt>.*?</dd>)`, card(body, "Description")), facts)

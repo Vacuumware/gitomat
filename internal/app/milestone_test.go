@@ -61,8 +61,8 @@ func groupsOf(groups []TicketGroup) []string {
 	var out []string
 	for _, g := range groups {
 		line := g.Kind
-		if len(g.Milestones) > 0 {
-			line += "[" + strings.Join(g.Milestones, ", ") + "]"
+		if g.Milestone != "" {
+			line += "[" + g.Milestone + "]"
 		}
 		line += ":"
 		for _, t := range g.Tickets {
@@ -98,84 +98,77 @@ func TestOpenGroups(t *testing.T) {
 		ny = runstate.NeedsYou
 		cl = runstate.Closed
 	)
-	projects := func(currents ...string) []TicketProject {
-		var ps []TicketProject
-		for i := 0; i+1 < len(currents); i += 2 {
-			ps = append(ps, TicketProject{Project: currents[i], CurrentMilestone: currents[i+1]})
-		}
-		return ps
-	}
 	cases := []struct {
-		name     string
-		projects []TicketProject
-		tickets  []TicketDetail
-		want     []string
+		name        string
+		byMilestone bool
+		tickets     []TicketDetail
+		want        []string
 	}{
+		{name: "empty list, flat", want: nil},
+		{name: "empty list, by milestone", byMilestone: true, want: nil},
 		{
-			name:     "empty list",
-			projects: projects("a", "v0.3"),
-			want:     nil,
+			name: "flat: needs you, then one open group mixing projects and milestones",
+			tickets: []TicketDetail{
+				openTicket("a", "ticket-001", ns, "v0.4", 1),
+				openTicket("b", "ticket-001", ip, "", 2),
+				openTicket("a", "ticket-002", ny, "v0.4", 3),
+				openTicket("b", "ticket-002", ns, "v0.10", 4),
+				executing(openTicket("a", "ticket-003", ip, "sprint-01", 0)),
+				openTicket("a", "ticket-004", cl, "v0.4", 9),
+			},
+			want: []string{"needs_you: a/002", "open: a/003 b/001 a/001 b/002"},
 		},
 		{
-			name:     "needs you first and unchanged, whatever its milestone",
-			projects: projects("a", "v0.3"),
+			name: "flat without needs you",
+			tickets: []TicketDetail{
+				openTicket("a", "ticket-001", ns, "v0.4", 1),
+				openTicket("a", "ticket-002", cl, "", 1),
+			},
+			want: []string{"open: a/001"},
+		},
+		{
+			name:        "needs you first and unchanged, whatever its milestone",
+			byMilestone: true,
 			tickets: []TicketDetail{
 				openTicket("a", "ticket-001", ny, "v0.3", 30),
 				openTicket("a", "ticket-002", ny, "", 10),
 				openTicket("a", "ticket-003", ny, "v9", 20),
 				openTicket("a", "ticket-004", ns, "v0.3", 5),
 			},
-			want: []string{"needs_you: a/002 a/003 a/001", "now[v0.3]: a/004"},
+			want: []string{"needs_you: a/002 a/003 a/001", "milestone[v0.3]: a/004"},
 		},
 		{
-			name:     "now, later in natural order, then no milestone; closed left out",
-			projects: projects("a", "v0.3"),
+			name:        "milestones in natural order, then no milestone; closed left out",
+			byMilestone: true,
 			tickets: []TicketDetail{
 				openTicket("a", "ticket-001", ns, "", 1),
 				openTicket("a", "ticket-002", ns, "v1.0", 1),
 				openTicket("a", "ticket-003", ns, "v0.10", 1),
-				openTicket("a", "ticket-004", ns, "v0.3", 1),
-				openTicket("a", "ticket-005", ns, "v0.4", 1),
-				openTicket("a", "ticket-006", cl, "v0.3", 1),
-				openTicket("a", "ticket-007", cl, "", 1),
+				openTicket("a", "ticket-004", ip, "v0.4", 1),
+				openTicket("a", "ticket-005", ns, "sprint-10", 1),
+				openTicket("a", "ticket-006", ns, "sprint-02", 1),
+				openTicket("a", "ticket-007", ns, "sprint-01", 1),
+				openTicket("a", "ticket-008", cl, "v0.3", 1),
+				openTicket("a", "ticket-009", cl, "", 1),
 			},
-			want: []string{"now[v0.3]: a/004", "later[v0.4]: a/005", "later[v0.10]: a/003", "later[v1.0]: a/002", "none: a/001"},
+			want: []string{
+				"milestone[sprint-01]: a/007", "milestone[sprint-02]: a/006", "milestone[sprint-10]: a/005",
+				"milestone[v0.4]: a/004", "milestone[v0.10]: a/003", "milestone[v1.0]: a/002", "none: a/001",
+			},
 		},
 		{
-			name:     "empty now group left out",
-			projects: projects("a", "v0.3"),
+			name:        "empty no milestone group left out",
+			byMilestone: true,
 			tickets: []TicketDetail{
 				openTicket("a", "ticket-001", ip, "v0.4", 1),
-				openTicket("a", "ticket-002", ny, "v0.3", 1),
-				openTicket("a", "ticket-003", cl, "v0.3", 1),
+				openTicket("a", "ticket-002", ny, "", 1),
+				openTicket("a", "ticket-003", cl, "", 1),
 			},
-			want: []string{"needs_you: a/002", "later[v0.4]: a/001"},
+			want: []string{"needs_you: a/002", "milestone[v0.4]: a/001"},
 		},
 		{
-			name:     "project without current_milestone puts nothing in now",
-			projects: projects("a", ""),
-			tickets: []TicketDetail{
-				openTicket("a", "ticket-001", ns, "v0.3", 1),
-				openTicket("a", "ticket-002", ns, "", 1),
-			},
-			want: []string{"later[v0.3]: a/001", "none: a/002"},
-		},
-		{
-			name:     "each project judged against its own current milestone",
-			projects: projects("a", "v0.3", "b", "v1.2", "c", ""),
-			tickets: []TicketDetail{
-				openTicket("a", "ticket-001", ns, "v0.3", 3),
-				openTicket("a", "ticket-002", ns, "v1.2", 2),
-				openTicket("b", "ticket-001", ns, "v1.2", 1),
-				openTicket("b", "ticket-002", ns, "v0.3", 4),
-				openTicket("c", "ticket-001", ns, "v0.3", 5),
-				openTicket("c", "ticket-002", ns, "", 6),
-			},
-			want: []string{"now[v0.3, v1.2]: b/001 a/001", "later[v0.3]: b/002 c/001", "later[v1.2]: a/002", "none: c/002"},
-		},
-		{
-			name:     "order inside a group",
-			projects: projects("a", "v0.3", "b", "v0.3"),
+			name:        "order inside a group",
+			byMilestone: true,
 			tickets: []TicketDetail{
 				openTicket("a", "ticket-001", ns, "v0.3", 1),
 				openTicket("a", "ticket-002", ip, "v0.3", 20),
@@ -186,13 +179,13 @@ func TestOpenGroups(t *testing.T) {
 				openTicket("a", "ticket-006", ns, "v0.3", 2),
 				executing(openTicket("a", "ticket-007", ip, "v0.3", 40)),
 			},
-			want: []string{"now[v0.3]: a/003 a/007 a/004 a/002 a/001 a/006 a/005 b/001"},
+			want: []string{"milestone[v0.3]: a/003 a/007 a/004 a/002 a/001 a/006 a/005 b/001"},
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			in := slices.Clone(c.tickets)
-			got := groupsOf(OpenGroups(TicketListResult{Projects: c.projects, Tickets: c.tickets}))
+			got := groupsOf(OpenGroups(TicketListResult{Tickets: c.tickets}, c.byMilestone))
 			if !slices.Equal(got, c.want) {
 				t.Fatalf("groups:\n got %q\nwant %q", got, c.want)
 			}
@@ -200,19 +193,6 @@ func TestOpenGroups(t *testing.T) {
 				t.Fatal("OpenGroups changed its input")
 			}
 		})
-	}
-}
-
-func setCurrentMilestone(t *testing.T, st *store.Store, project, milestone string) {
-	t.Helper()
-	err := st.UpdateConfig(func(c *store.Config) error {
-		p := c.Projects[project]
-		p.CurrentMilestone = milestone
-		c.Projects[project] = p
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -386,15 +366,13 @@ func TestTicketListMilestoneFilter(t *testing.T) {
 	if _, err := TicketDelete(ctx, st, getenv, "demo/ticket-005"); err != nil {
 		t.Fatal(err)
 	}
-	setCurrentMilestone(t, st, "demo", "v0.3")
-
 	listed := func(project string, milestone *string) []string {
 		t.Helper()
 		res, err := TicketList(ctx, st, getenv, project, milestone)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(res.Projects) != 1 || res.Projects[0].CurrentMilestone != "v0.3" {
+		if len(res.Projects) != 1 {
 			t.Fatalf("projects = %+v", res.Projects)
 		}
 		ids := []string{}
@@ -423,10 +401,4 @@ func TestTicketListMilestoneFilter(t *testing.T) {
 	}
 	_, err := TicketList(ctx, st, getenv, "demo", ptr(" v0.3"))
 	wantCode(t, err, CodeValidation)
-
-	setCurrentMilestone(t, st, "demo", "")
-	res, err := TicketList(ctx, st, getenv, "demo", nil)
-	if err != nil || res.Projects[0].CurrentMilestone != "" {
-		t.Fatalf("projects = %+v, %v", res.Projects, err)
-	}
 }
