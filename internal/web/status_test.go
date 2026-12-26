@@ -97,10 +97,11 @@ func brandOf(t *testing.T, body string) string {
 func TestHeaderLamp(t *testing.T) {
 	t.Parallel()
 	const (
-		blue  = `fill="#45b0ff"`
+		blue  = `fill="#2c63e6"`
 		green = `fill="#2fbf5a"`
 		red   = `fill="#d94040"`
 		ring  = `class="gm-lamp__ring"`
+		sheen = `class="gm-lamp__sheen"`
 	)
 	check := func(f *fixture, target string, status int, wantOverall map[string]any, want, banned []string) {
 		t.Helper()
@@ -122,20 +123,20 @@ func TestHeaderLamp(t *testing.T) {
 	f := newFixture(t)
 	// Without a live daemon the status is an error, and red outranks green.
 	check(f, "/", http.StatusOK, map[string]any{"running": true, "needs_attention": false, "error": true},
-		[]string{red}, []string{blue, green, ring})
+		[]string{red}, []string{blue, green, ring, sheen})
 
 	f.holdDaemonLock()
 	check(f, "/", http.StatusOK, map[string]any{"running": true, "needs_attention": false, "error": false},
-		[]string{green}, []string{blue, red, ring})
+		[]string{green, sheen}, []string{blue, red, ring})
 
 	f.post(firstRunPath+"/stop", nil)
 	check(f, firstRunPath, http.StatusOK, map[string]any{"running": false, "needs_attention": false, "error": false},
-		[]string{blue}, []string{green, red, ring})
+		[]string{blue}, []string{green, red, ring, sheen})
 
 	if err := os.WriteFile(f.st.ConfigPath(), []byte("projects: [\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	check(f, "/", http.StatusInternalServerError, nil, []string{red, ring}, []string{blue, green})
+	check(f, "/", http.StatusInternalServerError, nil, []string{red, ring}, []string{blue, green, sheen})
 }
 
 func TestStatusJSONError(t *testing.T) {

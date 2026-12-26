@@ -4,8 +4,27 @@
 /* padding-left overrides both s-bahn brand paddings, including the narrow
    container query, because gm.css follows s-bahn.css at equal specificity. */
 .gm-brand{min-height:48px;padding-left:var(--space-2);color:#fff;text-decoration:none}
-.gm-brand:hover{background:var(--blue-action-pressed);color:#fff}
+/* Hover underlines the name instead of darkening the block, so an idle lamp,
+   which is the dark theme's block colour, never shows as a disc. */
+.gm-brand:hover{background:var(--blue-action);color:#fff;text-decoration:underline}
 .gm-lamp{flex:none;width:28px;height:28px;margin-right:var(--space-2)}
+.gm-lamp--brand{display:block}
+
+/* Once a minute the band of a green header lamp sweeps across the bulb in the
+   first 3 % of the cycle, in its rotated frame so it stays diagonal, and the
+   rim glints with it. The restart jumps back while the band is outside. */
+.gm-lamp__sheen,.gm-lamp__rim{transform-box:view-box}
+.gm-lamp__sheen{animation:gm-sheen 60s ease-in-out infinite}
+.gm-lamp__rim{animation:gm-rim 60s ease-in-out infinite}
+@keyframes gm-sheen{
+  0%{transform:translate(0,0)}
+  3%,100%{transform:translate(0,64px)}
+}
+@keyframes gm-rim{
+  0%,3%,100%{opacity:0}
+  1.5%{opacity:.35}
+}
+@media (prefers-reduced-motion: reduce){.gm-lamp__sheen,.gm-lamp__rim{animation:none}}
 .gm-main{
   display:flex;flex-direction:column;gap:var(--space-4);
   max-width:760px;margin:0 auto;padding:var(--space-4) var(--space-3) var(--space-12);

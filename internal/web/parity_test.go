@@ -267,6 +267,7 @@ func (f *fixture) checkTicketLists() app.TicketListResult {
 			}
 			wantEqual(f.t, target+" switcher", all(`<details class="gm-switcher">\s*<summary>(.*?)</summary>`, body), []string{selected + " ▾"})
 			wantEqual(f.t, target+" projects", all(`<a class="gm-switcher__row"[^>]*>(.*?)</a>`, body), choices)
+			checkSwitcherLamps(f.t, target, body)
 		}
 	}
 	check("/", "All projects", everything)
@@ -274,6 +275,21 @@ func (f *fixture) checkTicketLists() app.TicketListResult {
 		check("/projects/"+p.Project, p.Project+" · "+p.Branch+" @ "+short(p.BranchSHA), cliData[app.TicketListResult](f, "ticket", "list", p.Project))
 	}
 	return everything
+}
+
+// checkSwitcherLamps checks that every project switcher row, All projects
+// included, draws the G and never the header lamp's sheen.
+func checkSwitcherLamps(t *testing.T, target, body string) {
+	t.Helper()
+	for _, m := range regexp.MustCompile(`(?s)<a class="gm-switcher__row"[^>]*>(.*?)</a>`).FindAllStringSubmatch(body, -1) {
+		row := m[1]
+		if !strings.Contains(row, `class="gm-lamp__g"`) {
+			t.Errorf("%s: a switcher lamp lacks the G: %s", target, row)
+		}
+		if strings.Contains(row, "gm-lamp__sheen") || strings.Contains(row, "gm-lamp__rim") {
+			t.Errorf("%s: a switcher lamp has the sheen: %s", target, row)
+		}
+	}
 }
 
 // switcherRow returns the visible text of a project switcher row: the lamp's

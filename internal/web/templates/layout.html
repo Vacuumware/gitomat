@@ -7,21 +7,36 @@
 <link rel="stylesheet" href="{{stylesheet}}">
 </head>
 <body>
-<header class="sb-navbar"><a class="sb-navbar__brand gm-brand" href="/">{{template "lamp" overall}}Gitomat</a></header>
+<header class="sb-navbar"><a class="sb-navbar__brand gm-brand" href="/">{{template "brandLamp" overall}}Gitomat</a></header>
 <main class="gm-main">
 {{end}}
 
 {{/* The status lamp draws the Gitomat G like the gmlamp widget: red on an
 error, else green while a run is busy, else blue, and ringed in orange when a
-run needs attention, whatever the colour. Fill
-attributes carry the colours because the CSP refuses inline styles. The G is
-the favicon's path in its 256x256 box, scaled 0.8 around the centre as on the
-favicon, with the box fitted to the bulb's 48 units (0.8 * 48/256 = 0.15) so
-the G keeps the favicon's proportion to its circle. */}}
-{{define "lamp"}}<svg class="gm-lamp" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+run needs attention, whatever the colour. The idle blue is the dark theme's
+brand block colour, so there an idle header lamp leaves only the G. Fill
+attributes carry the colours because the CSP refuses inline styles. The bulb
+has no stroke; the ring is the only one. The switcher lamps are static. */}}
+{{define "lamp"}}<svg class="gm-lamp" viewBox="0 0 64 64" aria-hidden="true" focusable="false">{{template "lampBase" .}}{{template "lampG"}}</svg>{{end}}
+
+{{/* The header lamp also catches the light once a minute while it is green.
+The band is rotated by its parent group, because the CSS animation of its own
+transform would replace a transform attribute and lose the angle; the clip
+sits on an untransformed group so it stays on the bulb. At rest the band lies
+outside the bulb and the rim is transparent. The fixed ids are safe because
+the header lamp appears once per page. */}}
+{{define "brandLamp"}}<svg class="gm-lamp gm-lamp--brand" viewBox="0 0 64 64" aria-hidden="true" focusable="false">{{template "lampBase" .}}
+{{- if and .Running (not .Error)}}<defs><clipPath id="gm-sheen-clip"><circle cx="32" cy="32" r="24"/></clipPath><linearGradient id="gm-sheen-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0.45"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient></defs><g clip-path="url(#gm-sheen-clip)"><g transform="rotate(-45 32 32)"><rect class="gm-lamp__sheen" x="-16" y="-8" width="96" height="14" fill="url(#gm-sheen-grad)"/></g><circle class="gm-lamp__rim" cx="32" cy="32" r="23" fill="none" stroke="#ffffff" stroke-width="1.5" opacity="0"/></g>{{end -}}
+{{template "lampG"}}</svg>{{end}}
+
+{{define "lampBase"}}
 {{- if .NeedsAttention}}<circle class="gm-lamp__ring" cx="32" cy="32" r="29" fill="none" stroke="#f08a24" stroke-width="6"/>{{end -}}
-<circle class="gm-lamp__bulb" cx="32" cy="32" r="24" fill="{{if .Error}}#d94040{{else if .Running}}#2fbf5a{{else}}#45b0ff{{end}}"/>
-<path class="gm-lamp__g" transform="translate(32 32) scale(0.15) translate(-128 -128)" d="M228 92L228 72L182 26L74 26L28 72L28 184L74 230L182 230L228 184L228 134L150 134L150 166L196 166L196 198L60 198L60 58L196 58L196 92Z" fill="#F6F3F2"/></svg>{{end}}
+<circle class="gm-lamp__bulb" cx="32" cy="32" r="24" fill="{{if .Error}}#d94040{{else if .Running}}#2fbf5a{{else}}#2c63e6{{end}}"/>{{end}}
+
+{{/* The G is the favicon's path in its 256x256 box, scaled 0.8 around the
+centre as on the favicon, with the box fitted to the bulb's 48 units
+(0.8 * 48/256 = 0.15) so the G keeps the favicon's proportion to its circle. */}}
+{{define "lampG"}}<path class="gm-lamp__g" transform="translate(32 32) scale(0.15) translate(-128 -128)" d="M228 92L228 72L182 26L74 26L28 72L28 184L74 230L182 230L228 184L228 134L150 134L150 166L196 166L196 198L60 198L60 58L196 58L196 92Z" fill="#F6F3F2"/>{{end}}
 
 {{/* The lamp of a project switcher row carries its state as text too, so it
 is never told by colour alone. */}}

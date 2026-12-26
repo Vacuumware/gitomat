@@ -1,6 +1,7 @@
 package web
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,13 +17,19 @@ import (
 func TestLampLooks(t *testing.T) {
 	const (
 		bulb  = `<circle class="gm-lamp__bulb" cx="32" cy="32" r="24" fill="`
-		blue  = bulb + `#45b0ff"/>`
+		blue  = bulb + `#2c63e6"/>`
 		green = bulb + `#2fbf5a"/>`
 		red   = bulb + `#d94040"/>`
 		ring  = `<circle class="gm-lamp__ring" cx="32" cy="32" r="29" fill="none" stroke="#f08a24" stroke-width="6"/>`
 		g     = `<path class="gm-lamp__g" transform="translate(32 32) scale(0.15) translate(-128 -128)" d="M228 92L228 72L182 26L74 26L28 72L28 184L74 230L182 230L228 184L228 134L150 134L150 166L196 166L196 198L60 198L60 58L196 58L196 92Z" fill="#F6F3F2"/></svg>`
+		sheen = `<defs><clipPath id="gm-sheen-clip"><circle cx="32" cy="32" r="24"/></clipPath>` +
+			`<linearGradient id="gm-sheen-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0.45"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient></defs>` +
+			`<g clip-path="url(#gm-sheen-clip)"><g transform="rotate(-45 32 32)"><rect class="gm-lamp__sheen" x="-16" y="-8" width="96" height="14" fill="url(#gm-sheen-grad)"/></g>` +
+			`<circle class="gm-lamp__rim" cx="32" cy="32" r="23" fill="none" stroke="#ffffff" stroke-width="1.5" opacity="0"/></g>`
+		brand = `<a class="sb-navbar__brand gm-brand" href="/"><svg class="gm-lamp gm-lamp--brand" viewBox="0 0 64 64" aria-hidden="true" focusable="false">`
 	)
 	// Red outranks green, green outranks blue, and the ring is independent.
+	// Only a green brand lamp carries the sheen, between the bulb and the G.
 	for _, c := range []struct {
 		overall app.Overall
 		bulb    string
@@ -41,14 +48,22 @@ func TestLampLooks(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := page.String()
-		lampStart := c.bulb
+		lamp := c.bulb
 		if c.overall.NeedsAttention {
-			lampStart = ring + c.bulb
+			lamp = ring + lamp
 		}
-		for _, want := range []string{`<a class="sb-navbar__brand gm-brand" href="/"><svg class="gm-lamp"`, lampStart, g, "</svg>Gitomat</a>"} {
-			if !strings.Contains(body, want) {
-				t.Errorf("%+v: missing %q in\n%s", c.overall, want, body)
-			}
+		shiny := c.bulb == green
+		if shiny {
+			lamp += sheen
+		}
+		if want := brand + lamp + g + "Gitomat</a>"; !strings.Contains(body, want) {
+			t.Errorf("%+v: missing %q in\n%s", c.overall, want, body)
+		}
+		if strings.Contains(body, "gm-lamp__sheen") != shiny || strings.Contains(body, "gm-lamp__rim") != shiny {
+			t.Errorf("%+v: sheen shown %t in\n%s", c.overall, !shiny, body)
+		}
+		if strings.Contains(c.bulb, "stroke") {
+			t.Errorf("%+v: the bulb has a stroke: %s", c.overall, c.bulb)
 		}
 		for _, b := range []string{blue, green, red} {
 			if b != c.bulb && strings.Contains(body, b) {
@@ -58,14 +73,74 @@ func TestLampLooks(t *testing.T) {
 		if strings.Contains(body, ring) != c.overall.NeedsAttention {
 			t.Errorf("%+v: ring shown %t in\n%s", c.overall, !c.overall.NeedsAttention, body)
 		}
-		// The lamp is the svg, the optional ring, the bulb, and the G: no tile, no text.
-		lamp := body[strings.Index(body, "<svg"):strings.Index(body, "</svg>")]
-		elements := 3
-		if c.overall.NeedsAttention {
-			elements = 4
+		// The ring is the only stroked lamp circle, apart from the sheen's rim.
+		svg := body[strings.Index(body, "<svg"):strings.Index(body, "</svg>")]
+		strokes := strings.Count(svg, "stroke=")
+		if shiny {
+			strokes--
 		}
-		if n := strings.Count(lamp, "<"); n != elements {
-			t.Errorf("%+v: lamp has %d elements:\n%s", c.overall, n, lamp)
+		want := 0
+		if c.overall.NeedsAttention {
+			want = 1
+		}
+		if strokes != want {
+			t.Errorf("%+v: %d stroked lamp circles, want %d:\n%s", c.overall, strokes, want, svg)
+		}
+	}
+}
+
+// TestLampPalette checks that every lamp colour in the rendered lamps is one
+// of the five of the palette.
+func TestLampPalette(t *testing.T) {
+	palette := []string{"#2c63e6", "#2fbf5a", "#d94040", "#f08a24", "#F6F3F2"}
+	part := regexp.MustCompile(`<[a-z]+ class="gm-lamp__(?:bulb|ring|g)"[^>]*>`)
+	colour := regexp.MustCompile(`#[0-9a-fA-F]{6}`)
+	for _, o := range []app.Overall{{}, {Running: true}, {Error: true, NeedsAttention: true}} {
+		var page strings.Builder
+		if err := templates[o].ExecuteTemplate(&page, "dashboard.html", newTicketListPage([]app.ProjectHead{{Project: "p", Overall: o}}, "", openTab, app.TicketListResult{})); err != nil {
+			t.Fatal(err)
+		}
+		parts := part.FindAllString(page.String(), -1)
+		if len(parts) == 0 {
+			t.Fatalf("%+v: no lamps found", o)
+		}
+		for _, p := range parts {
+			for _, c := range colour.FindAllString(p, -1) {
+				if !slices.Contains(palette, c) {
+					t.Errorf("%+v: lamp colour %s is not in the palette: %s", o, c, p)
+				}
+			}
+		}
+	}
+}
+
+// checkStaticLamp checks that a project switcher row's lamp has the G and,
+// whatever its colour, no sheen.
+func checkStaticLamp(t *testing.T, row string) {
+	t.Helper()
+	if !strings.Contains(row, `class="gm-lamp__g"`) {
+		t.Errorf("a switcher lamp lacks the G:\n%s", row)
+	}
+	for _, shine := range []string{"gm-lamp--brand", "gm-lamp__sheen", "gm-lamp__rim", "gm-sheen-"} {
+		if strings.Contains(row, shine) {
+			t.Errorf("a switcher lamp has %s:\n%s", shine, row)
+		}
+	}
+}
+
+// TestSheenCSS checks that the sheen sweeps once a minute and keeps still
+// for readers who ask for reduced motion.
+func TestSheenCSS(t *testing.T) {
+	css := strings.Join(strings.Fields(string(gmCSS)), " ")
+	for _, want := range []string{
+		".gm-lamp__sheen{animation:gm-sheen 60s ease-in-out infinite}",
+		".gm-lamp__rim{animation:gm-rim 60s ease-in-out infinite}",
+		"@keyframes gm-sheen{",
+		"@keyframes gm-rim{",
+		"@media (prefers-reduced-motion: reduce){.gm-lamp__sheen,.gm-lamp__rim{animation:none}}",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("gm.css lacks %q", want)
 		}
 	}
 }
@@ -76,7 +151,7 @@ func TestLampLooks(t *testing.T) {
 // totals once every project can.
 func TestSwitcherLampsAndCounts(t *testing.T) {
 	const (
-		blue  = `fill="#45b0ff"`
+		blue  = `fill="#2c63e6"`
 		green = `fill="#2fbf5a"`
 		red   = `fill="#d94040"`
 		ring  = `class="gm-lamp__ring"`
@@ -128,6 +203,7 @@ func TestSwitcherLampsAndCounts(t *testing.T) {
 		if wrong {
 			t.Errorf("row %d has the wrong lamp, want %s ringed %t:\n%s", i, want.colour, want.ringed, row)
 		}
+		checkStaticLamp(t, row)
 		if !strings.Contains(row, `<span class="gm-sr">`+want.text+`</span>`) {
 			t.Errorf("row %d lacks the screen-reader text %q:\n%s", i, want.text, row)
 		}
