@@ -17,16 +17,19 @@ Type=simple
 # must all be on this PATH. %h expands to the home directory.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/gm up
-# reload drains: gm up starts no new runs, lets the executing ones finish, and
-# exits 0; Restart=always then starts the (possibly upgraded) binary again.
-# stop still stops it for good.
-ExecReload=/bin/kill -USR1 $MAINPID
-Restart=always
+# `systemctl --user stop gitomat` sends SIGTERM, which drains: gm up claims no
+# new runs, lets the executing ones finish, and exits 0, and the service stays
+# stopped. `systemctl --user restart gitomat` drains the same way and then
+# starts the (possibly upgraded) binary. A drained exit is a success, so
+# Restart=on-failure restarts gm up only after a crash or a non-zero exit.
+Restart=on-failure
 RestartSec=1
-# gm up gives running steps kill_grace (default 10s) after SIGTERM; this must
-# stay above it. Leftover step processes are then removed with the cgroup.
-KillMode=control-group
-TimeoutStopSec=30
+# SIGTERM goes to gm up alone, so executing steps keep running through the
+# drain; whatever is left in the cgroup once gm up has exited is killed.
+KillMode=mixed
+# A drain lasts as long as its longest step, so systemd must never kill gm up
+# mid-drain. To force-stop, send gm up a second SIGTERM (see contrib/README.md).
+TimeoutStopSec=infinity
 
 [Install]
 WantedBy=default.target

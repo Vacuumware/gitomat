@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -23,18 +24,21 @@ type upResult struct {
 	PID    int    `json:"pid"`
 }
 
-// runUp runs the daemon in the foreground until SIGINT or SIGTERM, or until
-// it has drained after SIGUSR1.
+// runUp runs the daemon in the foreground. The first SIGINT or SIGTERM
+// drains it; the second force-stops it.
 func runUp(inv *invocation) (output, error) {
-	// All three signals are registered before StartDaemon. A SIGUSR1 during
-	// startup reconciliation waits in drain until the daemon exists.
-	stopped, stop := signal.NotifyContext(inv.ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	drain := make(chan os.Signal, 1)
-	signal.Notify(drain, syscall.SIGUSR1)
-	// Ignored rather than unregistered, because the default action of a late
-	// SIGUSR1 would kill the process on its way out.
-	defer signal.Ignore(syscall.SIGUSR1)
+	// The signals are registered before StartDaemon, so that one arriving
+	// during startup reconciliation never kills the process, and stay
+	// registered until runUp returns, so that a late one never kills it
+	// mid-cleanup.
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	forced, force := context.WithCancel(inv.ctx)
+	defer force()
+	drainRequested := make(chan struct{})
+	go countSignals(forced, sig, inv.stderr, drainRequested, force)
+
 	st, err := openStore(inv)
 	if err != nil {
 		return output{}, err
@@ -43,7 +47,7 @@ func runUp(inv *invocation) (output, error) {
 	if err != nil {
 		return output{}, err
 	}
-	d, err := app.StartDaemon(stopped, st, inv.getenv, app.DaemonOptions{
+	d, err := app.StartDaemon(forced, st, inv.getenv, app.DaemonOptions{
 		Runners: map[string]runner.Runner{"claude": runner.Claude{}, "codex": runner.Codex{}},
 		Log:     inv.stderr,
 	})
@@ -72,22 +76,22 @@ func runUp(inv *invocation) (output, error) {
 		IdleTimeout:       60 * time.Second,
 	}
 	defer srv.Close()
-	// A failing server stops the daemon, but only a signal stops a drain.
-	ctx, cancel := context.WithCancel(stopped)
+	// A failing server stops the daemon, but only a force-stop stops a drain.
+	ctx, cancel := context.WithCancel(forced)
 	defer cancel()
 	served := make(chan error, 1)
 	go func() {
 		served <- srv.Serve(ln)
 		cancel()
 	}()
-	forwardDrain(ctx, drain, d.Drain)
+	forwardDrain(ctx, drainRequested, d.Drain)
 
 	ready := upResult{Listen: ln.Addr().String(), PID: os.Getpid()}
 	out := output{data: ready, text: fmt.Sprintf("listening on http://%s (pid %d)\n", ready.Listen, ready.PID)}
 	writeOutput(inv.stdout, inv.json, out)
 	out.written = true
 
-	drained := d.Run(ctx) && finishDrain(stopped, d, srv)
+	drained := d.Run(ctx) && finishDrain(forced, d, srv)
 	srv.Close()
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return out, app.Errorf(app.CodeIO, "http server: %v", err)
@@ -101,19 +105,39 @@ func runUp(inv *invocation) (output, error) {
 	return out, nil
 }
 
-// forwardDrain calls drain for the first signal on sig until ctx ends. A
-// signal already pending, such as one that arrived during startup, is handled
-// before forwardDrain returns, so that Run's first schedule claims nothing.
-func forwardDrain(ctx context.Context, sig <-chan os.Signal, drain func()) {
+// countSignals closes drainRequested on the first signal and calls force on
+// the second, with no time window between them. Later signals change
+// nothing. It returns when ctx ends.
+func countSignals(ctx context.Context, sig <-chan os.Signal, log io.Writer, drainRequested chan<- struct{}, force context.CancelFunc) {
 	select {
 	case <-sig:
+	case <-ctx.Done():
+		return
+	}
+	fmt.Fprintln(log, "drain requested; press Ctrl-C or send SIGTERM again to force-stop")
+	close(drainRequested)
+	select {
+	case <-sig:
+	case <-ctx.Done():
+		return
+	}
+	fmt.Fprintln(log, "force-stop requested")
+	force()
+}
+
+// forwardDrain calls drain once drainRequested is closed, unless ctx ends
+// first. A drain already requested, such as during startup, is applied before
+// forwardDrain returns, so that Run's first schedule claims nothing.
+func forwardDrain(ctx context.Context, drainRequested <-chan struct{}, drain func()) {
+	select {
+	case <-drainRequested:
 		drain()
 		return
 	default:
 	}
 	go func() {
 		select {
-		case <-sig:
+		case <-drainRequested:
 			drain()
 		case <-ctx.Done():
 		}
@@ -122,19 +146,19 @@ func forwardDrain(ctx context.Context, sig <-chan os.Signal, drain func()) {
 
 // finishDrain lets the web requests in flight return, such as a merge that is
 // landing, and then runs the daemon's final pass until it succeeds. It has
-// no deadline: only SIGINT or SIGTERM (stopped) cuts it short, in which case
-// it reports false.
-func finishDrain(stopped context.Context, d *app.Daemon, srv *http.Server) bool {
-	if err := srv.Shutdown(stopped); err != nil {
+// no deadline: only a force-stop (forced) cuts it short, in which case it
+// reports false.
+func finishDrain(forced context.Context, d *app.Daemon, srv *http.Server) bool {
+	if err := srv.Shutdown(forced); err != nil {
 		return false
 	}
 	for {
-		err := d.FinalPass(stopped)
+		err := d.FinalPass(forced)
 		if err == nil {
 			return true
 		}
 		select {
-		case <-stopped.Done():
+		case <-forced.Done():
 			return false
 		case <-time.After(d.PollInterval()):
 		}

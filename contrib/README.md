@@ -30,15 +30,45 @@ systemctl --user status gitomat
 journalctl --user -u gitomat -f
 ```
 
-On stop, `gm up` sends running steps `SIGTERM`, waits up to `kill_grace`
-(default 10s), then kills them; any processes left over are removed with the
-service's cgroup. Keep `TimeoutStopSec` above `kill_grace`. Runs interrupted by
-a stop or restart end in state `error` (`interrupted`) on the next start, with
-their worktrees kept; resume them from the Web UI or with `gm run resume`.
+### Stopping and draining
+
+`gm up` handles `SIGINT` (Ctrl-C) and `SIGTERM` alike, and counts them:
+
+- The **first** drains: `gm up` logs
+  `drain requested; press Ctrl-C or send SIGTERM again to force-stop`, starts
+  no new runs, lets the runs it is executing finish (including their
+  notifications), waits for web requests in flight such as a merge, and exits
+  `0`. Queued runs stay `waiting` for the next start. `gm run new` and every
+  other action keep working while the daemon drains; `gm status` shows
+  `daemon: draining, N executing runs`.
+- The **second**, at any time after the first, force-stops: running steps get
+  `SIGTERM`, then `SIGKILL` after `kill_grace` (default 10s), and `gm up` exits
+  `0`. Runs interrupted this way end in state `error` (`interrupted`) on the
+  next start, with their worktrees kept; resume them from the Web UI or with
+  `gm run resume`.
+
+Under systemd, `systemctl --user stop gitomat` sends the first `SIGTERM`: the
+daemon drains and the service stays stopped. With `KillMode=mixed` only
+`gm up` gets that signal, so executing steps keep running through the drain;
+`TimeoutStopSec=infinity` keeps systemd from killing it mid-drain. There is no
+drain timeout: a long step keeps the old daemon running. A second
+`systemctl stop` sends no signal, so to force-stop, send the second `SIGTERM`
+to the main process yourself:
+
+```sh
+kill -TERM "$(systemctl --user show -p MainPID --value gitomat)"
+```
+
+Do not use `systemctl --user kill gitomat` for this: by default it signals
+every process in the service, including the steps.
+
+During a system shutdown or reboot, the user manager's own stop timeout bounds
+the drain, whatever `TimeoutStopSec` says; runs still executing then are
+killed and end `error` (`interrupted`) on the next start.
 
 ### Upgrading `gm`
 
-Build the new binary next to the old one, rename it into place, and reload.
+Build the new binary next to the old one, rename it into place, and restart.
 `mv` within one filesystem is atomic, so the path never holds a partial binary,
 and the running process keeps its old copy until it exits:
 
@@ -46,64 +76,44 @@ and the running process keeps its old copy until it exits:
 go build -o ~/.local/bin/gm.new ./cmd/gm
 ~/.local/bin/gm.new version
 mv ~/.local/bin/gm.new ~/.local/bin/gm
-systemctl --user reload gitomat     # drain, exit, and restart on the new binary
+systemctl --user restart gitomat    # drain, exit, and start the new binary
 ```
 
-`reload` sends `gm up` `SIGUSR1` and returns at once. `gm up` then drains: it
-starts no new runs, lets the runs it is executing finish on the old binary
-(including their notifications), waits for web requests in flight such as a
-merge, and exits `0`. `Restart=always` starts the new binary about a second
-later, and it starts the queued runs, including any created during the drain,
-oldest first. `gm run new` and every other action keep working while the
-daemon drains; `gm status` shows `daemon: draining, N executing runs`.
+`restart` is a stop followed by a start: executing runs finish on the old
+binary, and the new binary then starts the queued runs, including any created
+during the drain, oldest first. `restart` blocks until the drain ends;
+`systemctl --user --no-block restart gitomat` returns at once, and
+`systemctl --user status gitomat` (`deactivating`) and `gm status` show the
+drain's progress. The force-stop command above stops waiting; it interrupts
+executing runs (they end `error`/`interrupted` and can be resumed).
 
-There is no drain timeout: a long step keeps the old daemon running. To stop
-waiting, use `systemctl --user restart gitomat`, which interrupts executing
-runs as before (they end `error`/`interrupted` and can be resumed).
+The journal (`journalctl --user -u gitomat`) shows `drain requested`,
+`draining: …`, `drained; exiting`, and the new start.
 
 After editing the installed unit file, run `systemctl --user daemon-reload`
 once.
 
-#### Confirming a reload
+#### A daemon that does not drain
 
-An idle daemon drains and restarts within about a second, so a missing
-`draining` line in `gm status` proves nothing. Instead, compare the main PID
-before and after the reload; a new PID means the daemon drained and restarted
-(after a busy drain, once the executing runs have finished):
-
-```sh
-systemctl --user show gitomat -p MainPID
-```
-
-The journal (`journalctl --user -u gitomat`) shows `draining: …`,
-`drained; exiting`, and the restart. If it shows no `draining:` line after a
-reload, the running daemon predates drain support and needs the one-time
-migration below.
-
-#### First upgrade to a drain-capable `gm` (once)
-
-A daemon built before drain support ignores `SIGUSR1`, and an old unit has no
-`ExecReload` or `Restart=always`, so `reload` does nothing. Installing a new
-binary or unit and running `daemon-reload` leaves the old process running.
-Migrate once:
-
-1. Install the new binary (as above) and copy the new unit:
-   `cp contrib/systemd/gitomat.service ~/.config/systemd/user/`.
-2. `systemctl --user daemon-reload`.
-3. Wait until `gm status` shows no `working` or `validating` runs, then run
-   `systemctl --user restart gitomat`. A restart while runs execute
-   interrupts them (they end `error`/`interrupted` and can be resumed).
-
-`systemctl --user show gitomat -p ExecReload,Restart` shows the new settings.
-From then on, every upgrade is the `reload` sequence above.
+A running daemon built before `SIGTERM` drained stops at once on `SIGTERM` and
+interrupts executing runs: the journal shows no `drain requested` line after a
+stop. An installed unit that still has `KillMode=control-group` sends `SIGTERM`
+to every step as well, which interrupts them too. To upgrade without
+interrupting runs, install the new binary and
+copy the new unit (`cp contrib/systemd/gitomat.service ~/.config/systemd/user/`),
+run `systemctl --user daemon-reload`, wait until `gm status` shows no
+`working` or `validating` runs, and only then run
+`systemctl --user restart gitomat`.
+`systemctl --user show gitomat -p Restart,KillMode,TimeoutStopUSec` shows
+`on-failure`, `mixed`, and `infinity` once the new unit is loaded.
 
 #### Troubleshooting: unit left `failed`
 
-With `Restart=always` and `RestartSec=1`, a `gm up` that fails at startup (an
-invalid `config.yaml`, the port in use) reaches systemd's start limit (5 starts
-in 10 s) within seconds, and the unit is left `failed` instead of looping. A
-drain causes only one restart, so it never gets near the limit. After fixing
-the cause:
+With `Restart=on-failure` and `RestartSec=1`, a `gm up` that fails at startup
+(an invalid `config.yaml`, the port in use) reaches systemd's start limit
+(5 starts in 10 s) within seconds, and the unit is left `failed` instead of
+looping. A drain or a force-stop exits `0` and is never restarted. After
+fixing the cause:
 
 ```sh
 systemctl --user reset-failed gitomat

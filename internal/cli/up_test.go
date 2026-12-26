@@ -51,16 +51,27 @@ func (b *lockedBuffer) String() string {
 }
 
 type upProcess struct {
-	cmd    *exec.Cmd
-	ready  upResult
-	stderr *lockedBuffer
-	exited chan struct{}
+	cmd       *exec.Cmd
+	ready     upResult
+	readyLine chan string
+	stderr    *lockedBuffer
+	exited    chan struct{}
 }
 
-// startUpProcess runs gm up in a subprocess with the harness environment and
-// bin, if set, first on PATH. The GM_ variables of the test's own
-// environment are left out, so a test run inside a gm worker still works.
+// startUpProcess runs gm up in a subprocess like launchUpProcess and waits
+// until it is ready.
 func (h *harness) startUpProcess(bin string) *upProcess {
+	h.t.Helper()
+	p := h.launchUpProcess(bin)
+	p.awaitReady(h.t)
+	return p
+}
+
+// launchUpProcess runs gm up in a subprocess with the harness environment and
+// bin, if set, first on PATH, without waiting for it to be ready. The GM_
+// variables of the test's own environment are left out, so a test run inside
+// a gm worker still works.
+func (h *harness) launchUpProcess(bin string) *upProcess {
 	h.t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperUp$")
 	env := []string{"GM_TEST_HELPER_UP=1"}
@@ -82,14 +93,15 @@ func (h *harness) startUpProcess(bin string) *upProcess {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	p := &upProcess{cmd: cmd, stderr: &lockedBuffer{}, exited: make(chan struct{})}
+	p := &upProcess{cmd: cmd, readyLine: make(chan string, 1), stderr: &lockedBuffer{}, exited: make(chan struct{})}
 	cmd.Stderr = p.stderr
 	if err := cmd.Start(); err != nil {
 		h.t.Fatal(err)
 	}
-	out := bufio.NewReader(stdout)
-	line, readErr := out.ReadString('\n')
 	go func() {
+		out := bufio.NewReader(stdout)
+		line, _ := out.ReadString('\n')
+		p.readyLine <- line
 		io.Copy(io.Discard, out)
 		cmd.Wait()
 		close(p.exited)
@@ -98,15 +110,26 @@ func (h *harness) startUpProcess(bin string) *upProcess {
 		cmd.Process.Kill()
 		<-p.exited
 	})
+	return p
+}
+
+// awaitReady waits for the readiness line of gm up.
+func (p *upProcess) awaitReady(t *testing.T) {
+	t.Helper()
+	var line string
+	select {
+	case line = <-p.readyLine:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("gm up never got ready; stderr %q", p.stderr.String())
+	}
 	var envelope struct {
 		OK   bool
 		Data upResult
 	}
-	if err := json.Unmarshal([]byte(line), &envelope); readErr != nil || err != nil || !envelope.OK {
-		h.t.Fatalf("ready = %q (%v, %v), stderr %q", line, readErr, err, p.stderr.String())
+	if err := json.Unmarshal([]byte(line), &envelope); err != nil || !envelope.OK {
+		t.Fatalf("ready = %q (%v), stderr %q", line, err, p.stderr.String())
 	}
 	p.ready = envelope.Data
-	return p
 }
 
 func (p *upProcess) signal(t *testing.T, sig syscall.Signal) {
@@ -155,49 +178,211 @@ func (h *harness) wantDaemonGone() {
 	l.Release()
 }
 
-func TestUpDrainsOnSIGUSR1(t *testing.T) {
+const (
+	drainHint      = "drain requested; press Ctrl-C or send SIGTERM again to force-stop\n"
+	forceStopNote  = "force-stop requested\n"
+	drainedExiting = "drained; exiting\n"
+)
+
+// waitStderr waits until gm up has written s to stderr.
+func (p *upProcess) waitStderr(t *testing.T, s string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(p.stderr.String(), s); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("stderr never showed %q: %q", s, p.stderr.String())
+		}
+	}
+}
+
+func TestUpDrainsOnFirstSignal(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		t.Run(sig.String(), func(t *testing.T) {
+			h := newRunHarness(t)
+			p := h.startUpProcess("")
+			p.signal(t, sig)
+			if code := p.wait(t); code != 0 {
+				t.Fatalf("exit %d; stderr %q", code, p.stderr.String())
+			}
+			stderr := p.stderr.String()
+			hint := strings.Index(stderr, drainHint)
+			if hint < 0 || strings.Index(stderr, "draining: 0 executing runs\n") < hint ||
+				strings.Count(stderr, "draining: ") != 1 || strings.Contains(stderr, forceStopNote) ||
+				!strings.HasSuffix(stderr, drainedExiting) {
+				t.Fatalf("stderr = %q", stderr)
+			}
+			h.wantDaemonGone()
+		})
+	}
+}
+
+func TestUpForceStopsOnSecondSignal(t *testing.T) {
 	h := newRunHarness(t)
-	p := h.startUpProcess("")
-	p.signal(t, syscall.SIGUSR1)
-	p.signal(t, syscall.SIGUSR1)
+	pidFile := filepath.Join(t.TempDir(), "step.pid")
+	p := h.startUpProcess(harnessBin(t, "echo $$ > '"+pidFile+"'; sleep 600", passingReview))
+	const runID = "ticket-001-run-001"
+	h.run("run", "new", "demo/ticket-001")
+	h.waitRun(runID, "working")
+	var pid int
+	for deadline := time.Now().Add(10 * time.Second); pid == 0; time.Sleep(20 * time.Millisecond) {
+		data, _ := os.ReadFile(pidFile)
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		if pid == 0 && time.Now().After(deadline) {
+			t.Fatal("the step never started")
+		}
+	}
+
+	p.signal(t, syscall.SIGINT)
+	p.waitStderr(t, drainHint)
+	// Longer than one poll (1s): the drain waits for the executing run.
+	time.Sleep(1500 * time.Millisecond)
+	if !p.running() {
+		t.Fatalf("gm up exited while a run was executing; stderr %q", p.stderr.String())
+	}
+	st := h.store()
+	if _, err := store.TryLock(st.DaemonLockPath()); !errors.Is(err, store.ErrLocked) {
+		t.Fatalf("daemon.lock while draining: %v", err)
+	}
+
+	p.signal(t, syscall.SIGTERM)
 	if code := p.wait(t); code != 0 {
 		t.Fatalf("exit %d; stderr %q", code, p.stderr.String())
 	}
-	stderr := p.stderr.String()
-	if strings.Count(stderr, "draining: ") != 1 || !strings.Contains(stderr, "draining: 0 executing runs\n") ||
-		!strings.HasSuffix(stderr, "drained; exiting\n") {
+	if stderr := p.stderr.String(); !strings.Contains(stderr, forceStopNote) || strings.Contains(stderr, drainedExiting) {
 		t.Fatalf("stderr = %q", stderr)
 	}
 	h.wantDaemonGone()
+	for deadline := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("step process %d still running after the force-stop", pid)
+		}
+	}
+
+	d, err := app.StartDaemon(t.Context(), st, func(k string) string { return h.env[k] }, app.DaemonOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if r := h.run("status", "demo/"+runID, "--json").data(t); r["state"] != "error" || r["reason"] != "interrupted" {
+		t.Fatalf("run after restart = %v", r)
+	}
 }
 
-func TestForwardDrainHandlesPendingSignalBeforeReturning(t *testing.T) {
+func TestUpSignalsDuringStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		signals []syscall.Signal
+		drained bool
+	}{
+		{"one drains", []syscall.Signal{syscall.SIGTERM}, true},
+		{"two force-stop", []syscall.Signal{syscall.SIGTERM, syscall.SIGINT}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRunHarness(t)
+			const runID = "ticket-001-run-001"
+			h.run("run", "new", "demo/ticket-001")
+			st := h.store()
+			// Startup reconciliation waits for project.lock.
+			project, err := st.LockProject("demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer project.Release()
+
+			p := h.launchUpProcess(harnessBin(t, "echo feature > feature.txt", passingReview))
+			// gm up registers its signals before it takes daemon.lock, and
+			// takes daemon.lock before it reconciles.
+			for deadline := time.Now().Add(10 * time.Second); !heldElsewhere(st.DaemonLockPath()); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("gm up never took daemon.lock; stderr %q", p.stderr.String())
+				}
+			}
+			p.signal(t, tc.signals[0])
+			p.waitStderr(t, drainHint)
+			for _, sig := range tc.signals[1:] {
+				p.signal(t, sig)
+				p.waitStderr(t, forceStopNote)
+			}
+			if !p.running() {
+				t.Fatalf("a signal during startup killed gm up; stderr %q", p.stderr.String())
+			}
+
+			project.Release()
+			p.awaitReady(t)
+			if code := p.wait(t); code != 0 {
+				t.Fatalf("exit %d; stderr %q", code, p.stderr.String())
+			}
+			if stderr := p.stderr.String(); strings.HasSuffix(stderr, drainedExiting) != tc.drained {
+				t.Fatalf("stderr = %q", stderr)
+			}
+			h.wantDaemonGone()
+			if r := h.run("status", "demo/"+runID, "--json").data(t); r["state"] != "waiting" {
+				t.Fatalf("run = %v", r)
+			}
+		})
+	}
+}
+
+func TestCountSignals(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	forced, force := context.WithCancel(ctx)
+	defer force()
 	sig := make(chan os.Signal, 1)
-	sig <- syscall.SIGUSR1
+	var log lockedBuffer
+	drainRequested := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		countSignals(ctx, sig, &log, drainRequested, force)
+		close(done)
+	}()
+
+	sig <- syscall.SIGTERM
+	select {
+	case <-drainRequested:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first signal did not request a drain")
+	}
+	if forced.Err() != nil {
+		t.Fatal("the first signal forced a stop")
+	}
+	sig <- syscall.SIGINT
+	select {
+	case <-forced.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second signal did not force a stop")
+	}
+	<-done
+	if got := log.String(); got != drainHint+forceStopNote {
+		t.Fatalf("log = %q", got)
+	}
+}
+
+func TestForwardDrainHandlesPendingRequestBeforeReturning(t *testing.T) {
+	drainRequested := make(chan struct{})
+	close(drainRequested)
 	calls := 0
-	forwardDrain(context.Background(), sig, func() { calls++ })
+	forwardDrain(context.Background(), drainRequested, func() { calls++ })
 	if calls != 1 {
 		t.Fatalf("drain called %d times before forwardDrain returned, want 1", calls)
 	}
 }
 
-func TestForwardDrainForwardsLaterSignalOnce(t *testing.T) {
+func TestForwardDrainForwardsLaterRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sig := make(chan os.Signal, 1)
+	drainRequested := make(chan struct{})
 	called := make(chan struct{}, 2)
-	forwardDrain(ctx, sig, func() { called <- struct{}{} })
-	sig <- syscall.SIGUSR1
+	forwardDrain(ctx, drainRequested, func() { called <- struct{}{} })
+	select {
+	case <-called:
+		t.Fatal("drain called before it was requested")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(drainRequested)
 	select {
 	case <-called:
 	case <-time.After(10 * time.Second):
-		t.Fatal("drain not called for a later signal")
-	}
-	sig <- syscall.SIGUSR1
-	select {
-	case <-called:
-		t.Fatal("a second signal called drain again")
-	case <-time.After(50 * time.Millisecond):
+		t.Fatal("drain not called for a later request")
 	}
 }
 
@@ -249,7 +434,7 @@ func TestUpWebMergeOutlivesDrain(t *testing.T) {
 	// in flight at the server but has not yet taken project.lock, which the
 	// poll loop needs to reach the drained state. The server answers
 	// "100 Continue" only once the handler reads the body, so waiting for it
-	// guarantees the connection was accepted and is active before SIGUSR1;
+	// guarantees the connection was accepted and is active before SIGTERM;
 	// a connection still in the listen backlog would be dropped by Shutdown.
 	conn, err := net.Dial("tcp", p.ready.Listen)
 	if err != nil {
@@ -280,7 +465,7 @@ func TestUpWebMergeOutlivesDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p.signal(t, syscall.SIGUSR1)
+	p.signal(t, syscall.SIGTERM)
 	// The poll loop has drained and srv.Shutdown has begun once the listener
 	// refuses new connections.
 	deadline := time.Now().Add(10 * time.Second)

@@ -5,9 +5,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/vacuumware/gitomat/internal/store"
 )
 
 // unitDirectives returns each key=value of a systemd unit file by section.
@@ -49,11 +46,10 @@ func TestSystemdUnit(t *testing.T) {
 			"Type":           "simple",
 			"ExecStart":      "%h/.local/bin/gm up",
 			"Environment":    "PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin",
-			"ExecReload":     "/bin/kill -USR1 $MAINPID",
-			"Restart":        "always",
+			"Restart":        "on-failure",
 			"RestartSec":     "1",
-			"KillMode":       "control-group",
-			"TimeoutStopSec": "30",
+			"KillMode":       "mixed",
+			"TimeoutStopSec": "infinity",
 		},
 		"Install": {"WantedBy": "default.target"},
 	}
@@ -65,13 +61,8 @@ func TestSystemdUnit(t *testing.T) {
 			}
 		}
 	}
-
-	stop, err := time.ParseDuration(unit["Service"]["TimeoutStopSec"][0] + "s")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stop <= store.DefaultKillGrace {
-		t.Errorf("TimeoutStopSec %v must exceed the default kill_grace %v", stop, store.DefaultKillGrace)
+	if got, ok := unit["Service"]["ExecReload"]; ok {
+		t.Errorf("[Service] ExecReload = %q, want none", got)
 	}
 }
 
@@ -86,14 +77,19 @@ func TestReadmeCoversOperations(t *testing.T) {
 		"go build -o ~/.local/bin/gm.new ./cmd/gm",
 		"mv ~/.local/bin/gm.new ~/.local/bin/gm",
 		"systemctl --user restart gitomat",
-		"systemctl --user reload gitomat",
 		"systemctl --user daemon-reload",
-		"systemctl --user show gitomat -p MainPID",
+		`kill -TERM "$(systemctl --user show -p MainPID --value gitomat)"`,
+		"drain requested",
 		"drained; exiting",
 		"systemctl --user reset-failed gitomat",
 	} {
 		if !strings.Contains(string(b), s) {
 			t.Errorf("README.md does not mention %q", s)
+		}
+	}
+	for _, s := range []string{"SIGUSR1", "systemctl --user reload gitomat"} {
+		if strings.Contains(string(b), s) {
+			t.Errorf("README.md mentions %q", s)
 		}
 	}
 }
