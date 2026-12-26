@@ -109,7 +109,7 @@ Rules for every group:
 The tabs, their counts, the project switcher, problems, and the Closed tab do not change. The Open tab's empty text stays `No open tickets.`
 
 ### Ticket page
-The **Description** facts (0003 §5) show `milestone` after the workflow, only when the ticket has one. If it is its project's `current_milestone`, the value is followed by `(now)`. **(proposal)** The page has no edit form; the CLI edits.
+The **Description** facts (0003 §5) show `milestone` after the workflow, only when the ticket has one. If it is its project's `current_milestone`, the value is followed by `(current)`, matching `current_milestone` in `config.yaml`. The page has no edit form; the CLI edits.
 
 ## 7. Tests
 All tests use temporary state directories, local repositories, and fake runners, as today.
@@ -129,5 +129,4 @@ None of these blocks the work. They are built as written unless HC objects when 
 1. Milestone values allow inner spaces and up to 64 characters, and Later groups use natural order (§1).
 2. `gm ticket list` gains a `MILESTONE` column (§4).
 3. Every ticket row shows its milestone, also under Needs you and on the Closed tab (§6).
-4. The ticket page marks the current milestone with `(now)` (§6).
-5. `gm ticket edit` needs an actor but stores none, because the ticket file has no field for it and HC chose no events file (§4).
+4. `gm ticket edit` needs an actor but stores none, because the ticket file has no field for it and HC chose no events file (§4).
