@@ -5,7 +5,7 @@ max_rounds: 4
 steps:
   - name: preflight
     check:
-      - runner: codex
+      - runner: claude
         timeout: 5m
   - name: implement
     change:
@@ -18,7 +18,7 @@ steps:
     on_reject: implement
   - name: review
     check:
-      - runner: codex
+      - runner: claude
         timeout: 15m
     on_reject: implement
 ---
