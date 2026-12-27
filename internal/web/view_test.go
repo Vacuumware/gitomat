@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"regexp"
 	"slices"
 	"strings"
@@ -440,6 +441,49 @@ func TestGroupSummaryCSS(t *testing.T) {
 		if regexp.MustCompile(`#[0-9a-fA-F]{3,6}|rgb|hsl`).MatchString(m[1]) {
 			t.Errorf("rule %q sets a colour without a theme variable", m[0])
 		}
+	}
+}
+
+// TestGroupSummaryStaysOneRow checks that the milestone group summary keeps its
+// chevron beside the title on narrow cards: gm.css follows s-bahn.css in the
+// stylesheet, so its summary rule outranks the narrow-card column of
+// .sb-card__header, which other card headers keep.
+func TestGroupSummaryStaysOneRow(t *testing.T) {
+	if !bytes.HasSuffix(stylesheet, gmCSS) {
+		t.Fatal("gm.css is not the last part of the stylesheet")
+	}
+	sbahn := strings.Join(strings.Fields(string(sbahnCSS)), " ")
+	if !strings.Contains(sbahn, ".sb-card__header{flex-direction:column;") {
+		t.Error("narrow .sb-card__header no longer stacks; other card headers changed")
+	}
+	css := strings.Join(strings.Fields(string(gmCSS)), " ")
+	rule := func(selector string) string {
+		m := regexp.MustCompile(`(?:^|[}/])\s*` + regexp.QuoteMeta(selector) + `\s*\{([^}]*)\}`).FindStringSubmatch(css)
+		if m == nil {
+			t.Fatalf("gm.css lacks a %s rule", selector)
+		}
+		return m[1]
+	}
+	summary := rule(".gm-group__summary")
+	for _, want := range []string{"display:flex", "flex-direction:row", "flex-wrap:nowrap", "align-items:center", "min-height:48px"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf(".gm-group__summary lacks %q: %q", want, summary)
+		}
+	}
+	chevron := rule(".gm-group__summary::before")
+	for _, want := range []string{"flex:none", "width:12px", "height:12px", "margin:4px", "rotate(-45deg)"} {
+		if !strings.Contains(chevron, want) {
+			t.Errorf("closed chevron lacks %q: %q", want, chevron)
+		}
+	}
+	if open := rule(".gm-group[open] > .gm-group__summary::before"); !strings.Contains(open, "rotate(45deg)") {
+		t.Errorf("open chevron does not point down: %q", open)
+	}
+	if title := rule(".gm-group__summary .sb-card__title"); !strings.Contains(title, "min-width:0") || !strings.Contains(title, "overflow-wrap:anywhere") {
+		t.Errorf("group title cannot wrap beside the chevron: %q", title)
+	}
+	if strings.Contains(css, ".sb-card__header{") {
+		t.Error("gm.css restyles every card header instead of only group summaries")
 	}
 }
 
